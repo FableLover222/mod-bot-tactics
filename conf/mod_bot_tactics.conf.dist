@@ -5,14 +5,25 @@
 [worldserver]
 
 #    BotTactics.Bench.MapId / X / Y / Z
-#        Where bench duels are fought (default: GM Island, no creatures). Fighters stand
-#        BotTactics.Bench.Gap yards apart on the X axis around this point.
-BotTactics.Bench.MapId = 1
-BotTactics.Bench.X = 16226.0
-BotTactics.Bench.Y = 16257.0
-BotTactics.Bench.Z = 13.2
-BotTactics.Bench.Gap = 24.0
+#        Where bench duels are fought (default: Deadwind Pass road - no creatures within 60 yd, duels allowed; NOT GM Island (mod-guildhouse owns it), NOT Gurubashi (no duels in FFA area)). Fighters stand
+#        BotTactics.Bench.Gap yards apart on the X axis around this point (<= 10: duel request range).
+BotTactics.Bench.MapId = 0
+BotTactics.Bench.X = -10438.8
+BotTactics.Bench.Y = -1932.8
+BotTactics.Bench.Z = 104.6
+BotTactics.Bench.Gap = 8.0
 
 #    BotTactics.Bench.RoundTimeoutSecs
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
+
+#    BotTactics.Pvp.Enable
+#        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
+#        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off
+BotTactics.Pvp.Enable = 0
+
+#    BotTactics.Pvp.KillWindowPct / PeelPct / TrinketPct
+#        Enemy HP% at or below which a stun is spent; own HP% for self-peel; own HP% for CC break.
+BotTactics.Pvp.KillWindowPct = 45
+BotTactics.Pvp.PeelPct = 35
+BotTactics.Pvp.TrinketPct = 60

@@ -24,10 +24,14 @@
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
+#include "Opcodes.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 
 #include "ArenaRosterGear.h"
+#include "BotTactics.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
@@ -151,6 +155,7 @@ namespace
         uint32 mapId = 1;
         float x = 16226.0f, y = 16257.0f, z = 13.2f, gap = 24.0f;
         uint32 timeoutMs = 150000;
+        int pvpMask = -1;
     } g;
 
     int SideOf(Unit* u)
@@ -216,7 +221,7 @@ namespace
     {
         std::ostringstream out;
         uint32 n = g.round ? g.round : 1;
-        out << why << " | " << g.spec[0].name << ":" << uint32(g.spec[0].tab) << " vs " << g.spec[1].name << ":"
+        out << why << " | pvp mask " << g.pvpMask << " | " << g.spec[0].name << ":" << uint32(g.spec[0].tab) << " vs " << g.spec[1].name << ":"
             << uint32(g.spec[1].tab) << " | rounds " << g.round << " | wins A " << g.wins[0] << " B " << g.wins[1]
             << " draws " << g.draws << " nostart " << g.noStart << " | avg dur " << (g.sumDurMs / n / 1000.0)
             << "s | avg dmg A " << g.sumDmg[0] / n << " B " << g.sumDmg[1] / n << " | avg heal A " << g.sumHeal[0] / n
@@ -234,7 +239,10 @@ namespace
         g_raw[1] = 0;
         for (ObjectGuid const& gd : g.guid)
             if (!gd.IsEmpty())
+            {
+                BotTactics::SetPvpOverride(gd, -1);
                 sRandomPlayerbotMgr.LogoutPlayerBot(gd);
+            }
         g.st = St::Idle;
     }
 
@@ -255,7 +263,26 @@ namespace
         if (Pet* pet = p->GetPet())
             if (pet->IsAlive())
                 pet->SetFullHealth();
-        p->TeleportTo(g.mapId, x, g.y, g.z, o);
+        bool ok = p->TeleportTo(g.mapId, x, g.y, g.z, o);
+        LOG_INFO("module", "[Bench] teleport {} map {} -> {} ({:.1f},{:.1f},{:.1f}): {}", p->GetName(), p->GetMapId(),
+                 g.mapId, x, g.y, g.z, ok ? "ok" : "REFUSED");
+    }
+
+    // Diagnostic + safety net while waiting for fighters to arrive.
+    void NudgeArrival(Player* p)
+    {
+        if (p->IsBeingTeleportedFar())
+            p->GetSession()->HandleMoveWorldportAck();
+        else if (p->IsBeingTeleportedNear())
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
+                ai->HandleTeleportAck();
+    }
+
+    void LogWhere(Player* p)
+    {
+        LOG_INFO("module", "[Bench] {}: inWorld={} map={} pos=({:.1f},{:.1f},{:.1f}) tpFar={} tpNear={} alive={}",
+                 p->GetName(), p->IsInWorld(), p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(),
+                 p->IsBeingTeleportedFar(), p->IsBeingTeleportedNear(), p->IsAlive());
     }
 
     void TopUp(Player* p)
@@ -366,9 +393,20 @@ namespace
             {
                 if (g.stMs < 8000)
                     break;
-                if (!a->IsInWorld() || !b->IsInWorld() || a->GetMapId() != g.mapId || b->GetMapId() != g.mapId)
+                if (!a->IsInWorld() || !b->IsInWorld() || a->GetMapId() != g.mapId || b->GetMapId() != g.mapId ||
+                    a->IsBeingTeleported() || b->IsBeingTeleported())
                 {
-                    if (g.stMs > 30000)
+                    if (g.stMs >= 12000)
+                    {
+                        NudgeArrival(a);
+                        NudgeArrival(b);
+                    }
+                    if (g.stMs / 5000 != (g.stMs - diff) / 5000)
+                    {
+                        LogWhere(a);
+                        LogWhere(b);
+                    }
+                    if (g.stMs > 40000)
                         Finish("aborted: fighters did not arrive at the bench spot");
                     break;
                 }
@@ -379,7 +417,12 @@ namespace
                 }
                 TopUp(a);
                 TopUp(b);
-                a->CastSpell(b, SPELL_DUEL, true);
+                {
+                    SpellCastResult res = a->CastSpell(b, SPELL_DUEL, true);
+                    if (res != SPELL_CAST_OK)
+                        LOG_INFO("module", "[Bench] duel cast failed: SpellCastResult {} (area {})", uint32(res),
+                                 a->GetAreaId());
+                }
                 ++g.tries;
                 g.st = St::Challenge;
                 g.stMs = 0;
@@ -396,6 +439,19 @@ namespace
                     g.st = St::Fight;
                     g.stMs = 0;
                     break;
+                }
+                // Accept on B's behalf (same packet AcceptDuelAction sends) instead of relying on the
+                // bot AI noticing the request: masterless bench bots do not always run "duel".
+                if (g.stMs >= 1500 && b->duel && b->duel->State == DUEL_STATE_CHALLENGED)
+                {
+                    ObjectGuid flag = b->GetGuidValue(PLAYER_DUEL_ARBITER);
+                    if (!flag.IsEmpty())
+                    {
+                        WorldPacket packet(CMSG_DUEL_ACCEPTED, 8);
+                        packet << flag;
+                        b->GetSession()->HandleDuelAcceptedOpcode(packet);
+                        LOG_INFO("module", "[Bench] duel accepted for {}", b->GetName());
+                    }
                 }
                 if (g.stMs > 20000)
                 {
@@ -467,7 +523,7 @@ namespace
     }
 
     bool StartDuelBench(ChatHandler* handler, std::string const& sa, std::string const& sb, uint32 rounds,
-                        uint32 season)
+                        uint32 season, int pvpMask)
     {
         if (g.st != St::Idle)
         {
@@ -477,7 +533,7 @@ namespace
         SideSpec s[2];
         if (!ParseSide(sa, s[0]) || !ParseSide(sb, s[1]))
         {
-            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4]. Classes: "
+            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [btpvp mask 0-3: 1=A 2=B]. Classes: "
                                     "warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2.");
             return false;
         }
@@ -518,6 +574,10 @@ namespace
 
         g_raw[0] = ga.GetRawValue();
         g_raw[1] = gb.GetRawValue();
+        // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
+        BotTactics::SetPvpOverride(ga, pvpMask < 0 ? -1 : ((pvpMask & 1) ? 1 : 0));
+        BotTactics::SetPvpOverride(gb, pvpMask < 0 ? -1 : ((pvpMask & 2) ? 1 : 0));
+        g.pvpMask = pvpMask;
         for (ObjectGuid const& gd : g.guid)
             if (!ObjectAccessor::FindConnectedPlayer(gd))
                 sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
@@ -553,9 +613,10 @@ public:
     }
 
     static bool HandleDuel(ChatHandler* handler, std::string a, std::string b, Optional<uint32> rounds,
-                           Optional<uint32> season)
+                           Optional<uint32> season, Optional<uint32> pvpMask)
     {
-        return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1));
+        return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1),
+                              pvpMask ? int(std::min<uint32>(*pvpMask, 3)) : -1);
     }
 
     static bool HandleStatus(ChatHandler* handler)

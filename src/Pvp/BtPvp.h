@@ -1,0 +1,134 @@
+/*
+ * mod-bot-tactics - PvP layer ("bt pvp" combat strategy) for mod-playerbots bots.
+ *
+ * Installed only while a bot is in a PvP fight (duel, battleground/arena, or fighting an enemy
+ * player) by the gate in BotTacticsModule.cpp, so idle and PvE bots pay nothing.
+ *
+ *   bt kill window  -> bt stun target   : enemy player <= KillWindowPct HP, not already controlled,
+ *                                          DR (core-tracked) still at full/half -> class stun.
+ *   bt peel self    -> bt escape cc     : own HP <= PeelPct and an enemy player in melee on us ->
+ *                                          class fear/incapacitate/root to buy time.
+ *   bt cc break     -> bt break cc      : we are stunned/feared/charmed/polymorphed and it matters
+ *                                          (HP <= TrinketPct or the enemy is low) -> PvP medallion,
+ *                                          else racial (Every Man for Himself / Will of the Forsaken).
+ */
+
+#ifndef MOD_BOT_TACTICS_PVP_H
+#define MOD_BOT_TACTICS_PVP_H
+
+#include "Action.h"
+#include "NamedObjectContext.h"
+#include "Strategy.h"
+#include "Trigger.h"
+
+#include <vector>
+
+class Player;
+class Unit;
+
+namespace BtPvp
+{
+    struct Settings
+    {
+        float killWindowPct = 45.0f;
+        float peelPct = 35.0f;
+        float trinketPct = 60.0f;
+    };
+    Settings& Get();
+
+    bool IsControlled(Unit* u);
+    Unit* EnemyPlayerTarget(Player* bot);
+}
+
+class BtKillWindowTrigger : public Trigger
+{
+public:
+    BtKillWindowTrigger(PlayerbotAI* ai) : Trigger(ai, "bt kill window", 1) {}
+    bool IsActive() override;
+};
+
+class BtPeelSelfTrigger : public Trigger
+{
+public:
+    BtPeelSelfTrigger(PlayerbotAI* ai) : Trigger(ai, "bt peel self", 1) {}
+    bool IsActive() override;
+};
+
+class BtCcBreakTrigger : public Trigger
+{
+public:
+    BtCcBreakTrigger(PlayerbotAI* ai) : Trigger(ai, "bt cc break", 1) {}
+    bool IsActive() override;
+};
+
+class BtStunTargetAction : public Action
+{
+public:
+    BtStunTargetAction(PlayerbotAI* ai) : Action(ai, "bt stun target") {}
+    bool Execute(Event event) override;
+};
+
+class BtEscapeCcAction : public Action
+{
+public:
+    BtEscapeCcAction(PlayerbotAI* ai) : Action(ai, "bt escape cc") {}
+    bool Execute(Event event) override;
+};
+
+class BtBreakCcAction : public Action
+{
+public:
+    BtBreakCcAction(PlayerbotAI* ai) : Action(ai, "bt break cc") {}
+    bool Execute(Event event) override;
+};
+
+class BtPvpStrategy : public Strategy
+{
+public:
+    BtPvpStrategy(PlayerbotAI* ai) : Strategy(ai) {}
+    std::string const getName() override { return "bt pvp"; }
+    void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+};
+
+class BtStrategyContext : public NamedObjectContext<Strategy>
+{
+public:
+    BtStrategyContext() : NamedObjectContext<Strategy>(false, false) { creators["bt pvp"] = &BtStrategyContext::pvp; }
+
+private:
+    static Strategy* pvp(PlayerbotAI* ai) { return new BtPvpStrategy(ai); }
+};
+
+class BtTriggerContext : public NamedObjectContext<Trigger>
+{
+public:
+    BtTriggerContext()
+    {
+        creators["bt kill window"] = &BtTriggerContext::kill_window;
+        creators["bt peel self"] = &BtTriggerContext::peel_self;
+        creators["bt cc break"] = &BtTriggerContext::cc_break;
+    }
+
+private:
+    static Trigger* kill_window(PlayerbotAI* ai) { return new BtKillWindowTrigger(ai); }
+    static Trigger* peel_self(PlayerbotAI* ai) { return new BtPeelSelfTrigger(ai); }
+    static Trigger* cc_break(PlayerbotAI* ai) { return new BtCcBreakTrigger(ai); }
+};
+
+class BtActionContext : public NamedObjectContext<Action>
+{
+public:
+    BtActionContext()
+    {
+        creators["bt stun target"] = &BtActionContext::stun_target;
+        creators["bt escape cc"] = &BtActionContext::escape_cc;
+        creators["bt break cc"] = &BtActionContext::break_cc;
+    }
+
+private:
+    static Action* stun_target(PlayerbotAI* ai) { return new BtStunTargetAction(ai); }
+    static Action* escape_cc(PlayerbotAI* ai) { return new BtEscapeCcAction(ai); }
+    static Action* break_cc(PlayerbotAI* ai) { return new BtBreakCcAction(ai); }
+};
+
+#endif
