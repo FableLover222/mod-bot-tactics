@@ -1,0 +1,18 @@
+#
+# mod-bot-tactics - our PvP layer for mod-playerbots + self-test bench
+#
+
+[worldserver]
+
+#    BotTactics.Bench.MapId / X / Y / Z
+#        Where bench duels are fought (default: GM Island, no creatures). Fighters stand
+#        BotTactics.Bench.Gap yards apart on the X axis around this point.
+BotTactics.Bench.MapId = 1
+BotTactics.Bench.X = 16226.0
+BotTactics.Bench.Y = 16257.0
+BotTactics.Bench.Z = 13.2
+BotTactics.Bench.Gap = 24.0
+
+#    BotTactics.Bench.RoundTimeoutSecs
+#        A duel still running after this many seconds is stopped and recorded as a draw.
+BotTactics.Bench.RoundTimeoutSecs = 150
