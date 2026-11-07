@@ -69,20 +69,27 @@ namespace
         char const* escape;
         float stunIntoBreakBelowPct;
         char const* healerCc;  // arena: CC on the enemy healer during the team burst (BotTactics.Pvp.HealerCc.*)
+        char const* chainStun;  // arena CC chain: stuns for the kill target (BotTactics.Pvp.Chain.Stun.*)
+        char const* chainCc;    // arena CC chain: CC for the enemy healer / off target (BotTactics.Pvp.Chain.Cc.*)
     };
 
     constexpr ClassListDefaults CLASS_LIST_DEFAULTS[] = {
-        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", "", 0.0f, "intimidating shout"},
+        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", "", 0.0f, "intimidating shout",
+         "concussion blow, shockwave", "intimidating shout"},
         {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance", 0.0f,
-         "repentance, hammer of justice"},
-        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot", 0.0f, "scatter shot, freezing arrow"},
-        {"Rogue", CLASS_ROGUE, "cheap shot", "", 0.0f, "blind, gouge"},
-        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream", 0.0f, "silence, psychic scream"},
-        {"DeathKnight", CLASS_DEATH_KNIGHT, "", "", 0.0f, "strangulate"},
-        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock", 0.0f, "hex"},
-        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph", 20.0f, "polymorph"},
-        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear", 0.0f, "fear, death coil"},
-        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots", 0.0f, "cyclone"},
+         "repentance, hammer of justice", "hammer of justice", "repentance"},
+        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot", 0.0f, "scatter shot, freezing arrow", "intimidation",
+         "scatter shot, freezing arrow"},
+        {"Rogue", CLASS_ROGUE, "cheap shot", "", 0.0f, "blind, gouge", "cheap shot, kidney shot", "blind, gouge"},
+        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream", 0.0f, "silence, psychic scream", "psychic horror",
+         "psychic scream, psychic horror"},
+        {"DeathKnight", CLASS_DEATH_KNIGHT, "", "", 0.0f, "strangulate", "", "strangulate, hungering cold"},
+        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock", 0.0f, "hex", "", "hex"},
+        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph", 20.0f, "polymorph", "deep freeze",
+         "polymorph, dragon's breath"},
+        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear", 0.0f, "fear, death coil",
+         "shadowfury", "fear, howl of terror, death coil"},
+        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots", 0.0f, "cyclone", "bash, maim", "cyclone"},
     };
 
     // "a, B ,c" -> {"a", "b", "c"}: comma separated, trimmed, lowercased, empty entries dropped.
@@ -136,10 +143,15 @@ namespace
                 std::string("BotTactics.Pvp.StunIntoBreakBelowPct.") + d.key, d.stunIntoBreakBelowPct);
             lists->healerCc[d.cls] = ParseSpellNames(
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.HealerCc.") + d.key, d.healerCc));
+            lists->chainStun[d.cls] = ParseSpellNames(
+                sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Chain.Stun.") + d.key, d.chainStun));
+            lists->chainCc[d.cls] = ParseSpellNames(
+                sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Chain.Cc.") + d.key, d.chainCc));
             if (debug)
-                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}] healerCc=[{}]", d.key,
+                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}] healerCc=[{}] chainStun=[{}] chainCc=[{}]", d.key,
                          JoinNames(lists->stun[d.cls]), JoinNames(lists->escape[d.cls]),
-                         JoinNames(lists->healerCc[d.cls]));
+                         JoinNames(lists->healerCc[d.cls]), JoinNames(lists->chainStun[d.cls]),
+                         JoinNames(lists->chainCc[d.cls]));
         }
         BtPvp::SetSpellLists(std::move(lists));  // fully built before publishing; never modified afterwards
     }
@@ -157,15 +169,17 @@ namespace
         s.stunIntoBreak = sConfigMgr->GetOption<bool>("BotTactics.Pvp.StunIntoBreak", false);
         s.healerCcEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.HealerCc.Enable", true);
         s.healerCcPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.HealerCcPct", 60.0f);
+        s.chainEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.Chain.Enable", true);
+        s.chainLeadMs = sConfigMgr->GetOption<uint32>("BotTactics.Pvp.Chain.LeadMs", 300);
         s.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         g_arenaTargetMode = int(sConfigMgr->GetOption<uint32>("BotTactics.Arena.TargetMode", 1));
         LoadSpellLists(s.debug);
         LOG_INFO("module",
                  "mod-bot-tactics: pvp={} killWindow={}%({}) peel={}%({}) trinket={}%(ccBreak {}) stunIntoBreak={} "
-                 "healerCc={}%({})",
+                 "healerCc={}%({}) chain={}(lead {} ms)",
                  g_pvpEnabled, s.killWindowPct, s.killWindowEnable ? "on" : "off", s.peelPct,
                  s.peelEnable ? "on" : "off", s.trinketPct, s.ccBreakEnable ? "on" : "off", s.stunIntoBreak,
-                 s.healerCcPct, s.healerCcEnable ? "on" : "off");
+                 s.healerCcPct, s.healerCcEnable ? "on" : "off", s.chainEnable ? "on" : "off", s.chainLeadMs);
     }
 
     bool InPvpFight(Player* p)

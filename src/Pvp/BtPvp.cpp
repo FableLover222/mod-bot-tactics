@@ -224,9 +224,9 @@ namespace
         float range = info->GetMaxRange(false, bot);
         if (!bot->IsWithinDist(healer, range > 0.0f ? range : selfRadius))
             return false;
-        if (selfRadius > 0.0f && bot->IsWithinDist(kill, selfRadius + AOE_KILL_MARGIN))
+        if (kill && selfRadius > 0.0f && bot->IsWithinDist(kill, selfRadius + AOE_KILL_MARGIN))
             return false;
-        if (targetRadius > 0.0f && healer->IsWithinDist(kill, targetRadius + AOE_KILL_MARGIN))
+        if (kill && targetRadius > 0.0f && healer->IsWithinDist(kill, targetRadius + AOE_KILL_MARGIN))
             return false;
         return true;
     }
@@ -389,6 +389,34 @@ namespace BtPvp
             return nullptr;
         return t;
     }
+
+    // Thin exports of the file-local helpers above ("::X" = the anonymous-namespace version).
+    uint32 SpellIdOf(PlayerbotAI* ai, char const* name) { return ::SpellIdOf(ai, name); }
+    bool DrAllows(Unit* target, uint32 spellId) { return ::DrAllows(target, spellId); }
+    bool IsCcSpell(SpellInfo const* info) { return ::IsCcSpell(info); }
+    bool BreaksOnDamage(SpellInfo const* info) { return info && ::BreaksOnDamage(info); }
+    bool HasDamageOverTime(Unit* u) { return ::HasDamageOverTime(u); }
+    bool GeometryOk(Player* bot, SpellInfo const* info, Unit* target, Unit* keepOut)
+    {
+        return ::GeometryOk(bot, info, target, keepOut);
+    }
+
+    bool TeammateCastingCcOn(Player* bot, Unit* target)
+    {
+        Battleground* bg = bot->GetBattleground();
+        return bg && ::TeammateCastingCcOn(bg, bot, target);
+    }
+
+    // Default: never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
+    bool StunStartAllowed(Player* bot, Unit* t)
+    {
+        if (Get().stunIntoBreak || !EnemyCanBreakStun(t))
+            return true;
+        std::shared_ptr<SpellLists const> lists = GetSpellLists();
+        uint8 cls = bot->getClass();
+        return lists && cls < lists->stunIntoBreakBelowPct.size() &&
+               t->GetHealthPct() <= lists->stunIntoBreakBelowPct[cls];
+    }
 }
 
 bool BtKillWindowTrigger::IsActive()
@@ -396,15 +424,16 @@ bool BtKillWindowTrigger::IsActive()
     BtPvp::Settings const& s = BtPvp::Get();
     if (!s.killWindowEnable)
         return false;
-    Unit* t = BtPvp::EnemyPlayerTarget(bot);
-    if (!t || t->GetHealthPct() > s.killWindowPct || BtPvp::IsControlled(t))
+    // Arena with chaining on: "bt cc chain" owns the kill-target stuns (team-timed).
+    if (s.chainEnable && bot->InArena())
         return false;
-    // Default: never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
-    if (s.stunIntoBreak || !BtPvp::EnemyCanBreakStun(t))
-        return true;
-    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
-    uint8 cls = bot->getClass();
-    return lists && cls < lists->stunIntoBreakBelowPct.size() && t->GetHealthPct() <= lists->stunIntoBreakBelowPct[cls];
+    Unit* t = BtPvp::EnemyPlayerTarget(bot);
+    if (!t || t->GetHealthPct() > s.killWindowPct)
+        return false;
+    // Chain on: an already controlled target is fine, the action times the stun to land as the CC ends.
+    if (!s.chainEnable && BtPvp::IsControlled(t))
+        return false;
+    return BtPvp::StunStartAllowed(bot, t);
 }
 
 bool BtPeelSelfTrigger::IsActive()
@@ -429,6 +458,8 @@ bool BtCcBreakTrigger::IsActive()
 bool BtHealerCcWindowTrigger::IsActive()
 {
     if (!BtPvp::Get().healerCcEnable)
+        return false;
+    if (BtPvp::Get().chainEnable)  // the chain locks the healer instead (arena only, like this trigger)
         return false;
     std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
     if (!lists)
@@ -474,7 +505,14 @@ bool BtStunTargetAction::isUseful()
 {
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
-    return t && lists && PickSpell(botAI, ClassList(lists->stun, bot->getClass()), t) != nullptr;
+    if (!t || !lists)
+        return false;
+    if (BtPvp::Get().chainEnable)  // timed: only when the current CC (ours or a teammate's) is about to end
+    {
+        BtCcChain::Decision d;
+        return BtCcChain::Pick(botAI, bot, t, ClassList(lists->stun, bot->getClass()), nullptr, false, d);
+    }
+    return PickSpell(botAI, ClassList(lists->stun, bot->getClass()), t) != nullptr;
 }
 
 bool BtEscapeCcAction::isUseful()
@@ -492,6 +530,12 @@ bool BtStunTargetAction::Execute(Event /*event*/)
     std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
     if (!lists)
         return false;
+    if (BtPvp::Get().chainEnable)
+    {
+        BtCcChain::Decision d;
+        return BtCcChain::Pick(botAI, bot, t, ClassList(lists->stun, bot->getClass()), nullptr, false, d) &&
+               BtCcChain::Cast(botAI, bot, d, "kill-window stun");
+    }
     char const* name = PickSpell(botAI, ClassList(lists->stun, bot->getClass()), t);
     bool ok = name && botAI->CastSpell(name, t);
     if (BtPvp::Get().debug)
@@ -550,6 +594,7 @@ float BtSuppressStockBreakMultiplier::GetValue(Action* action)
 void BtPvpStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
 {
     multipliers.push_back(new BtSuppressStockBreakMultiplier(botAI));
+    multipliers.push_back(new BtNoDamageOnBreakableCcMultiplier(botAI));
 }
 
 void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
@@ -559,4 +604,9 @@ void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("bt kill window", {NextAction("bt stun target", ACTION_INTERRUPT + 2)}));
     // Above normal damage, below the kill-window stun (direct kill pressure) and the escape/break emergencies.
     triggers.push_back(new TriggerNode("bt healer cc window", {NextAction("bt cc healer", ACTION_INTERRUPT + 1)}));
+    // Arena CC chain (BtCcChain.h): kill-target stun chain + off-target (healer) CC chain, timed against the
+    // team's shared CC timeline. Between the kill-window stun and the healer CC / normal damage.
+    triggers.push_back(new TriggerNode("bt cc chain", {NextAction("bt chain cc", ACTION_INTERRUPT + 1.5f)}));
+    // Our victim sits in a damage-breakable CC: switch to the kill target (or stop hitting) before any damage.
+    triggers.push_back(new TriggerNode("bt target in cc", {NextAction("bt leave cc target", ACTION_INTERRUPT + 3)}));
 }

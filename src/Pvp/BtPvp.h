@@ -24,6 +24,12 @@
  *                                          turtled, not claimed by a teammate's cast in the last 2 s). The bot's
  *                                          victim/selection stay on the kill target.
  *
+ *   bt cc chain     -> bt chain cc      : arena team CC chaining (BtCcChain.h); with Chain.Enable it replaces
+ *                                          the healer cc window and the arena kill-window stun, and times the
+ *                                          duel/BG kill-window stun against CC already on the target.
+ *   bt target in cc -> bt leave cc target : victim in a damage-breakable CC -> kill target / stop attacking;
+ *                                          multiplier "bt no damage on breakable cc" zeroes such damage.
+ *
  * Per-class spell lists (BotTactics.Pvp.Stun.<Class> / BotTactics.Pvp.Escape.<Class>) and the per-behaviour
  * switches (BotTactics.Pvp.KillWindow/Peel/CcBreak.Enable) come from the config, live with .reload config.
  */
@@ -44,6 +50,7 @@
 #include <vector>
 
 class Player;
+class SpellInfo;
 class Unit;
 
 namespace BtPvp
@@ -60,6 +67,8 @@ namespace BtPvp
         bool stunIntoBreak = false;  // true: kill-window stun even if the enemy can break it at once
         bool healerCcEnable = true;  // arena: CC the enemy healer while the team bursts the kill target
         float healerCcPct = 60.0f;   // ... once the kill target is at or below this HP%
+        bool chainEnable = true;     // team CC chaining (BtCcChain.h); also times the kill-window stun
+        uint32 chainLeadMs = 300;    // the next CC may land this much before the current one ends
     };
     Settings& Get();
 
@@ -75,6 +84,9 @@ namespace BtPvp
         // Kill-window stun allowed even into an available enemy break when the enemy is at or below this HP%
         // (0 = never). Bench v2/v3: mages gained from it, rogues lost.
         std::array<float, CLASS_SLOTS> stunIntoBreakBelowPct{};
+        // CC chain (BotTactics.Pvp.Chain.Stun/Cc.<Class>): stuns for the kill target, CC for the off target.
+        std::array<std::vector<std::string>, CLASS_SLOTS> chainStun;
+        std::array<std::vector<std::string>, CLASS_SLOTS> chainCc;
     };
     std::shared_ptr<SpellLists const> GetSpellLists();
     void SetSpellLists(std::shared_ptr<SpellLists const> lists);
@@ -82,6 +94,17 @@ namespace BtPvp
     bool IsControlled(Unit* u);
     bool EnemyCanBreakStun(Unit* enemy);
     Unit* EnemyPlayerTarget(Player* bot);
+
+    // Shared helpers (implemented in BtPvp.cpp, also used by BtCcChain.cpp).
+    uint32 SpellIdOf(PlayerbotAI* ai, char const* name);
+    bool DrAllows(Unit* target, uint32 spellId);  // next application at full or half duration
+    bool IsCcSpell(SpellInfo const* info);
+    bool BreaksOnDamage(SpellInfo const* info);
+    bool HasDamageOverTime(Unit* u);
+    // Range to 'target' plus AoE safety: never catch 'keepOut' (may be null) in the spell's area.
+    bool GeometryOk(Player* bot, SpellInfo const* info, Unit* target, Unit* keepOut);
+    bool TeammateCastingCcOn(Player* bot, Unit* target);  // arena/BG teammate (bot or human) casting a CC on it
+    bool StunStartAllowed(Player* bot, Unit* target);     // trinket / Every Man for Himself rule of the kill window
 }
 
 class BtKillWindowTrigger : public Trigger
@@ -149,6 +172,8 @@ public:
     float GetValue(Action* action) override;
 };
 
+#include "BtCcChain.h"  // chain triggers/actions/multiplier registered below
+
 class BtPvpStrategy : public Strategy
 {
 public:
@@ -176,9 +201,13 @@ public:
         creators["bt peel self"] = &BtTriggerContext::peel_self;
         creators["bt cc break"] = &BtTriggerContext::cc_break;
         creators["bt healer cc window"] = &BtTriggerContext::healer_cc_window;
+        creators["bt cc chain"] = &BtTriggerContext::cc_chain;
+        creators["bt target in cc"] = &BtTriggerContext::target_in_cc;
     }
 
 private:
+    static Trigger* cc_chain(PlayerbotAI* ai) { return new BtCcChainTrigger(ai); }
+    static Trigger* target_in_cc(PlayerbotAI* ai) { return new BtTargetInCcTrigger(ai); }
     static Trigger* healer_cc_window(PlayerbotAI* ai) { return new BtHealerCcWindowTrigger(ai); }
     static Trigger* kill_window(PlayerbotAI* ai) { return new BtKillWindowTrigger(ai); }
     static Trigger* peel_self(PlayerbotAI* ai) { return new BtPeelSelfTrigger(ai); }
@@ -194,9 +223,13 @@ public:
         creators["bt escape cc"] = &BtActionContext::escape_cc;
         creators["bt break cc"] = &BtActionContext::break_cc;
         creators["bt cc healer"] = &BtActionContext::cc_healer;
+        creators["bt chain cc"] = &BtActionContext::chain_cc;
+        creators["bt leave cc target"] = &BtActionContext::leave_cc_target;
     }
 
 private:
+    static Action* chain_cc(PlayerbotAI* ai) { return new BtChainCcAction(ai); }
+    static Action* leave_cc_target(PlayerbotAI* ai) { return new BtLeaveCcTargetAction(ai); }
     static Action* cc_healer(PlayerbotAI* ai) { return new BtCcHealerAction(ai); }
     static Action* stun_target(PlayerbotAI* ai) { return new BtStunTargetAction(ai); }
     static Action* escape_cc(PlayerbotAI* ai) { return new BtEscapeCcAction(ai); }

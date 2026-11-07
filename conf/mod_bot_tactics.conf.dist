@@ -129,6 +129,54 @@ BotTactics.Pvp.HealerCc.Mage = "polymorph"
 BotTactics.Pvp.HealerCc.Warlock = "fear, death coil"
 BotTactics.Pvp.HealerCc.Druid = "cyclone"
 
+#    BotTactics.Pvp.Chain.Enable / Chain.LeadMs
+#        Arena team CC chaining (stun -> burst -> CC -> stun again). Per arena and enemy the bots share a
+#        CC timeline: the CC running on the unit (from its auras), the core's DR per DR group and a short
+#        claim (bot, spell, expected landing) for a CC still casting or in flight, so two teammates never
+#        spend CC at once. A bot casts its next CC on an enemy only when the CC running on it ends within
+#        cast time + projectile travel + LeadMs, i.e. the new CC lands just as the old one runs out; same-DR
+#        follow-ups need the core DR at full/half, and a spell of a different DR category is preferred.
+#          - Kill target ("arena kill target"): stun chain (Chain.Stun.<Class>) once it is at or below
+#            KillWindowPct HP or while a CC already runs on it; StunIntoBreak/StunIntoBreakBelowPct apply.
+#          - Enemy healer (else the other enemy): CC chain (Chain.Cc.<Class>) while the kill target is at or
+#            below HealerCcPct HP; AoE CC never catches the kill target; damage-breakable CC is skipped
+#            while a DoT ticks on it. Uses HealerCc.Enable as its switch.
+#        With Chain.Enable = 1 the chain replaces "bt healer cc window" and the arena kill-window stun, and
+#        the duel/BG kill-window stun is timed the same way. It also stops damage on enemies in a
+#        damage-breakable CC (polymorph, blind, gouge, sap, repentance, fear, hex, freezing trap, scatter):
+#        such damage actions are zeroed and the bot (and its pet) switches to the kill target or stops
+#        attacking. Healer-spec bots do not chain. Debug lines with BotTactics.Debug = 1 ("[BT] chain: ...").
+#    Default: 1 / 300
+BotTactics.Pvp.Chain.Enable = 1
+BotTactics.Pvp.Chain.LeadMs = 300
+
+#    BotTactics.Pvp.Chain.Stun.<Class> / BotTactics.Pvp.Chain.Cc.<Class>
+#        Chain spells per class, tried in order; only spells the bot knows, off cooldown, in range, with
+#        power and line of sight are used (core cast check). Notes: Cheap Shot only from stealth, Kidney
+#        Shot needs combo points, Deep Freeze only on a frozen target (core aura-state check), Psychic
+#        Horror / Death Coil are horrors (not broken by damage), Strangulate is a silence (healer lockout),
+#        Intimidation is the hunter's pet stun. Sap is not listed (out-of-combat only).
+BotTactics.Pvp.Chain.Stun.Warrior = "concussion blow, shockwave"
+BotTactics.Pvp.Chain.Stun.Paladin = "hammer of justice"
+BotTactics.Pvp.Chain.Stun.Hunter = "intimidation"
+BotTactics.Pvp.Chain.Stun.Rogue = "cheap shot, kidney shot"
+BotTactics.Pvp.Chain.Stun.Priest = "psychic horror"
+BotTactics.Pvp.Chain.Stun.DeathKnight = ""
+BotTactics.Pvp.Chain.Stun.Shaman = ""
+BotTactics.Pvp.Chain.Stun.Mage = "deep freeze"
+BotTactics.Pvp.Chain.Stun.Warlock = "shadowfury"
+BotTactics.Pvp.Chain.Stun.Druid = "bash, maim"
+BotTactics.Pvp.Chain.Cc.Warrior = "intimidating shout"
+BotTactics.Pvp.Chain.Cc.Paladin = "repentance"
+BotTactics.Pvp.Chain.Cc.Hunter = "scatter shot, freezing arrow"
+BotTactics.Pvp.Chain.Cc.Rogue = "blind, gouge"
+BotTactics.Pvp.Chain.Cc.Priest = "psychic scream, psychic horror"
+BotTactics.Pvp.Chain.Cc.DeathKnight = "strangulate, hungering cold"
+BotTactics.Pvp.Chain.Cc.Shaman = "hex"
+BotTactics.Pvp.Chain.Cc.Mage = "polymorph, dragon's breath"
+BotTactics.Pvp.Chain.Cc.Warlock = "fear, howl of terror, death coil"
+BotTactics.Pvp.Chain.Cc.Druid = "cyclone"
+
 ###################################################################################################
 # GATE DUELS
 #
