@@ -418,3 +418,42 @@ BotTactics.Warband.UseBtPvp = 1
 #    BotTactics.Warband.ZoneBlacklist
 #        Comma separated zone or area ids where bands never form or hunt, e.g. "12,40" (Elwynn, Westfall).
 BotTactics.Warband.ZoneBlacklist = ""
+
+###################################################################################################
+#    ZONE FILL
+#
+#    BotTactics.ZoneFill.Enable
+#        1 = keep enough random bots of the real player's level in his zone. Every IntervalSec the
+#        world thread counts the online random bots in each real player's zone whose level is within
+#        [L - LevelBelow, L + LevelAbove] (L = player level), per faction. A faction below
+#        TargetPerFaction gets idle random bots of that level range teleported in from zones without
+#        a real player (capitals first) to a level-matched playerbots spot (quest giver / hub) in the
+#        player's zone. Players in instances, BGs, arenas, flight or cities/sanctuaries are skipped.
+#        Never moved: bots with a master or group, war-band / bench / gate-duel bots, bots in combat,
+#        dead, queued (BG/LFG), in instances, flying, in a guild with an online real player, in an
+#        arena team, or within 150 yd of a real player (destination spots too). Toggle: .zonefill on|off,
+#        overview: .zonefill status.
+#        Default: 0
+BotTactics.ZoneFill.Enable = 0
+
+#    BotTactics.ZoneFill.IntervalSec
+#        Seconds between sweeps (minimum 10).
+BotTactics.ZoneFill.IntervalSec = 60
+
+#    BotTactics.ZoneFill.LevelBelow / LevelAbove
+#        Level window around the player's level that counts as "his level".
+BotTactics.ZoneFill.LevelBelow = 3
+BotTactics.ZoneFill.LevelAbove = 3
+
+#    BotTactics.ZoneFill.TargetPerFaction
+#        Wanted number of in-range random bots per faction in the player's zone.
+BotTactics.ZoneFill.TargetPerFaction = 25
+
+#    BotTactics.ZoneFill.MaxPerSweep
+#        Bots moved per sweep in total (each faction gets at most half, rounded up).
+BotTactics.ZoneFill.MaxPerSweep = 8
+
+#    BotTactics.ZoneFill.RelevelTeleport
+#        1 = a random bot whose level changes by 2 or more (bracket re-level) gets a playerbots teleport
+#        scheduled in 5-60 s so it relocates to a spot for its new level.
+BotTactics.ZoneFill.RelevelTeleport = 1

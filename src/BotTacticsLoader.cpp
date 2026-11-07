@@ -7,6 +7,7 @@ void AddSC_bot_tactics_arena_bench();
 void AddSC_bot_tactics_module();
 void AddSC_bot_tactics_gate_duels();
 void AddSC_bot_tactics_warbands();
+void AddSC_bot_tactics_zonefill();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -15,4 +16,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_arena_bench();
     AddSC_bot_tactics_gate_duels();
     AddSC_bot_tactics_warbands();
+    AddSC_bot_tactics_zonefill();
 }
