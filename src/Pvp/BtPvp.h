@@ -9,10 +9,11 @@
  *
  *   bt kill window  -> bt stun target   : enemy player <= KillWindowPct HP, not already controlled,
  *                                          DR (core-tracked) still at full/half -> class stun.
- *   bt peel self    -> bt escape cc     : own HP <= PeelPct and an enemy player in melee on us ->
+ *   bt peel self    -> bt escape cc     : own HP <= PeelPct and an enemy player in melee on us (classes that
+ *                                          can heal or kite only) ->
  *                                          class fear/incapacitate/root to buy time.
  *   bt kill window skips a stun while the enemy can instantly break it (medallion / Every Man for Himself)
- *                                          unless the enemy is <= 20% (the stun then wins the kill).
+ *                                          (v3: no exception).
  *   bt cc break     -> bt break cc      : we are stunned/feared/charmed/polymorphed and it matters
  *                                          (HP <= TrinketPct or the enemy is low) -> PvP medallion,
  *                                          else racial (Every Man for Himself / Will of the Forsaken).

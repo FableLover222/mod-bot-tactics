@@ -35,7 +35,7 @@ namespace
     Names const& StunList(uint8 cls)
     {
         static Names const warrior{"concussion blow", "shockwave"}, paladin{"hammer of justice"},
-            rogue{"kidney shot", "cheap shot"}, priest{"psychic horror"}, mage{"deep freeze"}, warlock{"shadowfury"},
+            rogue{"cheap shot"}, priest{"psychic horror"}, mage{"deep freeze"}, warlock{"shadowfury"},
             hunter{"intimidation"}, druid{"bash", "maim"}, none{};
         switch (cls)
         {
@@ -54,8 +54,9 @@ namespace
     // Self-peel when we are low and an enemy player is on us: fear / incapacitate / root.
     Names const& EscapeList(uint8 cls)
     {
-        static Names const warrior{"intimidating shout"}, paladin{"hammer of justice", "repentance"},
-            rogue{"gouge", "blind"}, priest{"psychic scream"}, dk{"hungering cold"}, shaman{"hex", "frost shock"},
+        // Only classes that can use the bought time (heal or kite). Bench v2: warrior/rogue peel did not pay.
+        static Names const warrior{}, paladin{"hammer of justice", "repentance"},
+            rogue{}, priest{"psychic scream"}, dk{}, shaman{"hex", "frost shock"},
             mage{"frost nova", "polymorph"}, warlock{"howl of terror", "death coil", "fear"}, hunter{"scatter shot"},
             druid{"cyclone", "entangling roots"}, none{};
         switch (cls)
@@ -192,8 +193,8 @@ bool BtKillWindowTrigger::IsActive()
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     if (!t || t->GetHealthPct() > BtPvp::Get().killWindowPct || BtPvp::IsControlled(t))
         return false;
-    // Do not feed a stun into an instant break, unless it decides the kill.
-    return t->GetHealthPct() <= 20.0f || !BtPvp::EnemyCanBreakStun(t);
+    // Never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
+    return !BtPvp::EnemyCanBreakStun(t);
 }
 
 bool BtPeelSelfTrigger::IsActive()
