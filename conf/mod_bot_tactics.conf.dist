@@ -415,7 +415,7 @@ BotTactics.Arena.TargetMode = 1
 #    hunts an enemy real player (and his group) or an enemy band nearby. Never in cities, sanctuaries,
 #    instances, battlegrounds, Playerbots.PvpProhibitedZoneIds/AreaIds or the ZoneBlacklist below.
 #    Only random bots are used (no addclass/alt bots, no bots with a real master, none in BG/LFG/queue).
-#    Commands (GM): .warband status | on | off | form | hunt | disband [all]
+#    Commands (GM): .warband status | on | off | form | hunt | disband [all] | notoriety [name] [set N|reset]
 #
 #    BotTactics.Warband.Enable
 #        1 = on. Live switch: .warband on|off (off dissolves every band).
@@ -487,7 +487,8 @@ BotTactics.Warband.EngageYards = 40
 #        FlagTarget: when a band commits, the target and his group nearby get the PvP flag (the normal
 #        combat flag: it drops 5 minutes after the fight in friendly territory), otherwise unflagged
 #        players in their own territory cannot be attacked. The band members are flagged too.
-#        WarnTarget: real players of the target group get "A Horde war-band has spotted you!".
+#        WarnTarget: real players of the target group get "A Horde war-band (level 69) has spotted you!"
+#        (with ", notoriety N" when the target has a notoriety tier).
 BotTactics.Warband.FlagTarget = 1
 BotTactics.Warband.WarnTarget = 1
 
@@ -498,6 +499,36 @@ BotTactics.Warband.UseBtPvp = 1
 #    BotTactics.Warband.ZoneBlacklist
 #        Comma separated zone or area ids where bands never form or hunt, e.g. "12,40" (Elwynn, Westfall).
 BotTactics.Warband.ZoneBlacklist = ""
+
+#    BotTactics.Warband.Notoriety.Enable
+#        1 = escalation: every real player has a notoriety tier T (0..MaxTier), stored in the characters DB
+#        table mod_bot_tactics_warband_notoriety (created at startup if missing). A hunt in which the band
+#        engaged and the player is still alive at its end (band wiped, band dissolved, timeout, player got
+#        out of range / into a safe area) raises T by 1 and tells him "You survived the war-band. Your
+#        notoriety rises to N."; being killed by the band lowers T by DeathTierLoss. Commands, feature off,
+#        disband and shutdown never change T.
+#        A band that commits to a player with T > 0 is empowered before it arrives (one member per world
+#        tick, at most once per member per band): members below P.level + min(T * LevelPerTier,
+#        MaxLevelBonus) (never above 80) are raised to that level (new spells and talents learned), and the
+#        gear is re-rolled with the random-bot item-level ceiling (Playerbots.RandomGearScoreLimit) raised
+#        by T * IlvlPerTier (full re-roll for raised or max-level members, upgrade-only otherwise). Below the
+#        level cap the gain mostly comes from the higher level; at the cap from the raised ceiling.
+#        Raised bots keep their new level after the band dissolves. The hunt level filter (MaxLevelGap /
+#        MaxLevelGapBelow) is widened by the tier's level bonus. The warning shows level and tier:
+#        "A Horde war-band (level 69, notoriety 4) has spotted you!".
+#        Commands (GM): .warband status (lists online players' tiers) |
+#        .warband notoriety [name] [set N|reset]   (no name = selected player / yourself; reset = all zero)
+#    BotTactics.Warband.Notoriety.MaxTier       - highest tier (default 8)
+#    BotTactics.Warband.Notoriety.LevelPerTier  - levels above the player per tier (default 1)
+#    BotTactics.Warband.Notoriety.MaxLevelBonus - cap of the level bonus, hard limit 8 (default 8)
+#    BotTactics.Warband.Notoriety.IlvlPerTier   - item levels added to the gear ceiling per tier (default 5)
+#    BotTactics.Warband.Notoriety.DeathTierLoss - tiers lost when killed by a band (default 1)
+BotTactics.Warband.Notoriety.Enable = 1
+BotTactics.Warband.Notoriety.MaxTier = 8
+BotTactics.Warband.Notoriety.LevelPerTier = 1
+BotTactics.Warband.Notoriety.MaxLevelBonus = 8
+BotTactics.Warband.Notoriety.IlvlPerTier = 5
+BotTactics.Warband.Notoriety.DeathTierLoss = 1
 
 ###################################################################################################
 #    ZONE FILL

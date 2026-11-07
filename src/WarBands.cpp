@@ -18,34 +18,51 @@
  *     Optionally the target is PvP-flagged (UpdatePvP(true): the normal 5-minute combat flag) and warned.
  *   - Life: dissolved after LifetimeMin..LifetimeMax minutes, when the leader is gone/changed map, after a
  *     3-minute wipe, below 3 members, or 5 minutes without a real player in its zone.
+ *   - Notoriety (escalation): every real player has a tier T (0..MaxTier, table mod_bot_tactics_warband_notoriety,
+ *     loaded once, written async). Surviving an engaged hunt (band wiped / dissolved / timed out / target got
+ *     away alive) raises T by 1; being killed by the band lowers it by DeathTierLoss. A band that commits to a
+ *     player with T > 0 is empowered before it arrives (one member per world tick, once per member per band):
+ *     members below P.level + min(T * LevelPerTier, MaxLevelBonus <= 8) are raised to it - quietly, without
+ *     Player::GiveLevel, so neither the bot's own level-up handler (teleport for level) nor the
+ *     OnPlayerLevelChanged hooks (level-bracket reset, zone fill relocation) pull it out of the band - and their
+ *     gear is re-rolled by PlayerbotFactory::AutoGear with the random-bot ilvl ceiling raised by T * IlvlPerTier.
  */
 
 #include "BotTactics.h"
 
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Config.h"
 #include "DBCStores.h"
+#include "DatabaseEnv.h"
 #include "Group.h"
 #include "GroupMgr.h"
+#include "Guild.h"
+#include "Item.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Pet.h"
 #include "Player.h"
 #include "Random.h"
 #include "ScriptMgr.h"
 #include "SharedDefines.h"
 #include "StringFormat.h"
+#include "World.h"
 
 #include "AiObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "TravelMgr.h"
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -88,6 +105,13 @@ namespace
         bool useBtPvp = true;
         std::unordered_set<uint32> zoneBlacklist;
         bool debug = false;
+        // notoriety
+        bool notoEnable = true;
+        uint32 notoMaxTier = 8;
+        uint32 levelPerTier = 1;
+        uint32 maxLevelBonus = 8;  // hard cap 8 (owner rule: never more than 8 levels above the player)
+        uint32 ilvlPerTier = 5;
+        uint32 deathTierLoss = 1;
     };
 
     Config cfg;
@@ -164,6 +188,12 @@ namespace
         c.useBtPvp = sConfigMgr->GetOption<bool>("BotTactics.Warband.UseBtPvp", true);
         c.zoneBlacklist = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Warband.ZoneBlacklist", ""));
         c.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
+        c.notoEnable = sConfigMgr->GetOption<bool>("BotTactics.Warband.Notoriety.Enable", true);
+        c.notoMaxTier = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxTier", 8));
+        c.levelPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.LevelPerTier", 1);
+        c.maxLevelBonus = std::min<uint32>(8, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxLevelBonus", 8));
+        c.ilvlPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.IlvlPerTier", 5);
+        c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
         cfg = std::move(c);
         if (!g_loaded)
             g_enabled = cfg.enable;
@@ -174,6 +204,11 @@ namespace
                  cfg.enable, cfg.bandSize, cfg.levelRange, cfg.formIntervalSec, cfg.formChancePct, cfg.maxBots,
                  cfg.maxBandsPerZone, cfg.lifetimeMin, cfg.lifetimeMax, cfg.huntRadius, cfg.huntChancePct,
                  cfg.bandVsBandPct, cfg.flagTarget);
+        LOG_INFO("module",
+                 "[Warband] notoriety config: enable={} maxTier={} levelPerTier={} maxLevelBonus={} ilvlPerTier={} "
+                 "deathTierLoss={}",
+                 cfg.notoEnable, cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus, cfg.ilvlPerTier,
+                 cfg.deathTierLoss);
     }
 
     // ------------------------------------------------------------------------------------------------ state
@@ -221,6 +256,8 @@ namespace
         bool regrouped = false;
         uint64 lastSteerMs = 0;
         uint64 lastFlagMs = 0;
+        // notoriety: members already empowered (at most once per member per band)
+        std::set<ObjectGuid> empowered;
         // health
         uint64 wipedSinceMs = 0;
         uint64 leaderDeadSinceMs = 0;
@@ -284,6 +321,131 @@ namespace
     {
         auto it = g_bands.find(id);
         return it == g_bands.end() ? nullptr : &it->second;
+    }
+
+    // ------------------------------------------------------------------------------------------------ notoriety store
+    // One row per real player (characters.guid). Loaded once (first world tick), written asynchronously.
+    constexpr char const* NOTO_TABLE = "mod_bot_tactics_warband_notoriety";
+
+    struct NotorietyEntry
+    {
+        uint32 tier = 0;
+        uint32 survived = 0;
+        uint32 deaths = 0;
+    };
+
+    std::unordered_map<uint32, NotorietyEntry> g_noto;  // guid low -> entry
+    bool g_notoLoaded = false;
+
+    void LoadNotoriety()
+    {
+        g_notoLoaded = true;
+        g_noto.clear();
+        // Safety net in case the module SQL was not applied (same definition as data/sql/db-characters/base).
+        CharacterDatabase.DirectExecute(
+            "CREATE TABLE IF NOT EXISTS `mod_bot_tactics_warband_notoriety` ("
+            "`guid` INT UNSIGNED NOT NULL, `tier` TINYINT UNSIGNED NOT NULL DEFAULT 0, "
+            "`survived` INT UNSIGNED NOT NULL DEFAULT 0, `deaths` INT UNSIGNED NOT NULL DEFAULT 0, "
+            "`updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, "
+            "PRIMARY KEY (`guid`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        QueryResult result =
+            CharacterDatabase.Query("SELECT `guid`, `tier`, `survived`, `deaths` FROM `{}`", NOTO_TABLE);
+        if (result)
+        {
+            do
+            {
+                Field* f = result->Fetch();
+                NotorietyEntry e;
+                e.tier = f[1].Get<uint8>();
+                e.survived = f[2].Get<uint32>();
+                e.deaths = f[3].Get<uint32>();
+                g_noto[f[0].Get<uint32>()] = e;
+            } while (result->NextRow());
+        }
+        LOG_INFO("module", "[Warband] notoriety: {} entries loaded", uint32(g_noto.size()));
+    }
+
+    void SaveNotoriety(uint32 low, NotorietyEntry const& e)
+    {
+        CharacterDatabase.Execute(
+            "REPLACE INTO `mod_bot_tactics_warband_notoriety` (`guid`, `tier`, `survived`, `deaths`, `updated_at`) "
+            "VALUES ({}, {}, {}, {}, NOW())",
+            low, std::min<uint32>(e.tier, 255), e.survived, e.deaths);
+    }
+
+    NotorietyEntry& NotoEntry(ObjectGuid g)
+    {
+        if (!g_notoLoaded)
+            LoadNotoriety();
+        return g_noto[g.GetCounter()];
+    }
+
+    // Effective tier (clamped to the current MaxTier, 0 when the feature is off).
+    uint32 GetTier(ObjectGuid g)
+    {
+        if (!cfg.notoEnable)
+            return 0;
+        if (!g_notoLoaded)
+            LoadNotoriety();
+        auto it = g_noto.find(g.GetCounter());
+        return it == g_noto.end() ? 0 : std::min(it->second.tier, cfg.notoMaxTier);
+    }
+
+    uint32 TierLevelBonus(uint32 tier) { return std::min(tier * cfg.levelPerTier, cfg.maxLevelBonus); }
+
+    uint32 MaxBotLevel() { return std::min<uint32>(80, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)); }
+
+    // Level a band hunting `t` (tier `tier`) is raised to.
+    uint8 TierTargetLevel(Player* t, uint32 tier)
+    {
+        return uint8(std::min<uint32>(t->GetLevel() + TierLevelBonus(tier), MaxBotLevel()));
+    }
+
+    // The player got away alive from an engaged band.
+    void NotorietySurvived(Player* t, uint32 bandId, std::string const& why)
+    {
+        if (!cfg.notoEnable || !t)
+            return;
+        NotorietyEntry& e = NotoEntry(t->GetGUID());
+        uint32 old = std::min(e.tier, cfg.notoMaxTier);
+        e.tier = std::min(old + 1, cfg.notoMaxTier);
+        ++e.survived;
+        SaveNotoriety(t->GetGUID().GetCounter(), e);
+        if (IsRealPlayer(t))
+        {
+            if (e.tier > old)
+                ChatHandler(t->GetSession())
+                    .SendSysMessage(Acore::StringFormat(
+                        "|cffffd700You survived the war-band. Your notoriety rises to {}.|r", e.tier));
+            else
+                ChatHandler(t->GetSession())
+                    .SendSysMessage(Acore::StringFormat(
+                        "|cffffd700You survived the war-band. Your notoriety stays at its maximum ({}).|r", e.tier));
+        }
+        LOG_INFO("module", "[Warband] notoriety {} survived band #{} ({}): tier {} -> {} (survived {}, deaths {})",
+                 t->GetName(), bandId, why, old, e.tier, e.survived, e.deaths);
+    }
+
+    // The player was killed by the band.
+    void NotorietyKilled(ObjectGuid g, uint32 bandId)
+    {
+        if (!cfg.notoEnable || g.IsEmpty())
+            return;
+        NotorietyEntry& e = NotoEntry(g);
+        uint32 old = std::min(e.tier, cfg.notoMaxTier);
+        e.tier = old > cfg.deathTierLoss ? old - cfg.deathTierLoss : 0;
+        ++e.deaths;
+        SaveNotoriety(g.GetCounter(), e);
+        Player* t = ObjectAccessor::FindPlayer(g);
+        if (t && IsRealPlayer(t) && e.tier < old)
+            ChatHandler(t->GetSession())
+                .SendSysMessage(Acore::StringFormat(
+                    "|cffffd700The war-band got you. Your notoriety falls to {}.|r", e.tier));
+        std::string name = t ? t->GetName() : "";
+        if (name.empty() && !sCharacterCache->GetCharacterNameByGuid(g, name))
+            name = g.ToString();
+        LOG_INFO("module", "[Warband] notoriety {} killed by band #{}: tier {} -> {} (survived {}, deaths {})", name,
+                 bandId, old, e.tier, e.survived, e.deaths);
     }
 
     // ------------------------------------------------------------------------------------------------ checks
@@ -443,13 +605,161 @@ namespace
         p->UpdatePvP(true);
     }
 
+    // ------------------------------------------------------------------------------------------------ empowerment
+    float AvgEquippedIlvl(Player* p)
+    {
+        uint32 sum = 0, n = 0;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            if (slot == EQUIPMENT_SLOT_BODY || slot == EQUIPMENT_SLOT_TABARD)
+                continue;
+            if (Item* it = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                if (ItemTemplate const* proto = it->GetTemplate())
+                {
+                    sum += proto->ItemLevel;
+                    ++n;
+                }
+        }
+        return n ? float(sum) / float(n) : 0.0f;
+    }
+
+    // Player::GiveLevel without the SMSG_LEVELUP_INFO packet and without OnPlayerLevelChanged: the packet makes the
+    // bot run "auto maintenance on levelup", which queues a teleport for level (the member would leave the band),
+    // and the hook drives level-bracket resets and the zone fill relocation. Health/mana keep their percentage.
+    void RaiseLevelQuietly(Player* p, uint8 level)
+    {
+        if (level <= p->GetLevel())
+            return;
+        float hpPct = p->GetMaxHealth() ? float(p->GetHealth()) / float(p->GetMaxHealth()) : 1.0f;
+        float mpPct = p->GetMaxPower(POWER_MANA) ? float(p->GetPower(POWER_MANA)) / float(p->GetMaxPower(POWER_MANA)) : 1.0f;
+
+        if (Guild* guild = p->GetGuild())
+            guild->UpdateMemberData(p, GUILD_MEMBER_DATA_LEVEL, level);
+
+        PlayerLevelInfo info;
+        sObjectMgr->GetPlayerLevelInfo(p->getRace(true), p->getClass(), level, &info);
+        PlayerClassLevelInfo classInfo;
+        sObjectMgr->GetPlayerClassLevelInfo(p->getClass(), level, &classInfo);
+
+        p->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(level));
+        p->SetUInt32Value(PLAYER_XP, 0);
+        p->_ApplyAllLevelScaleItemMods(false);
+        p->SetLevel(level);
+        p->UpdateSkillsForLevel();
+        for (uint8 i = STAT_STRENGTH; i < MAX_STATS; ++i)
+            p->SetCreateStat(Stats(i), info.stats[i]);
+        p->SetCreateHealth(classInfo.basehealth);
+        p->SetCreateMana(classInfo.basemana);
+        p->InitTalentForLevel();
+        p->InitTaxiNodesForLevel();
+        p->InitGlyphsForLevel();
+        p->UpdateAllStats();
+        p->UpdateSkillsToMaxSkillsForLevel();
+        p->_ApplyAllLevelScaleItemMods(true);
+        if (p->IsAlive())
+        {
+            p->SetHealth(std::max<uint32>(1, uint32(float(p->GetMaxHealth()) * hpPct)));
+            if (p->GetMaxPower(POWER_MANA))
+                p->SetPower(POWER_MANA, uint32(float(p->GetMaxPower(POWER_MANA)) * mpPct));
+        }
+        if (Pet* pet = p->GetPet())
+            pet->SynchronizeLevelWithOwner();
+    }
+
+    // Raise to targetLevel (if below), learn the new spells/talents like the bot's own level-up handler would, and
+    // re-roll the gear with the random-bot ilvl ceiling raised by tier * IlvlPerTier. Returns a log fragment.
+    std::string EmpowerMember(Player* p, uint8 targetLevel, uint32 tier)
+    {
+        uint32 oldLevel = p->GetLevel();
+        float oldIlvl = AvgEquippedIlvl(p);
+        bool raised = false;
+        if (oldLevel < targetLevel)
+        {
+            RaiseLevelQuietly(p, targetLevel);
+            raised = true;
+            PlayerbotFactory factory(p, targetLevel);
+            factory.InitClassSpells();
+            factory.InitAvailableSpells();
+            factory.InitTalentsTree(true, true, true);  // same as AutoMaintenanceOnLevelupAction::AutoPickTalents
+            factory.InitPetTalents();
+        }
+
+        // Gear: same parameters random bots are rolled with (Playerbots.RandomGearQualityLimit / ScoreLimit), the
+        // ceiling raised per tier. Below the level cap the ceiling rarely binds (items are taken from the
+        // required-level window), so the gain there comes from the new level; at the cap it is the ceiling.
+        uint32 quality = sPlayerbotAIConfig.RandomGearQualityLimit > 0 ? uint32(sPlayerbotAIConfig.RandomGearQualityLimit)
+                                                                        : uint32(ITEM_QUALITY_RARE);
+        uint32 baseCap = sPlayerbotAIConfig.RandomGearScoreLimit > 0 ? uint32(sPlayerbotAIConfig.RandomGearScoreLimit) : 0;
+        uint32 cap = baseCap ? baseCap + tier * cfg.ilvlPerTier : 0;
+        // Full re-gear (strip + roll, as the "autogear reset" command does) when the level changed or the raised
+        // ceiling matters; otherwise only upgrades (incremental: a slot changes when the new item is 1.2x better).
+        bool full = raised || p->GetLevel() >= MaxBotLevel();
+        if (full)
+        {
+            PlayerbotFactory::DestroyEquippedGear(p);
+            PlayerbotFactory::AutoGear(p, quality, cap, false, sPlayerbotAIConfig.TwoRoundsGearInit);
+        }
+        else
+            PlayerbotFactory::AutoGear(p, quality, cap, true);
+
+        return Acore::StringFormat("{} lvl {}->{} ilvl {:.0f}->{:.0f} (cap {}, {})", p->GetName(), oldLevel,
+                                   p->GetLevel(), oldIlvl, AvgEquippedIlvl(p), cap ? std::to_string(cap) : "none",
+                                   full ? "full" : "upgrade");
+    }
+
+    struct EmpowerJob
+    {
+        uint32 bandId;
+        ObjectGuid guid;
+        uint8 level;
+        uint32 tier;
+    };
+    std::deque<EmpowerJob> g_empowerQueue;
+
+    // One member per world tick (PlayerbotFactory work is a few ms per bot). Jobs of bands that stopped hunting or
+    // of members that left are dropped; dead members (cannot equip) wait while the hunt lasts.
+    void ProcessEmpowerQueue()
+    {
+        size_t budget = g_empowerQueue.size();
+        while (budget-- && !g_empowerQueue.empty())
+        {
+            EmpowerJob job = g_empowerQueue.front();
+            g_empowerQueue.pop_front();
+            Band* b = FindBand(job.bandId);
+            if (!b || b->state != BandState::Hunting ||
+                std::find(b->members.begin(), b->members.end(), job.guid) == b->members.end())
+                continue;
+            Player* p = ObjectAccessor::FindPlayer(job.guid);
+            if (!p || !p->IsInWorld() || p->IsBeingTeleported() || p->InBattleground() || !p->GetSession() ||
+                p->GetSession()->IsLoggingOut())
+                continue;
+            if (!p->IsAlive())
+            {
+                g_empowerQueue.push_back(job);  // retry when resurrected
+                continue;
+            }
+            std::string what = EmpowerMember(p, job.level, job.tier);
+            if (Player* leader = ObjectAccessor::FindPlayer(b->leader))
+                ApplyMemberAI(*b, p, leader, false);
+            LOG_INFO("module", "[Warband] notoriety: #{} empowered (tier {}): {}", b->id, job.tier, what);
+            return;
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------ dissolve
-    void Dissolve(uint32 id, std::string const& reason)
+    void EndHunt(Band& b, std::string const& reason, bool success, bool judge = true);
+
+    // judge = false: administrative end (command, feature off, shutdown) - no notoriety change.
+    void Dissolve(uint32 id, std::string const& reason, bool judge = true)
     {
         Band* bp = FindBand(id);
         if (!bp)
             return;
         Band& b = *bp;
+
+        // A band that falls apart while hunting a player ends the hunt first (the prey survived it).
+        if (b.state == BandState::Hunting && !b.targetPlayer.IsEmpty())
+            EndHunt(b, "band dissolved: " + reason, false, judge);
 
         // End a mutual band fight cleanly.
         for (auto& [oid, o] : g_bands)
@@ -498,7 +808,8 @@ namespace
         for (auto const& [id, b] : g_bands)
             ids.push_back(id);
         for (uint32 id : ids)
-            Dissolve(id, reason);
+            Dissolve(id, reason, false);
+        g_empowerQueue.clear();
     }
 
     // ------------------------------------------------------------------------------------------------ formation
@@ -738,16 +1049,15 @@ namespace
         return false;
     }
 
-    void WarnPlayer(Player* t, TeamId bandTeam)
+    void WarnPlayer(Player* t, std::string const& msg)
     {
         if (!cfg.warnTarget || !t || !IsRealPlayer(t))
             return;
-        ChatHandler(t->GetSession())
-            .SendSysMessage(Acore::StringFormat("|cffff2020A {} war-band has spotted you!|r", TeamName(bandTeam)));
+        ChatHandler(t->GetSession()).SendSysMessage(msg);
     }
 
     // Target's group (real players and their bots) nearby: flag them and warn the real ones.
-    void FlagAndWarnTargetGroup(Player* t, TeamId bandTeam, bool warn)
+    void FlagAndWarnTargetGroup(Player* t, std::string const& warnMsg, bool warn)
     {
         std::vector<Player*> list{t};
         if (Group* g = t->GetGroup())
@@ -760,7 +1070,7 @@ namespace
             if (cfg.flagTarget)
                 FlagPlayer(m);
             if (warn)
-                WarnPlayer(m, bandTeam);
+                WarnPlayer(m, warnMsg);
         }
     }
 
@@ -778,14 +1088,42 @@ namespace
         b.lastFlagMs = g_now;
         g_playerCooldown[t->GetGUID().GetRawValue()] =
             g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
-        FlagAndWarnTargetGroup(t, b.team, true);
+
+        // Notoriety: empower the members (queued, one per world tick) and announce the band's resulting level.
+        uint32 tier = GetTier(t->GetGUID());
+        uint8 targetLevel = tier ? TierTargetLevel(t, tier) : 0;
+        uint32 sum = 0, n = 0, queued = 0;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+            {
+                sum += std::max<uint32>(p->GetLevel(), targetLevel);
+                ++n;
+                if (tier && !b.empowered.count(g))
+                {
+                    b.empowered.insert(g);
+                    g_empowerQueue.push_back({b.id, g, targetLevel, tier});
+                    ++queued;
+                }
+            }
+        uint32 shownLevel = n ? (sum + n / 2) / n : leader->GetLevel();
+        std::string warn = tier ? Acore::StringFormat("|cffff2020A {} war-band (level {}, notoriety {}) has spotted you!|r",
+                                                      TeamName(b.team), shownLevel, tier)
+                                : Acore::StringFormat("|cffff2020A {} war-band (level {}) has spotted you!|r",
+                                                      TeamName(b.team), shownLevel);
+        FlagAndWarnTargetGroup(t, warn, true);
         for (ObjectGuid const& g : b.members)
             if (Player* p = ObjectAccessor::FindPlayer(g))
                 FlagPlayer(p);  // fair: the prey may strike first
         ++g_huntsTotal;
-        LOG_INFO("module", "[Warband] #{} {} hunts player {} (lvl {}) in {}, {:.0f} yd{}", b.id, TeamName(b.team),
-                 t->GetName(), t->GetLevel(), ZoneName(t->GetZoneId()), leader->GetExactDist(t),
-                 forced ? " (forced)" : "");
+        LOG_INFO("module", "[Warband] #{} {} hunts player {} (lvl {}, notoriety {}) in {}, {:.0f} yd{}", b.id,
+                 TeamName(b.team), t->GetName(), t->GetLevel(), tier, ZoneName(t->GetZoneId()),
+                 leader->GetExactDist(t), forced ? " (forced)" : "");
+        if (tier)
+            LOG_INFO("module",
+                     "[Warband] notoriety: #{} empowering {} member(s) for {} (tier {}): level {} (+{} over the player), "
+                     "ilvl ceiling +{}",
+                     b.id, queued, t->GetName(), tier, uint32(targetLevel), int32(targetLevel) - int32(t->GetLevel()),
+                     tier * cfg.ilvlPerTier);
     }
 
     void CommitBand(Band& b, Player* leader, Band& o)
@@ -815,7 +1153,7 @@ namespace
                  TeamName(o.team), ZoneName(b.zoneId), ol ? leader->GetExactDist(ol) : -1.0f);
     }
 
-    void EndHunt(Band& b, std::string const& reason, bool success)
+    void EndHunt(Band& b, std::string const& reason, bool success, bool judge)
     {
         if (b.state != BandState::Hunting)
             return;
@@ -825,6 +1163,19 @@ namespace
                 g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
             if (success)
                 g_playerDiedToBand[b.targetPlayer.GetRawValue()] = g_now;
+            // Notoriety: only hunts where the band actually engaged count. Killed -> down; still alive (band wiped,
+            // dissolved, timed out, target got away) -> up. Target offline / dead of something else -> no change.
+            if (judge && cfg.notoEnable)
+            {
+                if (success)
+                    NotorietyKilled(b.targetPlayer, b.id);
+                else if (b.engaged)
+                {
+                    Player* t = ObjectAccessor::FindPlayer(b.targetPlayer);
+                    if (t && t->IsInWorld() && t->IsAlive() && !t->HasPlayerFlag(PLAYER_FLAGS_GHOST))
+                        NotorietySurvived(t, b.id, reason);
+                }
+            }
         }
         if (success)
             ++g_killsTotal;
@@ -870,7 +1221,12 @@ namespace
         {
             if (rp.team == b.team || rp.mapId != leader->GetMapId())
                 continue;
-            if (float(rp.level) > avg + float(cfg.maxLevelGap) || float(rp.level) + float(cfg.maxLevelGapBelow) < avg)
+            // A notorious player may be hunted by a band up to the tier bonus below him (it is raised on commit),
+            // and by one up to the bonus above him.
+            uint32 bonus = TierLevelBonus(GetTier(rp.guid));
+            float gapAbove = float(cfg.maxLevelGap + bonus);
+            float gapBelow = float(std::max(cfg.maxLevelGapBelow, bonus));
+            if (float(rp.level) > avg + gapAbove || float(rp.level) + gapBelow < avg)
                 continue;
             uint64 raw = rp.guid.GetRawValue();
             auto cd = g_playerCooldown.find(raw);
@@ -1308,12 +1664,16 @@ public:
         g_now += diff;
         if (!g_loaded)
             LoadConfig();
+        if (!g_notoLoaded && cfg.notoEnable)
+            LoadNotoriety();
         if (!g_enabled)
         {
             if (!g_bands.empty())
                 DissolveAll("feature off");
             return;
         }
+        if (!g_empowerQueue.empty())
+            ProcessEmpowerQueue();
         _fastMs += diff;
         _sweepMs += diff;
         if (_fastMs >= FAST_TICK_MS)
@@ -1347,6 +1707,7 @@ public:
             {"form", HandleForm, SEC_GAMEMASTER, Console::No},
             {"hunt", HandleHunt, SEC_GAMEMASTER, Console::No},
             {"disband", HandleDisband, SEC_GAMEMASTER, Console::Yes},
+            {"notoriety", HandleNotoriety, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"warband", wbTable},
@@ -1389,6 +1750,115 @@ public:
                 ZoneName(b.zoneId), alive, uint32(b.members.size()), lo, hi, StateName(b.state), target,
                 l ? l->GetName() : "?", where, uint32(left)));
         }
+
+        // Notoriety of the online real players.
+        if (!cfg.notoEnable)
+        {
+            handler->SendSysMessage("Notoriety: off (BotTactics.Warband.Notoriety.Enable = 0).");
+            return true;
+        }
+        if (!g_notoLoaded)
+            LoadNotoriety();
+        std::string list;
+        uint32 count = 0;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->IsInWorld() || !IsRealPlayer(p))
+                continue;
+            auto it = g_noto.find(p->GetGUID().GetCounter());
+            NotorietyEntry e = it == g_noto.end() ? NotorietyEntry() : it->second;
+            uint32 tier = std::min(e.tier, cfg.notoMaxTier);
+            if (!list.empty())
+                list += ", ";
+            list += Acore::StringFormat("{} (lvl {}) T{} s{}/d{}", p->GetName(), p->GetLevel(), tier, e.survived, e.deaths);
+            ++count;
+        }
+        handler->SendSysMessage(Acore::StringFormat("|cff66ccffNotoriety|r (max {}, +{} lvl/tier up to +{}, +{} ilvl/tier), "
+                                                    "{} online player(s): {}",
+                                                    cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus,
+                                                    cfg.ilvlPerTier, count, list.empty() ? "-" : list));
+        if (!g_empowerQueue.empty())
+            handler->SendSysMessage(Acore::StringFormat("Empowerment queue: {} member(s).", uint32(g_empowerQueue.size())));
+        return true;
+    }
+
+    // .warband notoriety [name] [set N|reset]  (no name: selected player or yourself)
+    static bool HandleNotoriety(ChatHandler* handler, Tail args)
+    {
+        std::vector<std::string> tok;
+        {
+            std::string cur;
+            for (char c : std::string(args))
+            {
+                if (c == ' ' || c == '\t')
+                {
+                    if (!cur.empty())
+                        tok.push_back(cur);
+                    cur.clear();
+                }
+                else
+                    cur.push_back(c);
+            }
+            if (!cur.empty())
+                tok.push_back(cur);
+        }
+        size_t i = 0;
+        std::string name;
+        if (i < tok.size() && tok[i] != "set" && tok[i] != "reset")
+            name = tok[i++];
+
+        ObjectGuid guid;
+        if (!name.empty())
+        {
+            if (!normalizePlayerName(name))
+            {
+                handler->SendSysMessage("Invalid name.");
+                return true;
+            }
+            guid = sCharacterCache->GetCharacterGuidByName(name);
+        }
+        else if (!handler->IsConsole())
+        {
+            if (Player* sel = handler->getSelectedPlayerOrSelf())
+            {
+                guid = sel->GetGUID();
+                name = sel->GetName();
+            }
+        }
+        if (guid.IsEmpty())
+        {
+            handler->SendSysMessage("Usage: .warband notoriety [name] [set N|reset] - player not found.");
+            return true;
+        }
+
+        if (!g_notoLoaded)
+            LoadNotoriety();
+        if (i < tok.size())
+        {
+            std::string action = tok[i++];
+            NotorietyEntry& e = NotoEntry(guid);
+            uint32 old = e.tier;
+            if (action == "reset")
+                e = NotorietyEntry();
+            else if (action == "set" && i < tok.size())
+                e.tier = std::min<uint32>(uint32(std::strtoul(tok[i].c_str(), nullptr, 10)), cfg.notoMaxTier);
+            else
+            {
+                handler->SendSysMessage("Usage: .warband notoriety [name] [set N|reset]");
+                return true;
+            }
+            SaveNotoriety(guid.GetCounter(), e);
+            std::string by = handler->IsConsole() ? "console" : handler->GetPlayer()->GetName();
+            LOG_INFO("module", "[Warband] notoriety {} {} by {}: tier {} -> {}", name, action, by, old, e.tier);
+        }
+
+        auto it = g_noto.find(guid.GetCounter());
+        NotorietyEntry e = it == g_noto.end() ? NotorietyEntry() : it->second;
+        uint32 tier = std::min(e.tier, cfg.notoMaxTier);
+        handler->SendSysMessage(Acore::StringFormat(
+            "{}: notoriety {}/{} (survived {}, died {}) - next band: +{} level(s) over him, ilvl ceiling +{}{}", name,
+            tier, cfg.notoMaxTier, e.survived, e.deaths, TierLevelBonus(tier), tier * cfg.ilvlPerTier,
+            cfg.notoEnable ? "" : " (notoriety is OFF)"));
         return true;
     }
 
@@ -1462,7 +1932,7 @@ public:
         if (!l)
             return true;
         if (b->state == BandState::Hunting)
-            EndHunt(*b, "re-targeted by command", false);
+            EndHunt(*b, "re-targeted by command", false, false);
         CommitPlayer(*b, l, gm, true);
         handler->SendSysMessage(Acore::StringFormat("Band #{} ({}) now hunts you, leader {} at {:.0f} yd.", b->id,
                                                     TeamName(b->team), l->GetName(), gm->GetExactDist(l)));
@@ -1488,7 +1958,7 @@ public:
             return true;
         }
         uint32 id = b->id;
-        Dissolve(id, "disbanded by command");
+        Dissolve(id, "disbanded by command", false);
         handler->SendSysMessage(Acore::StringFormat("Dissolved band #{}.", id));
         return true;
     }
