@@ -64,6 +64,7 @@
 
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
@@ -713,6 +714,7 @@ namespace
     void CleanupMatch(Lane& L)
     {
         Sh(L).live = false;
+        PvpTelemetry::MatchDiscard(L.idx);
         if (Battleground* bg = CurrentBg(L))
             if (bg->GetStatus() != STATUS_WAIT_LEAVE && bg->GetPlayersSize() > 0)
                 bg->EndBattleground(TEAM_NEUTRAL); // virtual TeamId overload: stock end path, draw
@@ -853,6 +855,7 @@ namespace
             g.csv << "# " << out.str() << "\n";
             g.csv.close();
         }
+        PvpTelemetry::RunEnd(g.finishWhy);
         for (uint32 l = 0; l < g.laneCount; ++l)
             LogoutLane(g.lanes[l]);
         g_laneCount = 0;
@@ -983,6 +986,7 @@ namespace
             ++g.draws;
         }
 
+        PvpTelemetry::MatchEnd(L.idx, g.match + 1, result);
         WriteRow(L, result, endReason, dur, bg);
 
         for (int s = 0; s < 2; ++s)
@@ -1018,6 +1022,7 @@ namespace
     // A match could not be run or finished: row "abort", cleanup, next match (two in a row end the lane).
     void MatchAbort(Lane& L, std::string const& why)
     {
+        PvpTelemetry::MatchEnd(L.idx, g.match + 1, "abort"); // writes only if the fight had started
         CleanupMatch(L);
         WriteRow(L, "abort", "abort:" + why, 0, nullptr);
         ++g.aborts;
@@ -1484,6 +1489,14 @@ namespace
                             LOG_INFO("module", "[Bench] arena{}: gates open, {} ({}) pet {}", Tag(L), p->GetName(),
                                      g.spec[s][i].name, p->GetPet() ? "out" : "MISSING");
                     });
+                    {
+                        std::vector<PvpTelemetry::BotDesc> bots;
+                        ForEachSlot([&](int s, uint32 i) {
+                            bots.push_back({L.guid[s][i], g.spec[s][i].name + ":" + std::to_string(g.spec[s][i].tab),
+                                            s == 0 ? 'A' : 'B'});
+                        });
+                        PvpTelemetry::MatchStart(L.idx, bots);
+                    }
                     SetState(L, AS::Fight);
                     break;
                 }
@@ -1812,6 +1825,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     }
     g_laneCount = g.laneCount;
     g.running = true;
+    PvpTelemetry::RunStart("arena", g.csvPath);
 
     std::string msg = "Arena bench started: " + bracket + " A " + Comp(0) + " vs B " + Comp(1) + " (" + guids + "), " +
                       std::to_string(g.matches) + " matches, season " + std::to_string(g.season) + ", map " +

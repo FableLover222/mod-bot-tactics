@@ -47,6 +47,29 @@ BotTactics.Bench.ArenaSpread = 4.0
 #        bots (A and B per lane) and its own arena instance; the lanes share the match count.
 BotTactics.Bench.ArenaLaneSpacing = 30.0
 
+#    BotTactics.Telemetry.Enable
+#        PvP behaviour telemetry for duel / arena bench runs (bench bots only): casts, interrupts, CC by
+#        mechanic, dispels/purges, defensives, trinket use vs. time in CC, CC broken by own team, idle
+#        time, deaths. Files in LogsDir next to the bench CSV: pvp_telemetry_<run>.csv (bot x match),
+#        pvp_telemetry_<run>_casts.csv (every cast) and pvp_telemetry_<run>_summary.txt (per class:spec,
+#        incl. a NEVER USED list). Live switch: .bench telemetry on|off|status (applies to the next run;
+#        "off" during a run closes its session and writes the files).
+BotTactics.Telemetry.Enable = 1
+
+#    BotTactics.Telemetry.CastLog
+#        1 = also write pvp_telemetry_<run>_casts.csv (one line per cast: time, spell, target kind/name).
+BotTactics.Telemetry.CastLog = 1
+
+#    BotTactics.Telemetry.DefensiveSpells
+#        Extra spell ids (any rank, comma separated) counted as defensive cooldowns, on top of the
+#        built-in list (Divine Shield, Ice Block, Icebound Fortitude, AMS, Evasion, Cloak, Barkskin,
+#        Pain Suppression, Shield Wall, Deterrence, Dispersion, ...).
+BotTactics.Telemetry.DefensiveSpells = ""
+
+#    BotTactics.Telemetry.IgnoreSpells
+#        Spell ids left out of the NEVER USED list (built in: Turn Evil, Scare Beast).
+BotTactics.Telemetry.IgnoreSpells = ""
+
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
 #        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off

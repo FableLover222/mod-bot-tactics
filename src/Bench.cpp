@@ -4,6 +4,7 @@
  *   .bench duel <class[:tab]> <class[:tab]> [rounds=10] [season=1] [pvpMask] [lanes=1]
  *   .bench arena ...   (arena bench, ArenaBench.cpp; status/stop cover it, one bench at a time)
  *   .bench status
+ *   .bench telemetry on|off|status   (PvP behaviour telemetry, PvpTelemetry.cpp)
  *   .bench stop
  *
  * Fighters are taken from the playerbots addclass pool (Alliance), logged in masterless, levelled
@@ -40,6 +41,7 @@
 #include "ArenaBench.h"
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
@@ -314,6 +316,7 @@ namespace
                 --g.claimed;
         }
         L.endReason = reason;
+        PvpTelemetry::MatchDiscard(l);
         L.st = St::Idle;
         L.stMs = 0;
         ReleaseLane(l);
@@ -338,6 +341,7 @@ namespace
             g.csv << "# " << out.str() << "\n";
             g.csv.close();
         }
+        PvpTelemetry::RunEnd(why);
         g_laneCount = 0;
         for (uint32 l = 0; l < g.laneCount; ++l)
         {
@@ -562,6 +566,9 @@ namespace
                     sh.stats[0].Reset();
                     sh.stats[1].Reset();
                     sh.live = true;
+                    PvpTelemetry::MatchStart(
+                        l, {{L.guid[0], g.spec[0].name + ":" + std::to_string(g.spec[0].tab), 'A'},
+                            {L.guid[1], g.spec[1].name + ":" + std::to_string(g.spec[1].tab), 'B'}});
                     L.tries = 0;
                     L.st = St::Fight;
                     L.stMs = 0;
@@ -629,6 +636,7 @@ namespace
                 }
                 else
                     ++g.draws;
+                PvpTelemetry::MatchEnd(l, g.round + 1, result);
                 Record(l, result, dur, a, b);
                 L.st = St::Setup; // claims the next round or ends the lane
                 L.stMs = 0;
@@ -771,6 +779,7 @@ namespace
         }
         g_laneCount = lanes;
         g.running = true;
+        PvpTelemetry::RunStart("duel", g.csvPath);
 
         std::string msg = "Bench started: " + s[0].name + ":" + std::to_string(s[0].tab) + " vs " + s[1].name + ":" +
                           std::to_string(s[1].tab) + " (guids A/B per lane: " + pairs + "), " +
@@ -794,6 +803,7 @@ public:
             {"arena", HandleArena, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleStop, SEC_GAMEMASTER, Console::Yes},
+            {"telemetry", HandleTelemetry, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"bench", benchTable},
@@ -812,6 +822,12 @@ public:
     static bool HandleArena(ChatHandler* handler, Tail rest)
     {
         return ArenaBench::HandleCommand(handler, std::string(rest));
+    }
+
+    // ".bench telemetry on|off|status": PvP behaviour telemetry (PvpTelemetry.cpp).
+    static bool HandleTelemetry(ChatHandler* handler, Tail rest)
+    {
+        return PvpTelemetry::HandleCommand(handler, std::string(rest));
     }
 
     static bool HandleStatus(ChatHandler* handler)

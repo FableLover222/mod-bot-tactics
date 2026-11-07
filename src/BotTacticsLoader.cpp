@@ -10,6 +10,7 @@ void AddSC_bot_tactics_warbands();
 void AddSC_bot_tactics_zonefill();
 void AddSC_bot_tactics_duel_prep();
 void AddSC_bot_tactics_quest_drop();
+void AddSC_bot_tactics_pvp_telemetry();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -21,4 +22,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_zonefill();
     AddSC_bot_tactics_duel_prep();
     AddSC_bot_tactics_quest_drop();
+    AddSC_bot_tactics_pvp_telemetry();
 }
