@@ -555,7 +555,9 @@ namespace
         while (picked.size() + 1 < want && take([&](Player* c) { return !haveHealer || !IsHealer(c); }))
         {
         }
-        while (picked.size() + 1 < want && take([](Player*) { return true; }))
+        // Last resort: anyone, but never more than 2 healers (live: a band formed with 3 healers).
+        auto healers = [&]() { return uint32(IsHealer(leader)) + uint32(std::count_if(picked.begin(), picked.end(), [](Player* c) { return IsHealer(c); })); };
+        while (picked.size() + 1 < want && take([&](Player* c) { return !IsHealer(c) || healers() < 2; }))
         {
         }
         if (picked.size() + 1 < MIN_BAND)
@@ -838,7 +840,10 @@ namespace
         if (g_now < b.nextEvalMs)
             return;
         b.nextEvalMs = g_now + uint64(cfg.huntEvalSec * IN_MILLISECONDS * frand(0.5f, 1.5f));
-        if (!leader->IsAlive() || leader->IsInCombat() || !LocationAllowed(leader))
+        // Grinding leaders are in combat with mobs most of the time; only a fight with a player blocks the decision
+        // (live 2026-11-07: with IsInCombat() here bands formed but never hunted the player).
+        Unit* lv = leader->GetVictim();
+        if (!leader->IsAlive() || (lv && lv->IsPlayer()) || !LocationAllowed(leader))
             return;
         float avg = BandAvgLevel(b);
 
