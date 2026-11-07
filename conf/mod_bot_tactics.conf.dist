@@ -17,7 +17,7 @@ BotTactics.Bench.Gap = 8.0
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
 
-#    Arena bench (.bench arena <2v2|3v3> <teamA> <teamB> [matches] [season] [pvpMask] [na|bem|rol|any])
+#    Arena bench (.bench arena <2v2|3v3> <teamA> <teamB> [matches] [season] [pvpMask] [na|bem|rol|any] [lanes=N])
 #        Team A = Alliance addclass bots, team B = Horde addclass bots. Between matches the bots wait
 #        at the bench spot above (BotTactics.Bench.MapId / X / Y / Z); that is also where they return
 #        when they leave the arena. Arena prep time is the core's Arena.PrepTime (worldserver.conf,
@@ -40,6 +40,12 @@ BotTactics.Bench.ArenaMap = "na"
 #        members of a team stand ArenaSpread yards apart along X.
 BotTactics.Bench.ArenaTeamGap = 40.0
 BotTactics.Bench.ArenaSpread = 4.0
+
+#    BotTactics.Bench.ArenaLaneSpacing
+#        Yards between parallel arena lanes (.bench arena ... lanes=N, 1-8) along the X axis of the
+#        bench spot: lane n waits (n - 1) * ArenaLaneSpacing yards from lane 1 (+X). Each lane uses its own
+#        bots (A and B per lane) and its own arena instance; the lanes share the match count.
+BotTactics.Bench.ArenaLaneSpacing = 30.0
 
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots

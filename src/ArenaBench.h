@@ -16,12 +16,12 @@ namespace ArenaBench
     // True from a successful start until the bots are logged out (including the final cleanup).
     bool Running();
 
-    // ".bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season] [pvpMask] [map]"
+    // ".bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season] [pvpMask] [map] [lanes=N]"
     bool HandleCommand(ChatHandler* handler, std::string const& args);
 
     void Status(ChatHandler* handler);
 
-    // Ends the running match (draw), takes the bots out of the arena, then logs them out.
+    // Ends the running match of every lane (draw), takes the bots out of the arena, then logs them out.
     void Stop(ChatHandler* handler);
 }
 

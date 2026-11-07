@@ -2,8 +2,17 @@
  * mod-bot-tactics - self-test bench: bot team vs bot team arena skirmishes with metrics.
  *
  *   .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-3] [na|bem|rol|any]
+ *                [lanes=N]
  *       team = comma list of class[:tab], one entry per player, e.g. rogue:0,priest:0
+ *       lanes=N (1-8, also "lanes N"): N independent team pairs play at the same time
  *   .bench status / .bench stop   (shared with the duel bench, Bench.cpp)
+ *
+ * Lanes: with N lanes, N pairs of teams (distinct characters, same comps) run their own state
+ * machine and their own arena instance. Between matches lane i waits at the bench spot offset by
+ * i * BotTactics.Bench.ArenaLaneSpacing along X. The lanes share one match counter (a lane claims a
+ * match in Stage before setting it up; a lane that ends gives an unfinished claim back), one CSV
+ * (extra trailing "lane" column) and one summary line. A lane that loses a bot, aborts twice in a
+ * row or cannot get its bots out of the arena ends on its own; the run ends when no lane is left.
  *
  * Design: ARENA_BENCH_DESIGN.md. Team A comes from the Alliance addclass pool, team B from the
  * Horde pool (playerbots' generic "enemy player" targeting compares races, so same-faction teams
@@ -161,60 +170,66 @@ namespace
         return "?";
     }
 
-    // --- shared with hooks (map threads) ---
-    std::atomic<bool> g_active{false};          // g_raw is valid
-    std::atomic<uint64> g_raw[2][MAX_TEAM];     // raw guids per side / slot
-    std::atomic<bool> g_live{false};            // count metrics
-    std::atomic<uint32> g_instance{0};          // our arena instance id, 0 = none
-    std::atomic<bool> g_started{false};
-    std::atomic<bool> g_ended{false};
-    std::atomic<bool> g_destroyed{false};
-    std::atomic<int> g_winner{int(TEAM_NEUTRAL)};
-    std::atomic<uint64> g_startMs{0};
-    std::atomic<uint64> g_endMs{0};
-    std::atomic<uint64> g_firstDeathRaw{0};
-    std::atomic<uint64> g_firstDeathMs{0};
-    SideStats g_stats[2];
+    constexpr uint32 MAX_LANES = 8;
+    constexpr uint32 LANE_SLOTS = 2 * MAX_TEAM; // slot code = lane * LANE_SLOTS + side * MAX_TEAM + i
+
+    // --- shared with hooks (map threads), one per lane ---
+    struct LaneShared
+    {
+        std::atomic<uint64> raw[2][MAX_TEAM]; // raw guids per side / slot, 0 = none
+        std::atomic<bool> live{false};        // count metrics
+        std::atomic<uint32> instance{0};      // the lane's arena instance id, 0 = none
+        std::atomic<bool> started{false};
+        std::atomic<bool> ended{false};
+        std::atomic<bool> destroyed{false};
+        std::atomic<int> winner{int(TEAM_NEUTRAL)};
+        std::atomic<uint64> startMs{0};
+        std::atomic<uint64> endMs{0};
+        std::atomic<uint64> firstDeathRaw{0};
+        std::atomic<uint64> firstDeathMs{0};
+        SideStats stats[2];
+
+        void ResetMatch()
+        {
+            live = false;
+            started = false;
+            ended = false;
+            destroyed = false;
+            winner = int(TEAM_NEUTRAL);
+            startMs = 0;
+            endMs = 0;
+            firstDeathRaw = 0;
+            firstDeathMs = 0;
+            stats[0].Reset();
+            stats[1].Reset();
+        }
+
+        void ClearRaw()
+        {
+            for (int s = 0; s < 2; ++s)
+                for (uint32 i = 0; i < MAX_TEAM; ++i)
+                    raw[s][i] = 0;
+        }
+    };
+    LaneShared g_sh[MAX_LANES];
+    std::atomic<uint32> g_laneCount{0}; // lanes the hooks scan; 0 = bench idle
 
     uint64 NowMs()
     {
         return uint64(GameTime::GetGameTimeMS().count());
     }
 
-    void ResetMatchShared()
-    {
-        g_live = false;
-        g_started = false;
-        g_ended = false;
-        g_destroyed = false;
-        g_winner = int(TEAM_NEUTRAL);
-        g_startMs = 0;
-        g_endMs = 0;
-        g_firstDeathRaw = 0;
-        g_firstDeathMs = 0;
-        g_stats[0].Reset();
-        g_stats[1].Reset();
-    }
-
     // --- world thread only ---
-    struct ArenaState
+    struct Lane
     {
-        bool running = false;
+        uint32 idx = 0;
         AS st = AS::Idle;
         uint32 stMs = 0;
         uint32 nextActionMs = 0; // retry clock inside a state
         uint32 rearmMs = 0;
-        uint8 arenaType = 2;
-        SideSpec spec[2][MAX_TEAM];
         ObjectGuid guid[2][MAX_TEAM];
         bool arrived[2][MAX_TEAM] = {};
         uint32 acceptTries[2][MAX_TEAM] = {};
-        uint32 matches = 10;
-        uint32 match = 0;       // matches consumed (scored + aborted)
-        uint32 scored = 0;
-        uint32 season = 1;
-        int pvpMask = -1;
-        std::string mapKey = "na";
         std::string matchMap;   // map short name of the current match
         BattlegroundTypeId mapType = BATTLEGROUND_NA;
         uint32 instanceId = 0;
@@ -223,7 +238,31 @@ namespace
         TeamId color[2] = {TEAM_ALLIANCE, TEAM_HORDE};
         bool timedOut = false;
         uint32 prepIdx = 0;
+        bool prepped = false;
         uint32 consecutiveAborts = 0;
+        bool claimed = false;   // holds one of the run's matches (not yet scored / aborted)
+        uint32 done = 0;        // matches consumed by this lane (drives the colour swap)
+        std::string endReason;  // "done", "aborted: ...", "stopped by command"; empty while running
+        bool loggedOut = false;
+    };
+
+    struct ArenaState
+    {
+        bool running = false;
+        bool stopping = false;  // .bench stop issued
+        uint8 arenaType = 2;
+        SideSpec spec[2][MAX_TEAM];
+        uint32 laneCount = 1;
+        uint32 lanesAsked = 1;
+        Lane lanes[MAX_LANES];
+        uint32 matches = 10;
+        uint32 claimed = 0;     // matches claimed by a lane or consumed
+        uint32 match = 0;       // matches consumed (scored + aborted)
+        uint32 scored = 0;
+        uint32 season = 1;
+        int pvpMask = -1;
+        std::string mapKey = "na";
+        bool headerWritten = false;
         uint32 wins[2] = {0, 0};
         uint32 draws = 0;
         uint32 timeouts = 0;
@@ -240,7 +279,7 @@ namespace
         std::ofstream csv;
         std::vector<std::string> botNotes; // CSV comment lines written after prep
         uint32 mapId = 0;
-        float x = 0.0f, y = 0.0f, z = 0.0f, teamGap = 40.0f, spread = 4.0f;
+        float x = 0.0f, y = 0.0f, z = 0.0f, teamGap = 40.0f, spread = 4.0f, laneSpacing = 30.0f;
         uint32 timeoutMs = 300000;
         uint32 prepMs = 60000;
         std::string finishWhy;
@@ -251,31 +290,58 @@ namespace
         LOG_INFO("module", "[Bench] {}", msg);
     }
 
-    // Side (0 = A, 1 = B) * MAX_TEAM + slot of a bench bot by raw guid, -1 otherwise. Map threads.
+    // " lane N" in log lines when the run has more than one lane, "" otherwise (lanes=1 logs as before).
+    std::string Tag(Lane const& L)
+    {
+        return g.laneCount > 1 ? " lane " + std::to_string(L.idx + 1) : std::string();
+    }
+
+    LaneShared& Sh(Lane const& L)
+    {
+        return g_sh[L.idx];
+    }
+
+    // lane * LANE_SLOTS + side (0 = A, 1 = B) * MAX_TEAM + slot of a bench bot by raw guid, -1
+    // otherwise. Map threads.
     int RawSlot(uint64 raw)
     {
-        if (!raw || !g_active.load())
+        if (!raw)
             return -1;
-        for (int s = 0; s < 2; ++s)
-            for (uint32 i = 0; i < MAX_TEAM; ++i)
-                if (raw == g_raw[s][i].load())
-                    return int(s * MAX_TEAM + i);
+        uint32 n = std::min<uint32>(g_laneCount.load(), MAX_LANES);
+        for (uint32 l = 0; l < n; ++l)
+            for (int s = 0; s < 2; ++s)
+                for (uint32 i = 0; i < MAX_TEAM; ++i)
+                    if (raw == g_sh[l].raw[s][i].load())
+                        return int(l * LANE_SLOTS + s * MAX_TEAM + i);
         return -1;
     }
 
     // Same for a unit: a bench bot or its pet (owner lookup, as in the duel bench).
     int SlotOf(Unit* u)
     {
-        if (!u || !g_active.load())
+        if (!u || !g_laneCount.load())
             return -1;
         Player* p = u->GetCharmerOrOwnerPlayerOrPlayerItself();
         return p ? RawSlot(p->GetGUID().GetRawValue()) : -1;
     }
 
-    int SideOf(Unit* u)
+    // lane * 2 + side, -1 if not a bench bot (or pet). x ^ 1 is the other side of the same lane.
+    int LaneSideOf(Unit* u)
     {
         int slot = SlotOf(u);
         return slot < 0 ? -1 : slot / int(MAX_TEAM);
+    }
+
+    // The lane whose current arena instance this is, nullptr otherwise. Any thread (atomics only).
+    LaneShared* LaneOfInstance(Battleground* bg)
+    {
+        if (!bg || !bg->GetInstanceID())
+            return nullptr;
+        uint32 n = std::min<uint32>(g_laneCount.load(), MAX_LANES);
+        for (uint32 l = 0; l < n; ++l)
+            if (g_sh[l].instance.load() == bg->GetInstanceID())
+                return &g_sh[l];
+        return nullptr;
     }
 
     bool ParseClass(std::string s, SideSpec& out)
@@ -510,9 +576,9 @@ namespace
         return it == sRandomPlayerbotMgr.addclassCache.end() ? 0 : uint32(it->second.size());
     }
 
-    Player* Bot(int s, uint32 i)
+    Player* Bot(Lane const& L, int s, uint32 i)
     {
-        return g.guid[s][i].IsEmpty() ? nullptr : ObjectAccessor::FindConnectedPlayer(g.guid[s][i]);
+        return L.guid[s][i].IsEmpty() ? nullptr : ObjectAccessor::FindConnectedPlayer(L.guid[s][i]);
     }
 
     template <typename F>
@@ -523,26 +589,26 @@ namespace
                 f(s, i);
     }
 
-    Battleground* CurrentBg()
+    Battleground* CurrentBg(Lane const& L)
     {
-        if (!g.instanceId)
+        if (!L.instanceId)
             return nullptr;
-        return sBattlegroundMgr->GetBattleground(g.instanceId, g.bgTypeId);
+        return sBattlegroundMgr->GetBattleground(L.instanceId, L.bgTypeId);
     }
 
-    void SetState(AS st)
+    void SetState(Lane& L, AS st)
     {
-        g.st = st;
-        g.stMs = 0;
-        g.nextActionMs = 0;
+        L.st = st;
+        L.stMs = 0;
+        L.nextActionMs = 0;
     }
 
-    // True once per `period` ms inside the current state (first call fires at once).
-    bool Every(uint32 period)
+    // True once per `period` ms inside the lane's current state (first call fires at once).
+    bool Every(Lane& L, uint32 period)
     {
-        if (g.stMs < g.nextActionMs)
+        if (L.stMs < L.nextActionMs)
             return false;
-        g.nextActionMs = g.stMs + period;
+        L.nextActionMs = L.stMs + period;
         return true;
     }
 
@@ -582,13 +648,15 @@ namespace
         }
     }
 
-    void BenchSpot(int s, uint32 i, float& x, float& y)
+    // Waiting spot of a bot: lane 0 is the configured bench spot, lane i is shifted i * laneSpacing
+    // along X (the axis a team stands on), team B waits teamGap yards along Y.
+    void BenchSpot(Lane const& L, int s, uint32 i, float& x, float& y)
     {
-        x = g.x + (float(i) - float(g.arenaType - 1) / 2.0f) * g.spread;
+        x = g.x + float(L.idx) * g.laneSpacing + (float(i) - float(g.arenaType - 1) / 2.0f) * g.spread;
         y = g.y + float(s) * g.teamGap;
     }
 
-    void ResetBot(Player* p, int s, uint32 i)
+    void ResetBot(Lane const& L, Player* p, int s, uint32 i)
     {
         if (p->duel)
             p->DuelComplete(DUEL_INTERRUPTED);
@@ -606,7 +674,7 @@ namespace
             if (pet->IsAlive())
                 pet->SetFullHealth();
         float x, y;
-        BenchSpot(s, i, x, y);
+        BenchSpot(L, s, i, x, y);
         bool ok = p->TeleportTo(g.mapId, x, y, g.z, s == 0 ? 1.5708f : 4.7124f);
         if (!ok)
             LOG_INFO("module", "[Bench] arena: teleport {} map {} -> {} ({:.1f},{:.1f},{:.1f}) REFUSED", p->GetName(),
@@ -621,38 +689,38 @@ namespace
         p->RemoveAllSpellCooldown();
     }
 
-    void SendAccept(Player* p)
+    void SendAccept(Lane const& L, Player* p)
     {
         // Same packet a client (or the bot AI's BGStatusAction) sends. bgTypeId must be the concrete
-        // map type: the handler looks the instance up under it.
+        // map type: the handler looks the instance up under it (and the instance id picks our lane's).
         WorldPacket pkt(CMSG_BATTLEFIELD_PORT, 1 + 1 + 4 + 2 + 1);
-        pkt << uint8(g.arenaType) << uint8(0) << uint32(g.bgTypeId) << uint16(0x1F90) << uint8(1);
+        pkt << uint8(g.arenaType) << uint8(0) << uint32(L.bgTypeId) << uint16(0x1F90) << uint8(1);
         p->GetSession()->HandleBattleFieldPortOpcode(pkt);
     }
 
-    bool Accepted(Player* p)
+    bool Accepted(Lane const& L, Player* p)
     {
-        return p->GetBattlegroundId() == g.instanceId || p->IsBeingTeleportedFar();
+        return p->GetBattlegroundId() == L.instanceId || p->IsBeingTeleportedFar();
     }
 
-    bool Arrived(Player* p, Battleground* bg)
+    bool Arrived(Lane const& L, Player* p, Battleground* bg)
     {
-        return p->IsInWorld() && !p->IsBeingTeleported() && p->GetBattlegroundId() == g.instanceId &&
+        return p->IsInWorld() && !p->IsBeingTeleported() && p->GetBattlegroundId() == L.instanceId &&
                p->GetMapId() == bg->GetMapId() && bg->IsPlayerInBattleground(p->GetGUID());
     }
 
-    // Ends our instance if it still runs and drops queue entries of bots that never accepted.
-    void CleanupMatch()
+    // Ends the lane's instance if it still runs and drops queue entries of its bots that never accepted.
+    void CleanupMatch(Lane& L)
     {
-        g_live = false;
-        if (Battleground* bg = CurrentBg())
+        Sh(L).live = false;
+        if (Battleground* bg = CurrentBg(L))
             if (bg->GetStatus() != STATUS_WAIT_LEAVE && bg->GetPlayersSize() > 0)
                 bg->EndBattleground(TEAM_NEUTRAL); // virtual TeamId overload: stock end path, draw
-        if (g.qtid == BATTLEGROUND_QUEUE_NONE)
+        if (L.qtid == BATTLEGROUND_QUEUE_NONE)
             return;
-        BattlegroundQueue& q = sBattlegroundMgr->GetBattlegroundQueue(g.qtid);
+        BattlegroundQueue& q = sBattlegroundMgr->GetBattlegroundQueue(L.qtid);
         ForEachSlot([&](int s, uint32 i) {
-            Player* p = Bot(s, i);
+            Player* p = Bot(L, s, i);
             if (!p)
                 return;
             GroupQueueInfo gi;
@@ -661,25 +729,25 @@ namespace
                 // Still queued or invited (never accepted): decreases the instance's invited count,
                 // so an empty instance can delete itself.
                 q.RemovePlayer(p->GetGUID(), true);
-                p->RemoveBattlegroundQueueId(g.qtid);
+                p->RemoveBattlegroundQueueId(L.qtid);
             }
         });
     }
 
-    // Moves every online bot out of any battleground. Returns true while some bot is still in one
-    // (or still teleporting). Leave requests are re-issued every 3 s.
-    bool LeaveStep()
+    // Moves every online bot of the lane out of any battleground. Returns true while some bot is
+    // still in one (or still teleporting). Leave requests are re-issued every 3 s.
+    bool LeaveStep(Lane& L)
     {
         bool pending = false;
-        bool issue = Every(3000);
+        bool issue = Every(L, 3000);
         ForEachSlot([&](int s, uint32 i) {
-            Player* p = Bot(s, i);
+            Player* p = Bot(L, s, i);
             if (!p)
                 return;
             if (p->IsBeingTeleported())
             {
                 pending = true;
-                if (g.stMs >= 3000)
+                if (L.stMs >= 3000)
                     NudgeArrival(p);
                 return;
             }
@@ -689,7 +757,7 @@ namespace
             if (!issue || !p->IsInWorld())
                 return;
             if (Battleground* bg = p->GetBattleground())
-                p->LeaveBattleground(bg); // back to the entry point (the bench spot)
+                p->LeaveBattleground(bg); // back to the entry point (the lane's bench spot)
             else if (!p->GetMap() || !p->GetMap()->IsBattlegroundOrArena())
             {
                 // Stale bg id with no instance and not on a BG map: clear it so the bot is usable.
@@ -707,14 +775,69 @@ namespace
         return n ? double(sum) / double(n) : 0.0;
     }
 
+    // Clears the lane's hook data and pvp overrides and logs its bots out. Idempotent.
+    void LogoutLane(Lane& L)
+    {
+        LaneShared& sh = Sh(L);
+        sh.live = false;
+        sh.instance = 0;
+        sh.ClearRaw();
+        L.instanceId = 0;
+        L.st = AS::Idle;
+        if (L.loggedOut)
+            return;
+        L.loggedOut = true;
+        ForEachSlot([&](int s, uint32 i) {
+            ObjectGuid gd = L.guid[s][i];
+            if (gd.IsEmpty())
+                return;
+            BotTactics::SetPvpOverride(gd, -1);
+            if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
+                if (p->InBattleground())
+                    LOG_INFO("module", "[Bench] arena: {} still in a battleground at logout", p->GetName());
+            sRandomPlayerbotMgr.LogoutPlayerBot(gd);
+        });
+        // Not "[Bench] done/aborted ...": scripts take that prefix as the end of the run.
+        if (g.laneCount > 1)
+            Say("arena lane " + std::to_string(L.idx + 1) + " " + L.endReason + " after " + std::to_string(L.done) +
+                " matches");
+    }
+
+    // Writes the summary line and the CSV footer, logs out whatever is left. Ends the run.
     void FinalizeFinish()
     {
+        uint32 lost = 0;
+        bool anyDone = false;
+        std::string lastAbort;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+        {
+            Lane const& L = g.lanes[l];
+            if (L.endReason == "done")
+                anyDone = true;
+            else if (L.endReason.rfind("aborted", 0) == 0)
+            {
+                ++lost;
+                lastAbort = L.endReason;
+            }
+        }
+        if (g.stopping)
+            g.finishWhy = "stopped by command";
+        else if (anyDone || lastAbort.empty())
+            g.finishWhy = "done";
+        else if (g.laneCount == 1)
+            g.finishWhy = lastAbort;
+        else
+            g.finishWhy = "aborted: all lanes gone (last " + lastAbort + ")";
+
         std::ostringstream out;
         uint32 n = g.scored;
         out.setf(std::ios::fixed);
         out.precision(1);
         out << g.finishWhy << " | arena " << uint32(g.arenaType) << "v" << uint32(g.arenaType) << " | pvp mask "
-            << g.pvpMask << " | A " << Comp(0) << " vs B " << Comp(1) << " | map " << g.mapKey << " | season "
+            << g.pvpMask << " | lanes " << g.laneCount << " lost " << lost;
+        if (g.lanesAsked != g.laneCount)
+            out << " asked " << g.lanesAsked;
+        out << " | A " << Comp(0) << " vs B " << Comp(1) << " | map " << g.mapKey << " | season "
             << g.season << " | matches " << g.match << "/" << g.matches << " scored " << n << " | wins A "
             << g.wins[0] << " B " << g.wins[1] << " draws " << g.draws << " timeouts " << g.timeouts << " aborts "
             << g.aborts << " | avg dur " << Avg(g.sumDurMs, n) / 1000.0 << "s"
@@ -730,55 +853,47 @@ namespace
             g.csv << "# " << out.str() << "\n";
             g.csv.close();
         }
-        g_live = false;
-        g_instance = 0;
-        g_active = false;
-        for (int s = 0; s < 2; ++s)
-            for (uint32 i = 0; i < MAX_TEAM; ++i)
-                g_raw[s][i] = 0;
-        ForEachSlot([](int s, uint32 i) {
-            ObjectGuid gd = g.guid[s][i];
-            if (gd.IsEmpty())
-                return;
-            BotTactics::SetPvpOverride(gd, -1);
-            if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
-                if (p->InBattleground())
-                    LOG_INFO("module", "[Bench] arena: {} still in a battleground at logout", p->GetName());
-            sRandomPlayerbotMgr.LogoutPlayerBot(gd);
-        });
-        g.instanceId = 0;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+            LogoutLane(g.lanes[l]);
+        g_laneCount = 0;
         g.running = false;
-        g.st = AS::Idle;
     }
 
-    // Starts the end of the run: ends our match, takes the bots out of the arena (up to 15 s),
-    // then FinalizeFinish writes the summary and logs them out.
-    void BeginFinish(std::string const& why)
+    // Ends one lane: gives an unfinished match back, ends its match, takes its bots out of the
+    // arena (Release, up to 15 s), then LogoutLane. Never ends the run by itself.
+    void EndLane(Lane& L, std::string const& why)
     {
-        if (g.st == AS::Release || g.st == AS::Idle)
+        if (L.st == AS::Release || L.st == AS::Idle)
             return;
-        g.finishWhy = why;
-        CleanupMatch();
-        SetState(AS::Release);
+        if (L.claimed)
+        {
+            L.claimed = false;
+            if (g.claimed)
+                --g.claimed;
+        }
+        L.endReason = why;
+        CleanupMatch(L);
+        SetState(L, AS::Release);
     }
 
-    void WriteRow(char const* result, std::string const& endReason, uint64 durMs, Battleground* bg)
+    void WriteRow(Lane& L, char const* result, std::string const& endReason, uint64 durMs, Battleground* bg)
     {
-        uint64 fdRaw = g_firstDeathRaw.load();
+        LaneShared& sh = Sh(L);
+        uint64 fdRaw = sh.firstDeathRaw.load();
         std::string fdSide, fdClass;
         uint64 fdMs = 0;
         if (fdRaw)
             ForEachSlot([&](int s, uint32 i) {
-                if (g.guid[s][i].GetRawValue() == fdRaw)
+                if (L.guid[s][i].GetRawValue() == fdRaw)
                 {
                     fdSide = s == 0 ? "A" : "B";
                     fdClass = g.spec[s][i].name + ":" + std::to_string(g.spec[s][i].tab);
-                    fdMs = g_firstDeathMs.load();
+                    fdMs = sh.firstDeathMs.load();
                 }
             });
 
-        g.csv << (g.match + 1) << "," << uint32(g.arenaType) << "v" << uint32(g.arenaType) << "," << g.matchMap << ","
-              << (g.color[0] == TEAM_ALLIANCE ? "gold" : "green") << "," << Comp(0) << "," << Comp(1) << "," << result
+        g.csv << (g.match + 1) << "," << uint32(g.arenaType) << "v" << uint32(g.arenaType) << "," << L.matchMap << ","
+              << (L.color[0] == TEAM_ALLIANCE ? "gold" : "green") << "," << Comp(0) << "," << Comp(1) << "," << result
               << "," << CsvSafe(endReason) << "," << durMs << "," << fdSide << "," << fdClass << "," << fdMs;
 
         Battleground::BattlegroundScoreMap const* scores = bg ? bg->GetPlayerScores() : nullptr;
@@ -790,7 +905,7 @@ namespace
             uint32 sbKb = 0;
             for (uint32 i = 0; i < g.arenaType; ++i)
             {
-                if (Player* p = Bot(s, i))
+                if (Player* p = Bot(L, s, i))
                 {
                     if (p->IsAlive() && !p->HasAura(SPELL_SPIRIT_OF_REDEMPTION))
                     {
@@ -800,7 +915,7 @@ namespace
                 }
                 if (scores)
                 {
-                    auto it = scores->find(g.guid[s][i].GetCounter());
+                    auto it = scores->find(L.guid[s][i].GetCounter());
                     if (it != scores->end() && it->second)
                     {
                         sbDmg += it->second->GetDamageDone();
@@ -809,46 +924,55 @@ namespace
                     }
                 }
             }
-            SideStats const& st = g_stats[s];
+            SideStats const& st = sh.stats[s];
             g.csv << "," << st.dmg.load() << "," << st.heal.load() << "," << st.casts.load() << ","
                   << st.interrupts.load() << "," << st.cc.load() << "," << st.trinket.load() << ","
                   << st.medallion.load() << "," << st.deaths.load() << "," << alive << ","
                   << uint32(alive ? hp / float(alive) : 0.0f) << "," << sbDmg << "," << sbHeal << "," << sbKb;
         }
-        g.csv << "\n";
+        g.csv << "," << (L.idx + 1) << "\n";
         g.csv.flush();
     }
 
-    // Records the end of a match (scores still readable: nobody has left yet), then Exit.
-    void Score(Battleground* bg)
+    // The lane's claimed match is used up (scored or aborted).
+    void Consume(Lane& L)
     {
-        g_live = false;
+        L.claimed = false;
+        ++L.done;
+        ++g.match;
+    }
+
+    // Records the end of a match (scores still readable: nobody has left yet), then Exit.
+    void Score(Lane& L, Battleground* bg)
+    {
+        LaneShared& sh = Sh(L);
+        sh.live = false;
         uint64 now = NowMs();
         TeamId winner = TEAM_NEUTRAL;
-        if (g_ended.load())
-            winner = TeamId(g_winner.load());
+        if (sh.ended.load())
+            winner = TeamId(sh.winner.load());
         else if (bg->GetWinner() == PVP_TEAM_ALLIANCE)
             winner = TEAM_ALLIANCE;
         else if (bg->GetWinner() == PVP_TEAM_HORDE)
             winner = TEAM_HORDE;
-        uint64 start = g_startMs.load();
-        uint64 end = g_endMs.load() ? g_endMs.load() : now;
+        uint64 start = sh.startMs.load();
+        uint64 end = sh.endMs.load() ? sh.endMs.load() : now;
         uint64 dur = start && end > start ? end - start : 0;
 
         char const* result = "draw";
         std::string endReason = "kill";
-        if (g.timedOut)
+        if (L.timedOut)
         {
             result = "timeout";
             endReason = "timeout";
             ++g.timeouts;
         }
-        else if (winner == g.color[0])
+        else if (winner == L.color[0])
         {
             result = "A";
             ++g.wins[0];
         }
-        else if (winner == g.color[1])
+        else if (winner == L.color[1])
         {
             result = "B";
             ++g.wins[1];
@@ -859,55 +983,56 @@ namespace
             ++g.draws;
         }
 
-        WriteRow(result, endReason, dur, bg);
+        WriteRow(L, result, endReason, dur, bg);
 
         for (int s = 0; s < 2; ++s)
         {
-            g.sumDmg[s] += g_stats[s].dmg.load();
-            g.sumHeal[s] += g_stats[s].heal.load();
-            g.sumInt[s] += g_stats[s].interrupts.load();
-            g.sumCc[s] += g_stats[s].cc.load();
-            g.sumTrinket[s] += g_stats[s].trinket.load();
-            g.sumDeaths[s] += g_stats[s].deaths.load();
+            g.sumDmg[s] += sh.stats[s].dmg.load();
+            g.sumHeal[s] += sh.stats[s].heal.load();
+            g.sumInt[s] += sh.stats[s].interrupts.load();
+            g.sumCc[s] += sh.stats[s].cc.load();
+            g.sumTrinket[s] += sh.stats[s].trinket.load();
+            g.sumDeaths[s] += sh.stats[s].deaths.load();
         }
         std::string fd = "none";
-        if (uint64 fdRaw = g_firstDeathRaw.load())
+        if (uint64 fdRaw = sh.firstDeathRaw.load())
             ForEachSlot([&](int s, uint32 i) {
-                if (g.guid[s][i].GetRawValue() == fdRaw)
+                if (L.guid[s][i].GetRawValue() == fdRaw)
                 {
                     ++g.firstDeath[s];
                     fd = std::string(s == 0 ? "A " : "B ") + g.spec[s][i].name + " at " +
-                         std::to_string(g_firstDeathMs.load() / 1000) + "s";
+                         std::to_string(sh.firstDeathMs.load() / 1000) + "s";
                 }
             });
         g.sumDurMs += dur;
         ++g.scored;
-        ++g.match;
-        g.consecutiveAborts = 0;
-        Say("arena match " + std::to_string(g.match) + "/" + std::to_string(g.matches) + " (" + g.matchMap + "): " +
-            result + " in " + std::to_string(dur / 1000) + "s, first death " + fd + ", dmg A " +
-            std::to_string(g_stats[0].dmg.load()) + " B " + std::to_string(g_stats[1].dmg.load()));
-        SetState(AS::Exit);
+        Consume(L);
+        L.consecutiveAborts = 0;
+        Say("arena match " + std::to_string(g.match) + "/" + std::to_string(g.matches) + " (" + L.matchMap +
+            (g.laneCount > 1 ? ", lane " + std::to_string(L.idx + 1) : std::string()) + "): " + result + " in " +
+            std::to_string(dur / 1000) + "s, first death " + fd + ", dmg A " + std::to_string(sh.stats[0].dmg.load()) +
+            " B " + std::to_string(sh.stats[1].dmg.load()));
+        SetState(L, AS::Exit);
     }
 
-    // A match could not be run or finished: row "abort", cleanup, next match (two in a row end the run).
-    void MatchAbort(std::string const& why)
+    // A match could not be run or finished: row "abort", cleanup, next match (two in a row end the lane).
+    void MatchAbort(Lane& L, std::string const& why)
     {
-        CleanupMatch();
-        WriteRow("abort", "abort:" + why, 0, nullptr);
+        CleanupMatch(L);
+        WriteRow(L, "abort", "abort:" + why, 0, nullptr);
         ++g.aborts;
-        ++g.match;
-        ++g.consecutiveAborts;
-        Say("arena match " + std::to_string(g.match) + "/" + std::to_string(g.matches) + " abort: " + why);
-        if (g.consecutiveAborts >= 2)
+        Consume(L);
+        ++L.consecutiveAborts;
+        Say("arena match " + std::to_string(g.match) + "/" + std::to_string(g.matches) + Tag(L) + " abort: " + why);
+        if (L.consecutiveAborts >= 2)
         {
-            BeginFinish("aborted: " + why);
+            EndLane(L, "aborted: " + why);
             return;
         }
-        SetState(AS::Exit);
+        SetState(L, AS::Exit);
     }
 
-    void DoPrep(Player* p, int s, uint32 i)
+    void DoPrep(Lane& L, Player* p, int s, uint32 i)
     {
         SideSpec const& sp = g.spec[s][i];
         PlayerbotFactory factory(p, 80, ITEM_QUALITY_EPIC, 0);
@@ -917,7 +1042,8 @@ namespace
             ai->ResetStrategies(false);
         bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
         uint32 sharp = ArenaKillTargetValue::SharpnessFor(p, g.arenaType);
-        std::string note = std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
+        std::string note = (g.laneCount > 1 ? "L" + std::to_string(L.idx + 1) + " " : std::string()) +
+                           std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
                            std::to_string(p->GetGUID().GetCounter()) + " race " + std::to_string(p->getRace()) + " " +
                            sp.name + ":" + std::to_string(sp.tab) + " level " + std::to_string(p->GetLevel()) +
                            " ilvl " + std::to_string(uint32(p->GetAverageItemLevel())) + " sharpness " +
@@ -926,123 +1052,171 @@ namespace
         Say("arena: " + note);
     }
 
-    void Tick(uint32 diff)
+    // Writes the bot notes and the column header once every live lane is prepared (lanes that ended
+    // do not hold it up). Lanes wait in Prep until then, so every note precedes the first row.
+    void TryWriteHeader()
     {
-        if (!g.running)
+        if (g.headerWritten)
             return;
-        g.stMs += diff;
-
-        if (g.st == AS::Release)
+        bool any = false;
+        for (uint32 l = 0; l < g.laneCount; ++l)
         {
-            if (!LeaveStep() || g.stMs > 15000)
-                FinalizeFinish();
+            Lane const& L = g.lanes[l];
+            if (L.st == AS::Idle || L.st == AS::Release)
+                continue;
+            if (!L.prepped)
+                return;
+            any = true;
+        }
+        if (!any)
+            return;
+        for (std::string const& note : g.botNotes)
+            g.csv << "# " << note << "\n";
+        g.csv << "match,bracket,map,A_color,A_comp,B_comp,result,end_reason,duration_ms,first_death_side,"
+                 "first_death_class,first_death_ms,"
+                 "A_dmg,A_heal,A_casts,A_interrupts,A_cc,A_trinket,A_medallion,A_deaths,A_alive,A_hp_end,"
+                 "A_sb_dmg,A_sb_heal,A_kb,"
+                 "B_dmg,B_heal,B_casts,B_interrupts,B_cc,B_trinket,B_medallion,B_deaths,B_alive,B_hp_end,"
+                 "B_sb_dmg,B_sb_heal,B_kb,lane\n";
+        g.csv.flush();
+        g.headerWritten = true;
+    }
+
+    // One lane's state machine. prepBudget: only one lane runs the (heavy) Prep per world tick.
+    void TickLane(Lane& L, uint32 diff, bool& prepBudget)
+    {
+        if (L.st == AS::Idle)
+            return;
+        L.stMs += diff;
+        LaneShared& sh = Sh(L);
+
+        if (L.st == AS::Release)
+        {
+            if (!LeaveStep(L) || L.stMs > 15000)
+                LogoutLane(L);
             return;
         }
 
         bool allOnline = true;
         ForEachSlot([&](int s, uint32 i) {
-            if (!Bot(s, i))
+            if (!Bot(L, s, i))
                 allOnline = false;
         });
-        if (g.st != AS::LoggingIn && !allOnline)
+        if (L.st != AS::LoggingIn && !allOnline)
         {
-            BeginFinish("aborted: a bot went offline");
+            EndLane(L, "aborted: a bot went offline");
             return;
         }
 
-        switch (g.st)
+        switch (L.st)
         {
             case AS::LoggingIn:
             {
                 bool ready = allOnline;
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
+                    Player* p = Bot(L, s, i);
                     if (!p || !p->IsInWorld() || !GET_PLAYERBOT_AI(p))
                         ready = false;
                 });
                 if (ready)
                 {
-                    g.prepIdx = 0;
-                    SetState(AS::Prep);
+                    L.prepIdx = 0;
+                    SetState(L, AS::Prep);
                     break;
                 }
-                g.rearmMs += diff;
-                if (g.rearmMs >= 5000)
+                L.rearmMs += diff;
+                if (L.rearmMs >= 5000)
                 {
-                    g.rearmMs = 0;
-                    ForEachSlot([](int s, uint32 i) {
-                        if (!Bot(s, i))
-                            sRandomPlayerbotMgr.AddPlayerBot(g.guid[s][i], 0);
+                    L.rearmMs = 0;
+                    ForEachSlot([&](int s, uint32 i) {
+                        if (!Bot(L, s, i))
+                            sRandomPlayerbotMgr.AddPlayerBot(L.guid[s][i], 0);
                     });
                 }
-                if (g.stMs > 120000)
-                    BeginFinish("aborted: bots did not log in");
+                if (L.stMs > 120000)
+                    EndLane(L, "aborted: bots did not log in");
                 break;
             }
             case AS::Prep:
             {
-                // Two bots per tick: a full Randomize + gear pass is a tick spike.
                 uint32 total = uint32(g.arenaType) * 2;
-                for (uint32 n = 0; n < 2 && g.prepIdx < total; ++n, ++g.prepIdx)
+                if (!L.prepped && prepBudget)
                 {
-                    int s = int(g.prepIdx / g.arenaType);
-                    uint32 i = g.prepIdx % g.arenaType;
-                    DoPrep(Bot(s, i), s, i);
+                    // Two bots per tick (one lane per tick): a full Randomize + gear pass is a tick spike.
+                    prepBudget = false;
+                    for (uint32 n = 0; n < 2 && L.prepIdx < total; ++n, ++L.prepIdx)
+                    {
+                        int s = int(L.prepIdx / g.arenaType);
+                        uint32 i = L.prepIdx % g.arenaType;
+                        DoPrep(L, Bot(L, s, i), s, i);
+                    }
+                    if (L.prepIdx >= total)
+                        L.prepped = true;
                 }
-                if (g.prepIdx < total)
+                if (!L.prepped)
                     break;
-                for (std::string const& note : g.botNotes)
-                    g.csv << "# " << note << "\n";
-                g.csv << "match,bracket,map,A_color,A_comp,B_comp,result,end_reason,duration_ms,first_death_side,"
-                         "first_death_class,first_death_ms,"
-                         "A_dmg,A_heal,A_casts,A_interrupts,A_cc,A_trinket,A_medallion,A_deaths,A_alive,A_hp_end,"
-                         "A_sb_dmg,A_sb_heal,A_kb,"
-                         "B_dmg,B_heal,B_casts,B_interrupts,B_cc,B_trinket,B_medallion,B_deaths,B_alive,B_hp_end,"
-                         "B_sb_dmg,B_sb_heal,B_kb\n";
-                g.csv.flush();
-                SetState(AS::Stage);
+                TryWriteHeader();
+                if (g.headerWritten)
+                    SetState(L, AS::Stage);
                 break;
             }
             case AS::Stage:
             {
-                g.instanceId = 0;
-                g_instance = 0;
+                L.instanceId = 0;
+                sh.instance = 0;
+                if (!L.claimed)
+                {
+                    if (g.claimed >= g.matches)
+                    {
+                        // All matches are taken. Wait while another lane still runs one (it may end
+                        // and give it back), end once none does.
+                        bool othersBusy = false;
+                        for (uint32 o = 0; o < g.laneCount; ++o)
+                            if (o != L.idx && g.lanes[o].claimed)
+                                othersBusy = true;
+                        if (!othersBusy)
+                            EndLane(L, "done");
+                        break;
+                    }
+                    ++g.claimed;
+                    L.claimed = true;
+                }
                 bool inBg = false;
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
+                    Player* p = Bot(L, s, i);
                     if (p->InBattleground() || p->IsBeingTeleportedFar())
                         inBg = true;
                 });
                 if (inBg)
                 {
-                    SetState(AS::Exit); // comes back here once everyone is out
+                    SetState(L, AS::Exit); // comes back here once everyone is out
                     break;
                 }
-                ForEachSlot([](int s, uint32 i) {
-                    Player* p = Bot(s, i);
+                ForEachSlot([&](int s, uint32 i) {
+                    Player* p = Bot(L, s, i);
                     PurgeQueues(p);
                     if (Group* grp = p->GetGroup())
                         if (!grp->isBGGroup() && !grp->isBFGroup())
                             p->RemoveFromGroup();
                     p->UpdatePvP(false, true); // PvP flag left over from the last match
-                    ResetBot(p, s, i);
+                    ResetBot(L, p, s, i);
                 });
-                SetState(AS::Settle);
+                SetState(L, AS::Settle);
                 break;
             }
             case AS::Settle:
             {
-                if (g.stMs < 3000)
+                if (L.stMs < 3000)
                     break;
                 bool ready = true;
-                bool logNow = g.stMs / 5000 != (g.stMs - diff) / 5000;
-                bool retry = Every(3000);
+                bool logNow = L.stMs / 5000 != (L.stMs - diff) / 5000;
+                bool retry = Every(L, 3000);
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
+                    Player* p = Bot(L, s, i);
                     if (!p->IsInWorld() || p->GetMapId() != g.mapId || p->IsBeingTeleported())
                     {
                         ready = false;
-                        if (g.stMs >= 12000)
+                        if (L.stMs >= 12000)
                             NudgeArrival(p);
                         if (logNow)
                             LogWhere(p);
@@ -1052,7 +1226,7 @@ namespace
                     {
                         ready = false;
                         if (retry)
-                            ResetBot(p, s, i);
+                            ResetBot(L, p, s, i);
                         return;
                     }
                     if (p->IsInCombat())
@@ -1068,11 +1242,11 @@ namespace
                 });
                 if (ready)
                 {
-                    ForEachSlot([](int s, uint32 i) { TopUp(Bot(s, i)); });
-                    SetState(AS::Create);
+                    ForEachSlot([&](int s, uint32 i) { TopUp(Bot(L, s, i)); });
+                    SetState(L, AS::Create);
                 }
-                else if (g.stMs > 40000)
-                    MatchAbort("bots did not settle at the bench spot");
+                else if (L.stMs > 40000)
+                    MatchAbort(L, "bots did not settle at the bench spot");
                 break;
             }
             case AS::Create:
@@ -1082,33 +1256,33 @@ namespace
                 std::vector<MapDef> maps = UsableMaps(g.mapKey, false, err);
                 if (maps.empty())
                 {
-                    BeginFinish("aborted: arena map " + g.mapKey + " unusable (" + err + ")");
+                    EndLane(L, "aborted: arena map " + g.mapKey + " unusable (" + err + ")");
                     break;
                 }
                 MapDef const& m = maps[maps.size() == 1 ? 0 : urand(0, uint32(maps.size()) - 1)];
-                g.mapType = m.type;
-                g.matchMap = m.key;
-                Battleground* tmpl = sBattlegroundMgr->GetBattlegroundTemplate(g.mapType);
+                L.mapType = m.type;
+                L.matchMap = m.key;
+                Battleground* tmpl = sBattlegroundMgr->GetBattlegroundTemplate(L.mapType);
                 PvPDifficultyEntry const* bracket = tmpl ? GetBattlegroundBracketByLevel(tmpl->GetMapId(), 80) : nullptr;
                 if (!bracket)
                 {
-                    BeginFinish("aborted: no level 80 bracket for arena " + g.matchMap);
+                    EndLane(L, "aborted: no level 80 bracket for arena " + L.matchMap);
                     break;
                 }
                 // Queue type exactly as the accept handler and the worldport ack compute it.
-                g.qtid = BattlegroundMgr::BGQueueTypeId(g.mapType, g.arenaType);
-                if (g.qtid == BATTLEGROUND_QUEUE_NONE)
+                L.qtid = BattlegroundMgr::BGQueueTypeId(L.mapType, g.arenaType);
+                if (L.qtid == BATTLEGROUND_QUEUE_NONE)
                 {
-                    BeginFinish("aborted: no queue type for arena type " + std::to_string(g.arenaType));
+                    EndLane(L, "aborted: no queue type for arena type " + std::to_string(g.arenaType));
                     break;
                 }
-                BattlegroundQueue& q = sBattlegroundMgr->GetBattlegroundQueue(g.qtid);
+                BattlegroundQueue& q = sBattlegroundMgr->GetBattlegroundQueue(L.qtid);
 
                 // Preconditions, all checked before anything is created (nothing can change between
                 // here and the invites: one world-thread call, BattlegroundMgr::Update runs later).
                 std::string dirty;
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
+                    Player* p = Bot(L, s, i);
                     PurgeQueues(p);
                     GroupQueueInfo gi;
                     char const* why = nullptr;
@@ -1131,24 +1305,24 @@ namespace
                 });
                 if (!dirty.empty())
                 {
-                    MatchAbort("cannot queue: " + dirty);
+                    MatchAbort(L, "cannot queue: " + dirty);
                     break;
                 }
 
-                Battleground* bg = sBattlegroundMgr->CreateNewBattleground(g.mapType, bracket, g.arenaType, false);
+                Battleground* bg = sBattlegroundMgr->CreateNewBattleground(L.mapType, bracket, g.arenaType, false);
                 if (!bg)
                 {
-                    MatchAbort("CreateNewBattleground failed");
+                    MatchAbort(L, "CreateNewBattleground failed");
                     break;
                 }
-                if (bg->GetBgTypeID() != g.mapType)
-                    LOG_INFO("module", "[Bench] arena: requested map type {} got {}", uint32(g.mapType),
+                if (bg->GetBgTypeID() != L.mapType)
+                    LOG_INFO("module", "[Bench] arena{}: requested map type {} got {}", Tag(L), uint32(L.mapType),
                              uint32(bg->GetBgTypeID()));
 
-                // Swap colours every match so start positions alternate. Gold = TEAM_ALLIANCE.
-                bool swap = (g.match % 2) == 1;
-                g.color[0] = swap ? TEAM_HORDE : TEAM_ALLIANCE;
-                g.color[1] = swap ? TEAM_ALLIANCE : TEAM_HORDE;
+                // Swap colours every match of the lane so start positions alternate. Gold = TEAM_ALLIANCE.
+                bool swap = (L.done % 2) == 1;
+                L.color[0] = swap ? TEAM_HORDE : TEAM_ALLIANCE;
+                L.color[1] = swap ? TEAM_ALLIANCE : TEAM_HORDE;
 
                 // One single-player group per bot. The concrete map type (not BATTLEGROUND_AA) goes
                 // into the ginfo, so a later RemovePlayer(..., true) finds the instance and releases
@@ -1158,59 +1332,59 @@ namespace
                 ForEachSlot([&](int s, uint32 i) {
                     if (failed)
                         return;
-                    Player* p = Bot(s, i);
-                    gi[s][i] = q.AddGroup(p, nullptr, g.mapType, bracket, g.arenaType, false, false, 0, 0);
+                    Player* p = Bot(L, s, i);
+                    gi[s][i] = q.AddGroup(p, nullptr, L.mapType, bracket, g.arenaType, false, false, 0, 0);
                     // Before the invite: InviteGroupToBG ASSERTs the player holds the queue slot.
-                    uint32 slot = p->AddBattlegroundQueueId(g.qtid);
+                    uint32 slot = p->AddBattlegroundQueueId(L.qtid);
                     if (!gi[s][i] || slot >= PLAYER_MAX_BATTLEGROUND_QUEUES ||
-                        p->GetBattlegroundQueueIndex(g.qtid) >= PLAYER_MAX_BATTLEGROUND_QUEUES)
+                        p->GetBattlegroundQueueIndex(L.qtid) >= PLAYER_MAX_BATTLEGROUND_QUEUES)
                         failed = true;
                 });
                 if (failed)
                 {
                     // Nothing invited yet: undo the queue entries and let the empty instance delete itself.
                     ForEachSlot([&](int s, uint32 i) {
-                        Player* p = Bot(s, i);
+                        Player* p = Bot(L, s, i);
                         GroupQueueInfo tmp;
                         if (q.GetPlayerGroupInfoData(p->GetGUID(), &tmp))
                             q.RemovePlayer(p->GetGUID(), false);
-                        p->RemoveBattlegroundQueueId(g.qtid);
+                        p->RemoveBattlegroundQueueId(L.qtid);
                     });
                     bg->StartBattleground();
-                    MatchAbort("queue slot setup failed");
+                    MatchAbort(L, "queue slot setup failed");
                     break;
                 }
-                ForEachSlot([&](int s, uint32 i) { q.InviteGroupToBG(gi[s][i], bg, g.color[s]); });
+                ForEachSlot([&](int s, uint32 i) { q.InviteGroupToBG(gi[s][i], bg, L.color[s]); });
                 bg->StartBattleground(); // registers the instance; must be this tick
 
-                g.instanceId = bg->GetInstanceID();
-                g.bgTypeId = bg->GetBgTypeID();
-                g.timedOut = false;
-                ResetMatchShared();
-                g_instance = g.instanceId;
-                ForEachSlot([](int s, uint32 i) {
-                    g.arrived[s][i] = false;
-                    g.acceptTries[s][i] = 0;
+                L.instanceId = bg->GetInstanceID();
+                L.bgTypeId = bg->GetBgTypeID();
+                L.timedOut = false;
+                sh.ResetMatch();
+                sh.instance = L.instanceId;
+                ForEachSlot([&](int s, uint32 i) {
+                    L.arrived[s][i] = false;
+                    L.acceptTries[s][i] = 0;
                 });
-                LOG_INFO("module", "[Bench] arena: match {} instance {} map {} (type {}), A {} / B {}", g.match + 1,
-                         g.instanceId, g.matchMap, uint32(g.bgTypeId), g.color[0] == TEAM_ALLIANCE ? "gold" : "green",
-                         g.color[1] == TEAM_ALLIANCE ? "gold" : "green");
-                SetState(AS::Accept);
+                LOG_INFO("module", "[Bench] arena{}: match {} instance {} map {} (type {}), A {} / B {}", Tag(L),
+                         g.match + 1, L.instanceId, L.matchMap, uint32(L.bgTypeId),
+                         L.color[0] == TEAM_ALLIANCE ? "gold" : "green", L.color[1] == TEAM_ALLIANCE ? "gold" : "green");
+                SetState(L, AS::Accept);
                 break;
             }
             case AS::Accept:
             {
-                if (!CurrentBg())
+                if (!CurrentBg(L))
                 {
-                    MatchAbort("arena instance vanished before accept");
+                    MatchAbort(L, "arena instance vanished before accept");
                     break;
                 }
                 bool all = true;
                 bool gaveUp = false;
-                bool retry = Every(2000);
+                bool retry = Every(L, 2000);
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
-                    if (Accepted(p))
+                    Player* p = Bot(L, s, i);
+                    if (Accepted(L, p))
                         return;
                     all = false;
                     if (p->IsInCombat())
@@ -1219,48 +1393,48 @@ namespace
                         p->CombatStop(true);
                         if (p->IsInCombat())
                             return;
-                        SendAccept(p);
+                        SendAccept(L, p);
                         return;
                     }
                     if (!retry)
                         return;
-                    if (g.acceptTries[s][i] >= 3)
+                    if (L.acceptTries[s][i] >= 3)
                     {
                         gaveUp = true;
                         return;
                     }
-                    ++g.acceptTries[s][i];
-                    SendAccept(p);
-                    if (!Accepted(p))
+                    ++L.acceptTries[s][i];
+                    SendAccept(L, p);
+                    if (!Accepted(L, p))
                     {
-                        LOG_INFO("module", "[Bench] arena: accept try {} for {} did not take", g.acceptTries[s][i],
-                                 p->GetName());
+                        LOG_INFO("module", "[Bench] arena{}: accept try {} for {} did not take", Tag(L),
+                                 L.acceptTries[s][i], p->GetName());
                         LogWhere(p);
                     }
                 });
                 if (all)
-                    SetState(AS::Arrive);
-                else if (gaveUp || g.stMs > 30000)
-                    MatchAbort("invite not accepted");
+                    SetState(L, AS::Arrive);
+                else if (gaveUp || L.stMs > 30000)
+                    MatchAbort(L, "invite not accepted");
                 break;
             }
             case AS::Arrive:
             {
-                Battleground* bg = CurrentBg();
+                Battleground* bg = CurrentBg(L);
                 if (!bg)
                 {
-                    MatchAbort("arena instance vanished before arrival");
+                    MatchAbort(L, "arena instance vanished before arrival");
                     break;
                 }
                 bool all = true;
-                bool logNow = g.stMs / 5000 != (g.stMs - diff) / 5000;
+                bool logNow = L.stMs / 5000 != (L.stMs - diff) / 5000;
                 ForEachSlot([&](int s, uint32 i) {
-                    Player* p = Bot(s, i);
-                    if (Arrived(p, bg))
+                    Player* p = Bot(L, s, i);
+                    if (Arrived(L, p, bg))
                     {
-                        if (!g.arrived[s][i])
+                        if (!L.arrived[s][i])
                         {
-                            g.arrived[s][i] = true;
+                            L.arrived[s][i] = true;
                             // Adds the "arena" strategies (AiFactory only does so while InArena()).
                             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
                                 ai->ResetStrategies(false);
@@ -1268,88 +1442,85 @@ namespace
                         return;
                     }
                     all = false;
-                    if (g.stMs >= 5000)
+                    if (L.stMs >= 5000)
                         NudgeArrival(p);
                     if (logNow)
                         LogWhere(p);
                 });
                 if (all)
-                    SetState(AS::Gates);
-                else if (g.stMs > 45000)
-                    MatchAbort("bots did not arrive in the arena");
+                    SetState(L, AS::Gates);
+                else if (L.stMs > 45000)
+                    MatchAbort(L, "bots did not arrive in the arena");
                 break;
             }
             case AS::Gates:
             {
-                Battleground* bg = CurrentBg();
+                Battleground* bg = CurrentBg(L);
                 if (!bg)
                 {
-                    MatchAbort("arena instance vanished during preparation");
+                    MatchAbort(L, "arena instance vanished during preparation");
                     break;
                 }
-                if (bg->GetStatus() == STATUS_WAIT_LEAVE || g_ended.load())
+                if (bg->GetStatus() == STATUS_WAIT_LEAVE || sh.ended.load())
                 {
-                    Score(bg); // ended before or right at the gates
+                    Score(L, bg); // ended before or right at the gates
                     break;
                 }
-                if (g_started.load() || bg->GetStatus() == STATUS_IN_PROGRESS)
+                if (sh.started.load() || bg->GetStatus() == STATUS_IN_PROGRESS)
                 {
-                    if (!g_started.load())
+                    if (!sh.started.load())
                     {
                         // OnArenaStart was missed: start the clock here.
-                        g_stats[0].Reset();
-                        g_stats[1].Reset();
-                        g_startMs = NowMs();
-                        g_started = true;
-                        g_live = true;
+                        sh.stats[0].Reset();
+                        sh.stats[1].Reset();
+                        sh.startMs = NowMs();
+                        sh.started = true;
+                        sh.live = true;
                     }
-                    ForEachSlot([](int s, uint32 i) {
-                        Player* p = Bot(s, i);
+                    ForEachSlot([&](int s, uint32 i) {
+                        Player* p = Bot(L, s, i);
                         uint8 cls = p->getClass();
                         if (cls == CLASS_HUNTER || cls == CLASS_WARLOCK || cls == CLASS_DEATH_KNIGHT)
-                            LOG_INFO("module", "[Bench] arena: gates open, {} ({}) pet {}", p->GetName(),
+                            LOG_INFO("module", "[Bench] arena{}: gates open, {} ({}) pet {}", Tag(L), p->GetName(),
                                      g.spec[s][i].name, p->GetPet() ? "out" : "MISSING");
                     });
-                    SetState(AS::Fight);
+                    SetState(L, AS::Fight);
                     break;
                 }
-                if (g.stMs > g.prepMs + 45000)
-                    MatchAbort("gates did not open");
+                if (L.stMs > g.prepMs + 45000)
+                    MatchAbort(L, "gates did not open");
                 break;
             }
             case AS::Fight:
             {
-                Battleground* bg = CurrentBg();
+                Battleground* bg = CurrentBg(L);
                 if (!bg)
                 {
-                    MatchAbort("arena instance vanished during the fight");
+                    MatchAbort(L, "arena instance vanished during the fight");
                     break;
                 }
-                bool ended = g_ended.load() || bg->GetStatus() == STATUS_WAIT_LEAVE;
-                if (!ended && g_startMs.load() && NowMs() - g_startMs.load() > g.timeoutMs)
+                bool ended = sh.ended.load() || bg->GetStatus() == STATUS_WAIT_LEAVE;
+                if (!ended && sh.startMs.load() && NowMs() - sh.startMs.load() > g.timeoutMs)
                 {
-                    g.timedOut = true;
+                    L.timedOut = true;
                     bg->EndBattleground(TEAM_NEUTRAL); // stock end path; fires OnBattlegroundEnd here
                     ended = true;
                 }
                 if (ended)
-                    Score(bg); // same tick: nobody has left, the scoreboard is complete
+                    Score(L, bg); // same tick: nobody has left, the scoreboard is complete
                 break;
             }
             case AS::Exit:
             {
-                if (!LeaveStep())
+                if (!LeaveStep(L))
                 {
-                    g.instanceId = 0;
-                    g_instance = 0;
-                    if (g.match >= g.matches)
-                        BeginFinish("done");
-                    else
-                        SetState(AS::Stage);
+                    L.instanceId = 0;
+                    sh.instance = 0;
+                    SetState(L, AS::Stage); // claims the next match or ends the lane
                     break;
                 }
-                if (g.stMs > 30000)
-                    BeginFinish("aborted: bots did not leave the arena");
+                if (L.stMs > 30000)
+                    EndLane(L, "aborted: bots did not leave the arena");
                 break;
             }
             case AS::Release:
@@ -1358,12 +1529,45 @@ namespace
         }
     }
 
+    void Tick(uint32 diff)
+    {
+        if (!g.running)
+            return;
+        bool prepBudget = true;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+            TickLane(g.lanes[l], diff, prepBudget);
+        TryWriteHeader(); // a lane that ended during login must not hold the others in Prep
+
+        for (uint32 l = 0; l < g.laneCount; ++l)
+            if (g.lanes[l].st != AS::Idle)
+                return;
+        FinalizeFinish();
+    }
+
     std::string Usage()
     {
         return "Usage: .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season 0-4] [btpvp mask 0-3: 1=A 2=B] "
-               "[map na|bem|rol|any]. Team = comma list of class[:tab], one per player, e.g. rogue:0,priest:0. "
+               "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab], "
+               "one per player, e.g. rogue:0,priest:0. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2. "
-               "Team A = Alliance pool, team B = Horde pool.";
+               "Team A = Alliance pool, team B = Horde pool. lanes=N runs N team pairs in parallel (distinct bots).";
+    }
+
+    // "lanes=N", "lanes:N" or "lanesN" (the "lanes N" form is handled by the caller). False if t is
+    // not a lanes token; bad = it is one but N is missing or not a number.
+    bool ParseLanesToken(std::string t, uint32& out, bool& bad)
+    {
+        std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (t.rfind("lanes", 0) != 0)
+            return false;
+        std::string v = t.substr(5);
+        if (!v.empty() && (v[0] == '=' || v[0] == ':'))
+            v = v.substr(1);
+        bad = v.empty() || v.size() > 2 ||
+              !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); });
+        if (!bad)
+            out = uint32(std::stoul(v));
+        return true;
     }
 }
 
@@ -1427,19 +1631,33 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         }
     }
 
-    // Optional: numbers in order (matches, season, pvpMask), one map word anywhere.
+    // Optional: numbers in order (matches, season, pvpMask), one map word and one lanes token anywhere.
     uint32 nums[3] = {10, 1, 0};
     uint32 numCount = 0;
+    uint32 lanes = 1;
     std::string mapKey;
     std::string mapDefault = sConfigMgr->GetOption<std::string>("BotTactics.Bench.ArenaMap", "na");
     if (!NormalizeMapKey(mapDefault, mapKey))
         mapKey = "na";
     for (size_t k = 3; k < w.size(); ++k)
     {
-        std::string const& t = w[k];
+        std::string t = w[k];
         bool numeric = !t.empty() && std::all_of(t.begin(), t.end(), [](unsigned char c) { return std::isdigit(c); });
+        bool badLanes = false;
+        std::string lower = t;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (lower == "lanes" && k + 1 < w.size())
+            t = "lanes=" + w[++k]; // "lanes N"
         if (numeric && numCount < 3 && t.size() <= 9)
             nums[numCount++] = uint32(std::stoul(t));
+        else if (!numeric && ParseLanesToken(t, lanes, badLanes))
+        {
+            if (badLanes || lanes < 1 || lanes > MAX_LANES)
+            {
+                handler->SendSysMessage("Lanes must be 1-" + std::to_string(MAX_LANES) + " (lanes=N). " + Usage());
+                return false;
+            }
+        }
         else if (!numeric && NormalizeMapKey(t, mapKey))
             continue;
         else
@@ -1457,43 +1675,73 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         return false;
     }
 
-    // Distinct characters: A from the Alliance addclass pool, B from the Horde pool.
+    // Distinct characters per lane: A from the Alliance addclass pool, B from the Horde pool. Lane 0
+    // must be complete; a later lane that cannot be filled (and every lane after it) is dropped.
     std::unordered_set<uint32> pinned = LoadPinned();
     std::vector<ObjectGuid> used;
-    ObjectGuid picked[2][MAX_TEAM];
-    for (int s = 0; s < 2; ++s)
+    ObjectGuid picked[MAX_LANES][2][MAX_TEAM];
+    uint32 gotLanes = 0;
+    std::string shortMsg;
+    for (uint32 l = 0; l < lanes && shortMsg.empty(); ++l)
     {
-        bool alliance = s == 0;
-        for (uint32 i = 0; i < arenaType; ++i)
+        size_t usedBefore = used.size();
+        for (int s = 0; s < 2 && shortMsg.empty(); ++s)
         {
-            picked[s][i] = PickBot(alliance, spec[s][i].cls, pinned, used);
-            if (picked[s][i].IsEmpty())
+            bool alliance = s == 0;
+            for (uint32 i = 0; i < arenaType; ++i)
             {
+                picked[l][s][i] = PickBot(alliance, spec[s][i].cls, pinned, used);
+                if (!picked[l][s][i].IsEmpty())
+                    continue;
                 uint32 need = 0;
                 for (uint32 j = 0; j < arenaType; ++j)
                     if (spec[s][j].cls == spec[s][i].cls)
                         ++need;
-                std::string msg = "Not enough free " + std::string(alliance ? "Alliance" : "Horde") + " addclass " +
-                                  spec[s][i].name + " characters: need " + std::to_string(need) + ", pool has " +
-                                  std::to_string(PoolSize(alliance, spec[s][i].cls)) + " (" +
-                                  std::to_string(pinned.size()) +
-                                  " pinned by arena/raid roster are skipped, so are online bots with a master or in a BG;"
-                                  " Playerbots.AddClassAccountPoolSize).";
-                handler->SendSysMessage(msg);
-                Say("arena: " + msg);
-                return false;
+                shortMsg = "Not enough free " + std::string(alliance ? "Alliance" : "Horde") + " addclass " +
+                           spec[s][i].name + " characters: need " + std::to_string(need) +
+                           (lanes > 1 ? " per lane for lane " + std::to_string(l + 1) : std::string()) +
+                           ", pool has " + std::to_string(PoolSize(alliance, spec[s][i].cls)) + " (" +
+                           std::to_string(pinned.size()) +
+                           " pinned by arena/raid roster are skipped, so are online bots with a master or in a BG;"
+                           " Playerbots.AddClassAccountPoolSize).";
+                break;
             }
         }
+        if (!shortMsg.empty())
+        {
+            used.resize(usedBefore); // the incomplete lane's picks are not used
+            break;
+        }
+        ++gotLanes;
+    }
+    if (!gotLanes)
+    {
+        handler->SendSysMessage(shortMsg);
+        Say("arena: " + shortMsg);
+        return false;
+    }
+    if (!shortMsg.empty())
+    {
+        std::string msg = "Only " + std::to_string(gotLanes) + " of " + std::to_string(lanes) + " lanes can be filled: " +
+                          shortMsg;
+        handler->SendSysMessage(msg);
+        Say("arena: " + msg);
     }
 
     g = ArenaState();
     g.arenaType = arenaType;
+    g.laneCount = gotLanes;
+    g.lanesAsked = lanes;
     for (int s = 0; s < 2; ++s)
         for (uint32 i = 0; i < arenaType; ++i)
-        {
             g.spec[s][i] = spec[s][i];
-            g.guid[s][i] = picked[s][i];
-        }
+    for (uint32 l = 0; l < gotLanes; ++l)
+    {
+        g.lanes[l].idx = l;
+        for (int s = 0; s < 2; ++s)
+            for (uint32 i = 0; i < arenaType; ++i)
+                g.lanes[l].guid[s][i] = picked[l][s][i];
+    }
     g.matches = std::clamp<uint32>(nums[0], 1, 500);
     g.season = std::min<uint32>(nums[1], 4);
     g.pvpMask = pvpMask;
@@ -1504,6 +1752,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     g.z = sConfigMgr->GetOption<float>("BotTactics.Bench.Z", 104.6f);
     g.teamGap = sConfigMgr->GetOption<float>("BotTactics.Bench.ArenaTeamGap", 40.0f);
     g.spread = sConfigMgr->GetOption<float>("BotTactics.Bench.ArenaSpread", 4.0f);
+    g.laneSpacing = sConfigMgr->GetOption<float>("BotTactics.Bench.ArenaLaneSpacing", 30.0f);
     g.timeoutMs = std::max<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Bench.ArenaTimeoutSecs", 300), 10) * 1000;
     g.prepMs = sWorld->getIntConfig(CONFIG_ARENA_PREP_TIME) * 1000;
 
@@ -1530,31 +1779,44 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     }
     g.csv << "# arena bench " << uint32(arenaType) << "v" << uint32(arenaType) << " | A " << Comp(0) << " vs B "
           << Comp(1) << " | season " << g.season << " | pvp mask " << g.pvpMask << " | map " << g.mapKey
-          << " | Arena.PrepTime " << g.prepMs / 1000 << "s | timeout " << g.timeoutMs / 1000 << "s\n";
+          << " | Arena.PrepTime " << g.prepMs / 1000 << "s | timeout " << g.timeoutMs / 1000 << "s | lanes "
+          << g.laneCount << "\n";
 
-    ResetMatchShared();
-    g_instance = 0;
+    g_laneCount = 0;
+    for (uint32 l = 0; l < MAX_LANES; ++l)
+    {
+        g_sh[l].ResetMatch();
+        g_sh[l].instance = 0;
+        g_sh[l].ClearRaw();
+    }
     std::string guids;
-    for (int s = 0; s < 2; ++s)
-        for (uint32 i = 0; i < MAX_TEAM; ++i)
-            g_raw[s][i] = i < arenaType ? g.guid[s][i].GetRawValue() : 0;
-    g_active = true;
-    ForEachSlot([&](int s, uint32 i) {
-        ObjectGuid gd = g.guid[s][i];
-        // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
-        int bit = s == 0 ? 1 : 2;
-        BotTactics::SetPvpOverride(gd, pvpMask < 0 ? -1 : ((pvpMask & bit) ? 1 : 0));
-        if (!ObjectAccessor::FindConnectedPlayer(gd))
-            sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
-        guids += std::string(guids.empty() ? "" : " ") + (s == 0 ? "A" : "B") + std::to_string(i + 1) + "=" +
-                 std::to_string(gd.GetCounter());
-    });
+    for (uint32 l = 0; l < g.laneCount; ++l)
+    {
+        Lane& L = g.lanes[l];
+        for (int s = 0; s < 2; ++s)
+            for (uint32 i = 0; i < arenaType; ++i)
+                g_sh[l].raw[s][i] = L.guid[s][i].GetRawValue();
+        if (g.laneCount > 1)
+            guids += std::string(guids.empty() ? "" : "; ") + "L" + std::to_string(l + 1) + ":";
+        ForEachSlot([&](int s, uint32 i) {
+            ObjectGuid gd = L.guid[s][i];
+            // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
+            int bit = s == 0 ? 1 : 2;
+            BotTactics::SetPvpOverride(gd, pvpMask < 0 ? -1 : ((pvpMask & bit) ? 1 : 0));
+            if (!ObjectAccessor::FindConnectedPlayer(gd))
+                sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
+            guids += std::string(guids.empty() || guids.back() == ':' ? "" : " ") + (s == 0 ? "A" : "B") +
+                     std::to_string(i + 1) + "=" + std::to_string(gd.GetCounter());
+        });
+        SetState(L, AS::LoggingIn);
+    }
+    g_laneCount = g.laneCount;
     g.running = true;
-    SetState(AS::LoggingIn);
 
     std::string msg = "Arena bench started: " + bracket + " A " + Comp(0) + " vs B " + Comp(1) + " (" + guids + "), " +
                       std::to_string(g.matches) + " matches, season " + std::to_string(g.season) + ", map " +
-                      g.mapKey + ", pvp mask " + std::to_string(g.pvpMask) + ". CSV: " + g.csvPath;
+                      g.mapKey + ", pvp mask " + std::to_string(g.pvpMask) + ", " + std::to_string(g.laneCount) +
+                      " lane(s). CSV: " + g.csvPath;
     handler->SendSysMessage(msg);
     Say(msg);
     return true;
@@ -1563,27 +1825,53 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
 void ArenaBench::Status(ChatHandler* handler)
 {
     std::ostringstream out;
-    out << "Arena bench: " << (g.running ? StName(g.st) : "idle");
+    char const* st = "idle";
     if (g.running)
+        st = g.laneCount == 1 ? StName(g.lanes[0].st) : (g.stopping ? "stopping" : "running");
+    out << "Arena bench: " << st;
+    if (g.running)
+    {
+        Lane const& L0 = g.lanes[0];
         out << " | " << uint32(g.arenaType) << "v" << uint32(g.arenaType) << " A " << Comp(0) << " vs B " << Comp(1)
             << " | match " << g.match << "/" << g.matches << " | wins A " << g.wins[0] << " B " << g.wins[1]
-            << " draws " << g.draws << " timeouts " << g.timeouts << " aborts " << g.aborts << " | map "
-            << (g.matchMap.empty() ? g.mapKey : g.matchMap) << " instance " << g.instanceId << " | " << g.csvPath;
+            << " draws " << g.draws << " timeouts " << g.timeouts << " aborts " << g.aborts;
+        if (g.laneCount == 1)
+            out << " | map " << (L0.matchMap.empty() ? g.mapKey : L0.matchMap) << " instance " << L0.instanceId;
+        else
+            out << " | map " << g.mapKey << " | lanes " << g.laneCount;
+        out << " | " << g.csvPath;
+    }
     handler->SendSysMessage(out.str());
     if (!g.running)
         return;
-    ForEachSlot([&](int s, uint32 i) {
-        std::ostringstream ln;
-        Player* p = Bot(s, i);
-        ln << "  " << (s == 0 ? "A" : "B") << (i + 1) << " " << g.spec[s][i].name << ":" << uint32(g.spec[s][i].tab)
-           << " guid " << g.guid[s][i].GetCounter();
-        if (p)
-            ln << " " << p->GetName() << " map " << p->GetMapId() << " bg " << p->GetBattlegroundId()
-               << (p->IsAlive() ? "" : " dead") << (p->IsInCombat() ? " combat" : "");
-        else
-            ln << " offline";
-        handler->SendSysMessage(ln.str());
-    });
+    for (uint32 l = 0; l < g.laneCount; ++l)
+    {
+        Lane const& L = g.lanes[l];
+        if (g.laneCount > 1)
+        {
+            std::ostringstream ln;
+            ln << " lane " << (l + 1) << ": " << StName(L.st);
+            if (L.st == AS::Idle && !L.endReason.empty())
+                ln << " (" << L.endReason << ")";
+            ln << " | matches " << L.done << " | map " << (L.matchMap.empty() ? "-" : L.matchMap) << " instance "
+               << L.instanceId;
+            handler->SendSysMessage(ln.str());
+            if (L.st == AS::Idle)
+                continue;
+        }
+        ForEachSlot([&](int s, uint32 i) {
+            std::ostringstream ln;
+            Player* p = Bot(L, s, i);
+            ln << "  " << (s == 0 ? "A" : "B") << (i + 1) << " " << g.spec[s][i].name << ":"
+               << uint32(g.spec[s][i].tab) << " guid " << L.guid[s][i].GetCounter();
+            if (p)
+                ln << " " << p->GetName() << " map " << p->GetMapId() << " bg " << p->GetBattlegroundId()
+                   << (p->IsAlive() ? "" : " dead") << (p->IsInCombat() ? " combat" : "");
+            else
+                ln << " offline";
+            handler->SendSysMessage(ln.str());
+        });
+    }
 }
 
 void ArenaBench::Stop(ChatHandler* handler)
@@ -1593,20 +1881,41 @@ void ArenaBench::Stop(ChatHandler* handler)
         handler->SendSysMessage("Arena bench is idle.");
         return;
     }
-    if (g.st == AS::Release)
+    bool anyActive = false; // a lane not yet leaving / gone
+    bool early = true;      // every such lane still logging in / preparing: nothing to leave
+    for (uint32 l = 0; l < g.laneCount; ++l)
+    {
+        AS st = g.lanes[l].st;
+        if (st == AS::Idle || st == AS::Release)
+            continue;
+        anyActive = true;
+        if (st != AS::LoggingIn && st != AS::Prep)
+            early = false;
+    }
+    if (g.stopping || !anyActive)
     {
         handler->SendSysMessage("Arena bench is already stopping.");
         return;
     }
-    if (g.st == AS::LoggingIn || g.st == AS::Prep)
+    g.stopping = true;
+    bool anyLeaving = false;
+    for (uint32 l = 0; l < g.laneCount; ++l)
     {
-        g.finishWhy = "stopped by command";
-        FinalizeFinish(); // nothing to leave yet
+        Lane& L = g.lanes[l];
+        bool wasActive = L.st != AS::Idle && L.st != AS::Release;
+        EndLane(L, "stopped by command");
+        if (wasActive && early)
+            LogoutLane(L); // nothing to leave yet
+        else if (L.st != AS::Idle)
+            anyLeaving = true; // this lane (or one that was already leaving) still takes its bots out
+    }
+    if (!anyLeaving)
+    {
+        FinalizeFinish();
         handler->SendSysMessage("Arena bench stopped.");
         return;
     }
-    BeginFinish("stopped by command");
-    handler->SendSysMessage("Arena bench stopping: match ended as a draw, bots leave the arena, then log out.");
+    handler->SendSysMessage("Arena bench stopping: matches ended as a draw, bots leave the arena, then log out.");
 }
 
 class BotTacticsArenaBenchWorld : public WorldScript
@@ -1625,16 +1934,16 @@ public:
     // World thread (BattlegroundMgr::Update): doors open. Prep buffs are not counted.
     void OnArenaStart(Battleground* bg) override
     {
-        uint32 inst = g_instance.load();
-        if (!bg || !inst || bg->GetInstanceID() != inst)
+        LaneShared* sh = LaneOfInstance(bg);
+        if (!sh)
             return;
-        g_stats[0].Reset();
-        g_stats[1].Reset();
-        g_firstDeathRaw = 0;
-        g_firstDeathMs = 0;
-        g_startMs = NowMs();
-        g_live = true;
-        g_started = true;
+        sh->stats[0].Reset();
+        sh->stats[1].Reset();
+        sh->firstDeathRaw = 0;
+        sh->firstDeathMs = 0;
+        sh->startMs = NowMs();
+        sh->live = true;
+        sh->started = true;
     }
 };
 
@@ -1650,21 +1959,19 @@ public:
     // Map thread (kill) or world thread (timeout / stop): atomics only.
     void OnBattlegroundEnd(Battleground* bg, TeamId winnerTeamId) override
     {
-        uint32 inst = g_instance.load();
-        if (!bg || !inst || bg->GetInstanceID() != inst)
+        LaneShared* sh = LaneOfInstance(bg);
+        if (!sh)
             return;
-        g_live = false;
-        g_winner = int(winnerTeamId);
-        g_endMs = NowMs();
-        g_ended = true;
+        sh->live = false;
+        sh->winner = int(winnerTeamId);
+        sh->endMs = NowMs();
+        sh->ended = true;
     }
 
     void OnBattlegroundDestroy(Battleground* bg) override
     {
-        uint32 inst = g_instance.load();
-        if (!bg || !inst || bg->GetInstanceID() != inst)
-            return;
-        g_destroyed = true;
+        if (LaneShared* sh = LaneOfInstance(bg))
+            sh->destroyed = true;
     }
 };
 
@@ -1675,19 +1982,22 @@ public:
 
     void OnPlayerJustDied(Player* player) override
     {
-        if (!g_live.load() || !player)
+        if (!player || !g_laneCount.load())
             return;
         // By the dying player's own guid (SlotOf would map a mind-controlled bot to its charmer).
         int slot = RawSlot(player->GetGUID().GetRawValue());
         if (slot < 0)
             return;
-        ++g_stats[slot / MAX_TEAM].deaths;
+        LaneShared& sh = g_sh[slot / LANE_SLOTS];
+        if (!sh.live.load())
+            return;
+        ++sh.stats[(slot / MAX_TEAM) % 2].deaths;
         uint64 expected = 0;
-        if (g_firstDeathRaw.compare_exchange_strong(expected, player->GetGUID().GetRawValue()))
+        if (sh.firstDeathRaw.compare_exchange_strong(expected, player->GetGUID().GetRawValue()))
         {
-            uint64 start = g_startMs.load();
+            uint64 start = sh.startMs.load();
             uint64 now = NowMs();
-            g_firstDeathMs = start && now > start ? now - start : 0;
+            sh.firstDeathMs = start && now > start ? now - start : 0;
         }
     }
 };
@@ -1700,12 +2010,12 @@ public:
     // Every cast, pets included (Spell Lock, pet stuns). Counts casts, not landed effects.
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
     {
-        if (!spell || !info || !g_live.load() || spell->IsTriggered())
+        if (!spell || !info || !g_laneCount.load() || spell->IsTriggered())
             return;
-        int side = SideOf(caster);
-        if (side < 0)
+        int ls = LaneSideOf(caster);
+        if (ls < 0 || !g_sh[ls / 2].live.load())
             return;
-        SideStats& st = g_stats[side];
+        SideStats& st = g_sh[ls / 2].stats[ls % 2];
         ++st.casts;
         if (info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
             ++st.interrupts;
@@ -1725,24 +2035,25 @@ public:
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
-        if (!g_live.load())
+        if (!g_laneCount.load())
             return;
-        int sa = SideOf(attacker);
-        if (sa < 0)
+        int la = LaneSideOf(attacker);
+        if (la < 0 || !g_sh[la / 2].live.load())
             return;
-        if (SideOf(victim) == (sa ^ 1))
-            g_stats[sa].dmg += damage;
+        // Victim must be the other side of the same lane.
+        if (LaneSideOf(victim) == (la ^ 1))
+            g_sh[la / 2].stats[la % 2].dmg += damage;
     }
 
     void OnHeal(Unit* healer, Unit* receiver, uint32& gain) override
     {
-        if (!g_live.load())
+        if (!g_laneCount.load())
             return;
-        int sh = SideOf(healer);
-        if (sh < 0)
+        int lh = LaneSideOf(healer);
+        if (lh < 0 || !g_sh[lh / 2].live.load())
             return;
-        if (SideOf(receiver) == sh)
-            g_stats[sh].heal += gain;
+        if (LaneSideOf(receiver) == lh)
+            g_sh[lh / 2].stats[lh % 2].heal += gain;
     }
 };
 
