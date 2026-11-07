@@ -13,10 +13,13 @@
  *                                          can heal or kite only) ->
  *                                          class fear/incapacitate/root to buy time.
  *   bt kill window skips a stun while the enemy can instantly break it (medallion / Every Man for Himself)
- *                                          (v3: no exception).
+ *                                          unless BotTactics.Pvp.StunIntoBreak = 1.
  *   bt cc break     -> bt break cc      : we are stunned/feared/charmed/polymorphed and it matters
  *                                          (HP <= TrinketPct or the enemy is low) -> PvP medallion,
  *                                          else racial (Every Man for Himself / Will of the Forsaken).
+ *
+ * Per-class spell lists (BotTactics.Pvp.Stun.<Class> / BotTactics.Pvp.Escape.<Class>) and the per-behaviour
+ * switches (BotTactics.Pvp.KillWindow/Peel/CcBreak.Enable) come from the config, live with .reload config.
  */
 
 #ifndef MOD_BOT_TACTICS_PVP_H
@@ -28,6 +31,10 @@
 #include "Strategy.h"
 #include "Trigger.h"
 
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <string>
 #include <vector>
 
 class Player;
@@ -41,8 +48,24 @@ namespace BtPvp
         float peelPct = 35.0f;
         float trinketPct = 60.0f;
         bool debug = false;
+        bool killWindowEnable = true;
+        bool peelEnable = true;
+        bool ccBreakEnable = true;
+        bool stunIntoBreak = false;  // true: kill-window stun even if the enemy can break it at once
     };
     Settings& Get();
+
+    // Per-class spell names (as playerbots knows them), indexed by class id (CLASS_WARRIOR .. CLASS_DRUID).
+    // Immutable once published: readers take a shared_ptr copy and hold it while they use the strings;
+    // .reload config publishes a new snapshot and the old one dies with its last reader.
+    constexpr std::size_t CLASS_SLOTS = 12;  // == MAX_CLASSES
+    struct SpellLists
+    {
+        std::array<std::vector<std::string>, CLASS_SLOTS> stun;
+        std::array<std::vector<std::string>, CLASS_SLOTS> escape;
+    };
+    std::shared_ptr<SpellLists const> GetSpellLists();
+    void SetSpellLists(std::shared_ptr<SpellLists const> lists);
 
     bool IsControlled(Unit* u);
     bool EnemyCanBreakStun(Unit* enemy);

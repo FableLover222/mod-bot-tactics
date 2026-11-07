@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - self-test bench: bot vs bot duels with metrics.
  *
- *   .bench duel <class[:tab]> <class[:tab]> [rounds=10] [season=1]
+ *   .bench duel <class[:tab]> <class[:tab]> [rounds=10] [season=1] [pvpMask] [lanes=1]
  *   .bench status
  *   .bench stop
  *
@@ -10,6 +10,12 @@
  * both sides are reproducible between runs. Each round: revive, full health/power, cooldowns and
  * arena auras reset, teleport to the bench spot, wait, then side A challenges side B to a duel.
  * Results go to <LogsDir>/bench_<stamp>.csv plus a summary in Server.log ("module" logger).
+ *
+ * Lanes: with N lanes, N independent fighter pairs (distinct characters) duel in parallel, lane i
+ * at the bench spot offset by i * BotTactics.Bench.LaneSpacing (default 40 yd) along Y. Each lane
+ * has its own state machine and metrics; the lanes share one round counter (a lane claims a round
+ * before setting it up), one CSV (extra "lane" column) and one summary line. A lane whose fighter
+ * goes offline is aborted on its own; the run only aborts when no lane is left.
  *
  * Threading: the state machine runs on the world thread (WorldScript::OnUpdate, never concurrent
  * with map updates). Metric hooks fire on map threads and only touch atomics.
@@ -113,6 +119,7 @@ namespace
     }
 
     constexpr uint32 SPELL_DUEL = 7266;
+    constexpr uint32 MAX_LANES = 10;
     constexpr uint64 CC_MECHANIC_MASK =
         (1ULL << MECHANIC_CHARM) | (1ULL << MECHANIC_DISORIENTED) | (1ULL << MECHANIC_FEAR) |
         (1ULL << MECHANIC_ROOT) | (1ULL << MECHANIC_SILENCE) | (1ULL << MECHANIC_SLEEP) |
@@ -120,27 +127,57 @@ namespace
         (1ULL << MECHANIC_POLYMORPH) | (1ULL << MECHANIC_BANISH) | (1ULL << MECHANIC_HORROR) |
         (1ULL << MECHANIC_SAPPED);
 
-    // --- shared with hooks (map threads) ---
-    std::atomic<uint64> g_raw[2]{{0}, {0}};
-    std::atomic<bool> g_live{false};
-    std::atomic<bool> g_duelStarted{false};
-    std::atomic<bool> g_duelEnded{false};
-    std::atomic<uint64> g_winnerRaw{0};
-    std::atomic<int> g_endType{-1};
-    SideStats g_stats[2];
+    // --- shared with hooks (map threads), one per lane ---
+    struct LaneShared
+    {
+        std::atomic<uint64> raw[2]{{0}, {0}};
+        std::atomic<bool> live{false};
+        std::atomic<bool> duelStarted{false};
+        std::atomic<bool> duelEnded{false};
+        std::atomic<uint64> winnerRaw{0};
+        std::atomic<int> endType{-1};
+        SideStats stats[2];
+
+        void ResetRound()
+        {
+            live = false;
+            duelStarted = false;
+            duelEnded = false;
+            winnerRaw = 0;
+            endType = -1;
+            stats[0].Reset();
+            stats[1].Reset();
+        }
+    };
+
+    LaneShared g_lanes[MAX_LANES];
+    std::atomic<uint32> g_laneCount{0}; // lanes the hooks scan; 0 = bench idle
 
     // --- world thread only ---
-    struct BenchState
+    struct Lane
     {
         St st = St::Idle;
         uint32 stMs = 0;
         uint32 loginRearmMs = 0;
-        SideSpec spec[2];
         ObjectGuid guid[2];
-        uint32 rounds = 10;
-        uint32 round = 0;
-        uint32 season = 1;
+        float y = 0.0f;
+        uint32 done = 0; // rounds recorded by this lane (drives side / challenger alternation)
         uint32 tries = 0;
+        bool claimed = false; // holds one slot of the shared round counter
+        bool loggedOut = false;
+        std::string endReason;
+    };
+
+    struct BenchState
+    {
+        bool running = false;
+        SideSpec spec[2];
+        Lane lanes[MAX_LANES];
+        uint32 laneCount = 1;
+        uint32 rounds = 10;
+        uint32 round = 0;   // rounds recorded (all lanes)
+        uint32 claimed = 0; // rounds claimed (recorded + in progress)
+        uint32 season = 1;
         uint32 wins[2] = {0, 0};
         uint32 draws = 0;
         uint32 noStart = 0;
@@ -153,23 +190,27 @@ namespace
         std::string csvPath;
         std::ofstream csv;
         uint32 mapId = 1;
-        float x = 16226.0f, y = 16257.0f, z = 13.2f, gap = 24.0f;
+        float x = 16226.0f, y = 16257.0f, z = 13.2f, gap = 24.0f, laneSpacing = 40.0f;
         uint32 timeoutMs = 150000;
         int pvpMask = -1;
     } g;
 
-    int SideOf(Unit* u)
+    // Returns lane * 2 + side for a fighter (or its pet), -1 otherwise. Called from map threads.
+    int FighterOf(Unit* u)
     {
-        if (!u)
+        uint32 n = std::min<uint32>(g_laneCount.load(), MAX_LANES);
+        if (!n || !u)
             return -1;
         Player* p = u->GetCharmerOrOwnerPlayerOrPlayerItself();
         if (!p)
             return -1;
         uint64 raw = p->GetGUID().GetRawValue();
-        if (raw && raw == g_raw[0].load())
-            return 0;
-        if (raw && raw == g_raw[1].load())
-            return 1;
+        if (!raw)
+            return -1;
+        for (uint32 l = 0; l < n; ++l)
+            for (int s = 0; s < 2; ++s)
+                if (raw == g_lanes[l].raw[s].load())
+                    return int(l * 2 + s);
         return -1;
     }
 
@@ -199,22 +240,83 @@ namespace
         return false;
     }
 
-    ObjectGuid PickBot(uint8 cls, ObjectGuid exclude)
+    // Appends up to `count` addclass characters of `cls` (lowest guid first) that are not in `used`.
+    // Returns how many were found; also adds them to `used`.
+    uint32 PickBots(uint8 cls, uint32 count, std::vector<ObjectGuid>& used, std::vector<ObjectGuid>& out)
     {
         uint8 key = RandomPlayerbotMgr::GetTeamClassIdx(true, cls);
         std::vector<ObjectGuid> cands(sRandomPlayerbotMgr.addclassCache[key].begin(),
                                       sRandomPlayerbotMgr.addclassCache[key].end());
         std::sort(cands.begin(), cands.end(),
                   [](ObjectGuid const& a, ObjectGuid const& b) { return a.GetCounter() < b.GetCounter(); });
+        uint32 found = 0;
         for (ObjectGuid const& gd : cands)
-            if (gd != exclude)
-                return gd;
-        return ObjectGuid::Empty;
+        {
+            if (found >= count)
+                break;
+            if (std::find(used.begin(), used.end(), gd) != used.end())
+                continue;
+            used.push_back(gd);
+            out.push_back(gd);
+            ++found;
+        }
+        return found;
+    }
+
+    uint32 PoolSize(uint8 cls)
+    {
+        return uint32(sRandomPlayerbotMgr.addclassCache[RandomPlayerbotMgr::GetTeamClassIdx(true, cls)].size());
     }
 
     void Say(std::string const& msg)
     {
         LOG_INFO("module", "[Bench] {}", msg);
+    }
+
+    std::string LaneTag(uint32 l)
+    {
+        return "lane " + std::to_string(l + 1);
+    }
+
+    // Stops the lane's duel, clears its hooks and logs its fighters out.
+    void ReleaseLane(uint32 l)
+    {
+        Lane& L = g.lanes[l];
+        g_lanes[l].live = false;
+        g_lanes[l].raw[0] = 0;
+        g_lanes[l].raw[1] = 0;
+        if (L.loggedOut)
+            return;
+        L.loggedOut = true;
+        for (ObjectGuid const& gd : L.guid)
+        {
+            if (gd.IsEmpty())
+                continue;
+            if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
+                if (p->duel)
+                    p->DuelComplete(DUEL_INTERRUPTED);
+            BotTactics::SetPvpOverride(gd, -1);
+            sRandomPlayerbotMgr.LogoutPlayerBot(gd);
+        }
+    }
+
+    // Ends one lane. reason is "done" or "aborted: ...". Never ends the run by itself.
+    void EndLane(uint32 l, std::string const& reason)
+    {
+        Lane& L = g.lanes[l];
+        if (L.claimed)
+        {
+            // Give the unfinished round back so another lane can run it.
+            L.claimed = false;
+            if (g.claimed)
+                --g.claimed;
+        }
+        L.endReason = reason;
+        L.st = St::Idle;
+        L.stMs = 0;
+        ReleaseLane(l);
+        // Not "[Bench] done/aborted ...": bench_series.ps1 takes that prefix as the end of the run.
+        Say(LaneTag(l) + " " + reason + " after " + std::to_string(L.done) + " rounds");
     }
 
     void Finish(std::string const& why)
@@ -234,19 +336,16 @@ namespace
             g.csv << "# " << out.str() << "\n";
             g.csv.close();
         }
-        g_live = false;
-        g_raw[0] = 0;
-        g_raw[1] = 0;
-        for (ObjectGuid const& gd : g.guid)
-            if (!gd.IsEmpty())
-            {
-                BotTactics::SetPvpOverride(gd, -1);
-                sRandomPlayerbotMgr.LogoutPlayerBot(gd);
-            }
-        g.st = St::Idle;
+        g_laneCount = 0;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+        {
+            ReleaseLane(l);
+            g.lanes[l].st = St::Idle;
+        }
+        g.running = false;
     }
 
-    void ResetFighter(Player* p, float x, float o)
+    void ResetFighter(Player* p, float x, float y, float o)
     {
         if (p->duel)
             p->DuelComplete(DUEL_INTERRUPTED);
@@ -263,9 +362,9 @@ namespace
         if (Pet* pet = p->GetPet())
             if (pet->IsAlive())
                 pet->SetFullHealth();
-        bool ok = p->TeleportTo(g.mapId, x, g.y, g.z, o);
+        bool ok = p->TeleportTo(g.mapId, x, y, g.z, o);
         LOG_INFO("module", "[Bench] teleport {} map {} -> {} ({:.1f},{:.1f},{:.1f}): {}", p->GetName(), p->GetMapId(),
-                 g.mapId, x, g.y, g.z, ok ? "ok" : "REFUSED");
+                 g.mapId, x, y, g.z, ok ? "ok" : "REFUSED");
     }
 
     // Diagnostic + safety net while waiting for fighters to arrive.
@@ -293,70 +392,82 @@ namespace
         p->RemoveAllSpellCooldown();
     }
 
-    void Record(char const* result, uint32 durMs, Player* a, Player* b)
+    void Record(uint32 l, char const* result, uint32 durMs, Player* a, Player* b)
     {
+        Lane& L = g.lanes[l];
+        LaneShared& sh = g_lanes[l];
         float hp[2] = {a ? a->GetHealthPct() : 0.f, b ? b->GetHealthPct() : 0.f};
-        g.csv << (g.round + 1) << "," << g.spec[0].name << ":" << uint32(g.spec[0].tab) << "," << g.spec[1].name
-              << ":" << uint32(g.spec[1].tab) << "," << result << "," << g_endType.load() << "," << durMs;
+        g.csv << (g.round + 1) << "," << (l + 1) << "," << g.spec[0].name << ":" << uint32(g.spec[0].tab) << ","
+              << g.spec[1].name << ":" << uint32(g.spec[1].tab) << "," << result << "," << sh.endType.load() << ","
+              << durMs;
         for (int s = 0; s < 2; ++s)
         {
-            g.csv << "," << g_stats[s].dmg.load() << "," << g_stats[s].heal.load() << "," << g_stats[s].casts.load()
-                  << "," << g_stats[s].interrupts.load() << "," << g_stats[s].cc.load() << ","
-                  << g_stats[s].trinket.load() << "," << uint32(hp[s]);
-            g.sumDmg[s] += g_stats[s].dmg.load();
-            g.sumHeal[s] += g_stats[s].heal.load();
-            g.sumInt[s] += g_stats[s].interrupts.load();
-            g.sumCc[s] += g_stats[s].cc.load();
-            g.sumTrinket[s] += g_stats[s].trinket.load();
+            g.csv << "," << sh.stats[s].dmg.load() << "," << sh.stats[s].heal.load() << "," << sh.stats[s].casts.load()
+                  << "," << sh.stats[s].interrupts.load() << "," << sh.stats[s].cc.load() << ","
+                  << sh.stats[s].trinket.load() << "," << uint32(hp[s]);
+            g.sumDmg[s] += sh.stats[s].dmg.load();
+            g.sumHeal[s] += sh.stats[s].heal.load();
+            g.sumInt[s] += sh.stats[s].interrupts.load();
+            g.sumCc[s] += sh.stats[s].cc.load();
+            g.sumTrinket[s] += sh.stats[s].trinket.load();
         }
         g.csv << "\n";
         g.csv.flush();
         g.sumDurMs += durMs;
         ++g.round;
-        Say("round " + std::to_string(g.round) + "/" + std::to_string(g.rounds) + ": " + result + " in " +
-            std::to_string(durMs / 1000) + "s");
+        ++L.done;
+        L.claimed = false;
+        Say("round " + std::to_string(g.round) + "/" + std::to_string(g.rounds) + " (" + LaneTag(l) + "): " + result +
+            " in " + std::to_string(durMs / 1000) + "s");
     }
 
-    void Tick(uint32 diff)
+    // One lane's state machine. prepBudget: only one lane runs the (heavy) Prep per world tick.
+    void TickLane(uint32 l, uint32 diff, bool& prepBudget)
     {
-        if (g.st == St::Idle)
+        Lane& L = g.lanes[l];
+        LaneShared& sh = g_lanes[l];
+        if (L.st == St::Idle)
             return;
-        g.stMs += diff;
+        L.stMs += diff;
 
-        Player* a = ObjectAccessor::FindConnectedPlayer(g.guid[0]);
-        Player* b = ObjectAccessor::FindConnectedPlayer(g.guid[1]);
+        Player* a = ObjectAccessor::FindConnectedPlayer(L.guid[0]);
+        Player* b = ObjectAccessor::FindConnectedPlayer(L.guid[1]);
 
-        if (g.st != St::LoggingIn && (!a || !b))
+        if (L.st != St::LoggingIn && (!a || !b))
         {
-            Finish("aborted: a fighter went offline");
+            EndLane(l, "aborted: a fighter went offline");
             return;
         }
 
-        switch (g.st)
+        bool swap = (L.done % 2) == 1;
+        switch (L.st)
         {
             case St::LoggingIn:
             {
                 bool ready = a && b && a->IsInWorld() && b->IsInWorld() && GET_PLAYERBOT_AI(a) && GET_PLAYERBOT_AI(b);
                 if (ready)
                 {
-                    g.st = St::Prep;
-                    g.stMs = 0;
+                    L.st = St::Prep;
+                    L.stMs = 0;
                     break;
                 }
-                g.loginRearmMs += diff;
-                if (g.loginRearmMs >= 5000)
+                L.loginRearmMs += diff;
+                if (L.loginRearmMs >= 5000)
                 {
-                    g.loginRearmMs = 0;
-                    for (ObjectGuid const& gd : g.guid)
+                    L.loginRearmMs = 0;
+                    for (ObjectGuid const& gd : L.guid)
                         if (!ObjectAccessor::FindConnectedPlayer(gd))
                             sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
                 }
-                if (g.stMs > 120000)
-                    Finish("aborted: fighters did not log in");
+                if (L.stMs > 120000)
+                    EndLane(l, "aborted: fighters did not log in");
                 break;
             }
             case St::Prep:
             {
+                if (!prepBudget)
+                    break;
+                prepBudget = false;
                 Player* f[2] = {a, b};
                 for (int s = 0; s < 2; ++s)
                 {
@@ -366,88 +477,98 @@ namespace
                     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(f[s]))
                         ai->ResetStrategies(false);
                     bool geared = ArenaRosterGear::EquipSeason(f[s], g.spec[s].tab, ArenaSeason(g.season));
-                    Say(std::string(f[s]->GetName()) + " (" + g.spec[s].name + ":" + std::to_string(g.spec[s].tab) +
-                        ") level " + std::to_string(f[s]->GetLevel()) + ", ilvl " +
+                    Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].name + ":" +
+                        std::to_string(g.spec[s].tab) + ") level " + std::to_string(f[s]->GetLevel()) + ", ilvl " +
                         std::to_string(uint32(f[s]->GetAverageItemLevel())) + (geared ? "" : " (season set incomplete)"));
                 }
-                g.st = St::Setup;
-                g.stMs = 0;
+                L.st = St::Setup;
+                L.stMs = 0;
                 break;
             }
             case St::Setup:
             {
-                g_live = false;
-                g_duelStarted = false;
-                g_duelEnded = false;
-                g_winnerRaw = 0;
-                g_endType = -1;
-                g_stats[0].Reset();
-                g_stats[1].Reset();
+                if (!L.claimed)
+                {
+                    if (g.claimed >= g.rounds)
+                    {
+                        // All rounds are taken. Wait while another lane still runs one (it may abort and
+                        // give it back), finish once none does.
+                        bool othersBusy = false;
+                        for (uint32 o = 0; o < g.laneCount; ++o)
+                            if (o != l && g.lanes[o].claimed)
+                                othersBusy = true;
+                        if (!othersBusy)
+                            EndLane(l, "done");
+                        break;
+                    }
+                    ++g.claimed;
+                    L.claimed = true;
+                }
+                sh.ResetRound();
                 // Alternate sides and challenger every round so neither fighter keeps a positional edge.
-                bool swap = (g.round % 2) == 1;
-                ResetFighter(a, swap ? g.x + g.gap / 2 : g.x - g.gap / 2, swap ? 3.14159265f : 0.0f);
-                ResetFighter(b, swap ? g.x - g.gap / 2 : g.x + g.gap / 2, swap ? 0.0f : 3.14159265f);
-                g.st = St::Settle;
-                g.stMs = 0;
+                ResetFighter(a, swap ? g.x + g.gap / 2 : g.x - g.gap / 2, L.y, swap ? 3.14159265f : 0.0f);
+                ResetFighter(b, swap ? g.x - g.gap / 2 : g.x + g.gap / 2, L.y, swap ? 0.0f : 3.14159265f);
+                L.st = St::Settle;
+                L.stMs = 0;
                 break;
             }
             case St::Settle:
             {
-                if (g.stMs < 8000)
+                if (L.stMs < 8000)
                     break;
                 if (!a->IsInWorld() || !b->IsInWorld() || a->GetMapId() != g.mapId || b->GetMapId() != g.mapId ||
                     a->IsBeingTeleported() || b->IsBeingTeleported())
                 {
-                    if (g.stMs >= 12000)
+                    if (L.stMs >= 12000)
                     {
                         NudgeArrival(a);
                         NudgeArrival(b);
                     }
-                    if (g.stMs / 5000 != (g.stMs - diff) / 5000)
+                    if (L.stMs / 5000 != (L.stMs - diff) / 5000)
                     {
                         LogWhere(a);
                         LogWhere(b);
                     }
-                    if (g.stMs > 40000)
-                        Finish("aborted: fighters did not arrive at the bench spot");
+                    if (L.stMs > 40000)
+                        EndLane(l, "aborted: fighters did not arrive at the bench spot");
                     break;
                 }
                 if (!a->IsAlive() || !b->IsAlive())
                 {
-                    g.st = St::Setup;
+                    L.st = St::Setup;
                     break;
                 }
                 TopUp(a);
                 TopUp(b);
                 {
-                    Player* challenger = (g.round % 2) == 1 ? b : a;
+                    Player* challenger = swap ? b : a;
                     Player* challenged = challenger == a ? b : a;
                     SpellCastResult res = challenger->CastSpell(challenged, SPELL_DUEL, true);
                     if (res != SPELL_CAST_OK)
-                        LOG_INFO("module", "[Bench] duel cast failed: SpellCastResult {} (area {})", uint32(res),
-                                 challenger->GetAreaId());
+                        LOG_INFO("module", "[Bench] {}: duel cast failed: SpellCastResult {} (area {})", LaneTag(l),
+                                 uint32(res), challenger->GetAreaId());
                 }
-                ++g.tries;
-                g.st = St::Challenge;
-                g.stMs = 0;
+                ++L.tries;
+                L.st = St::Challenge;
+                L.stMs = 0;
                 break;
             }
             case St::Challenge:
             {
-                if (g_duelStarted)
+                if (sh.duelStarted)
                 {
-                    g_stats[0].Reset();
-                    g_stats[1].Reset();
-                    g_live = true;
-                    g.tries = 0;
-                    g.st = St::Fight;
-                    g.stMs = 0;
+                    sh.stats[0].Reset();
+                    sh.stats[1].Reset();
+                    sh.live = true;
+                    L.tries = 0;
+                    L.st = St::Fight;
+                    L.stMs = 0;
                     break;
                 }
-                // Accept on B's behalf (same packet AcceptDuelAction sends) instead of relying on the
-                // bot AI noticing the request: masterless bench bots do not always run "duel".
-                Player* challenged = (g.round % 2) == 1 ? a : b;
-                if (g.stMs >= 1500 && challenged->duel && challenged->duel->State == DUEL_STATE_CHALLENGED)
+                // Accept on the challenged side's behalf (same packet AcceptDuelAction sends) instead of
+                // relying on the bot AI noticing the request: masterless bench bots do not always run "duel".
+                Player* challenged = swap ? a : b;
+                if (L.stMs >= 1500 && challenged->duel && challenged->duel->State == DUEL_STATE_CHALLENGED)
                 {
                     ObjectGuid flag = challenged->GetGuidValue(PLAYER_DUEL_ARBITER);
                     if (!flag.IsEmpty())
@@ -455,37 +576,31 @@ namespace
                         WorldPacket packet(CMSG_DUEL_ACCEPTED, 8);
                         packet << flag;
                         challenged->GetSession()->HandleDuelAcceptedOpcode(packet);
-                        LOG_INFO("module", "[Bench] duel accepted for {}", challenged->GetName());
+                        LOG_INFO("module", "[Bench] {}: duel accepted for {}", LaneTag(l), challenged->GetName());
                     }
                 }
-                if (g.stMs > 20000)
+                if (L.stMs > 20000)
                 {
                     if (a->duel)
                         a->DuelComplete(DUEL_INTERRUPTED);
-                    if (g.tries < 3)
-                    {
-                        g.st = St::Setup;
-                        g.stMs = 0;
-                        break;
-                    }
-                    g.tries = 0;
+                    L.st = St::Setup;
+                    L.stMs = 0;
+                    if (L.tries < 3)
+                        break; // retry the same (still claimed) round
+                    L.tries = 0;
                     ++g.noStart;
-                    Record("nostart", 0, a, b);
-                    g.st = g.round >= g.rounds ? St::Idle : St::Setup;
-                    if (g.st == St::Idle)
-                        Finish("done");
-                    g.stMs = 0;
+                    Record(l, "nostart", 0, a, b);
                 }
                 break;
             }
             case St::Fight:
             {
-                bool ended = g_duelEnded.load();
-                bool timeout = !ended && g.stMs > g.timeoutMs;
+                bool ended = sh.duelEnded.load();
+                bool timeout = !ended && L.stMs > g.timeoutMs;
                 if (!ended && !timeout)
                     break;
-                g_live = false;
-                uint32 dur = g.stMs;
+                sh.live = false;
+                uint32 dur = L.stMs;
                 char const* result = "draw";
                 if (timeout)
                 {
@@ -494,15 +609,15 @@ namespace
                     ++g.draws;
                     result = "timeout";
                 }
-                else if (g_endType.load() == int(DUEL_WON) || g_endType.load() == int(DUEL_FLED))
+                else if (sh.endType.load() == int(DUEL_WON) || sh.endType.load() == int(DUEL_FLED))
                 {
-                    uint64 w = g_winnerRaw.load();
-                    if (w == g.guid[0].GetRawValue())
+                    uint64 w = sh.winnerRaw.load();
+                    if (w == L.guid[0].GetRawValue())
                     {
                         ++g.wins[0];
                         result = "A";
                     }
-                    else if (w == g.guid[1].GetRawValue())
+                    else if (w == L.guid[1].GetRawValue())
                     {
                         ++g.wins[1];
                         result = "B";
@@ -512,14 +627,9 @@ namespace
                 }
                 else
                     ++g.draws;
-                Record(result, dur, a, b);
-                if (g.round >= g.rounds)
-                {
-                    Finish("done");
-                    break;
-                }
-                g.st = St::Setup;
-                g.stMs = 0;
+                Record(l, result, dur, a, b);
+                L.st = St::Setup; // claims the next round or ends the lane
+                L.stMs = 0;
                 break;
             }
             case St::Idle:
@@ -527,10 +637,41 @@ namespace
         }
     }
 
-    bool StartDuelBench(ChatHandler* handler, std::string const& sa, std::string const& sb, uint32 rounds,
-                        uint32 season, int pvpMask)
+    void Tick(uint32 diff)
     {
-        if (g.st != St::Idle)
+        if (!g.running)
+            return;
+        bool prepBudget = true;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+            TickLane(l, diff, prepBudget);
+
+        bool anyActive = false;
+        bool anyDone = false;
+        std::string lastAbort;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+        {
+            Lane const& L = g.lanes[l];
+            if (L.st != St::Idle)
+                anyActive = true;
+            else if (L.endReason == "done")
+                anyDone = true;
+            else if (!L.endReason.empty())
+                lastAbort = L.endReason;
+        }
+        if (anyActive)
+            return;
+        if (anyDone || lastAbort.empty())
+            Finish("done");
+        else if (g.laneCount == 1)
+            Finish(lastAbort);
+        else
+            Finish("aborted: all lanes gone (last " + lastAbort + ")");
+    }
+
+    bool StartDuelBench(ChatHandler* handler, std::string const& sa, std::string const& sb, uint32 rounds,
+                        uint32 season, int pvpMask, uint32 lanes)
+    {
+        if (g.running)
         {
             handler->SendSysMessage("Bench already running (.bench status / .bench stop).");
             return false;
@@ -538,23 +679,37 @@ namespace
         SideSpec s[2];
         if (!ParseSide(sa, s[0]) || !ParseSide(sb, s[1]))
         {
-            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [btpvp mask 0-3: 1=A 2=B]. Classes: "
-                                    "warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2.");
+            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [btpvp mask 0-3: 1=A 2=B] "
+                                    "[lanes 1-10]. Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2.");
             return false;
         }
-        ObjectGuid ga = PickBot(s[0].cls, ObjectGuid::Empty);
-        ObjectGuid gb = PickBot(s[1].cls, ga);
-        if (ga.IsEmpty() || gb.IsEmpty())
+        if (lanes < 1 || lanes > MAX_LANES)
         {
-            handler->SendSysMessage("No addclass characters for that class pair (Playerbots.AddClassAccountPoolSize).");
+            handler->SendSysMessage("Lanes must be 1-" + std::to_string(MAX_LANES) + ".");
+            return false;
+        }
+
+        std::vector<ObjectGuid> used;
+        std::vector<ObjectGuid> pickA, pickB;
+        uint32 gotA = PickBots(s[0].cls, lanes, used, pickA);
+        uint32 gotB = PickBots(s[1].cls, lanes, used, pickB);
+        if (gotA < lanes || gotB < lanes)
+        {
+            std::string msg = "Not enough addclass characters for " + std::to_string(lanes) + " lane(s): need " +
+                              std::to_string(lanes) + " " + s[0].name + " + " + std::to_string(lanes) + " " + s[1].name +
+                              " (distinct), pool has " + std::to_string(PoolSize(s[0].cls)) + " " + s[0].name;
+            if (s[1].cls != s[0].cls)
+                msg += " and " + std::to_string(PoolSize(s[1].cls)) + " " + s[1].name;
+            msg += " (Playerbots.AddClassAccountPoolSize).";
+            handler->SendSysMessage(msg);
+            Say(msg);
             return false;
         }
 
         g = BenchState();
         g.spec[0] = s[0];
         g.spec[1] = s[1];
-        g.guid[0] = ga;
-        g.guid[1] = gb;
+        g.laneCount = lanes;
         g.rounds = std::clamp<uint32>(rounds, 1, 500);
         g.season = std::min<uint32>(season, 4);
         g.mapId = sConfigMgr->GetOption<uint32>("BotTactics.Bench.MapId", 1);
@@ -562,6 +717,7 @@ namespace
         g.y = sConfigMgr->GetOption<float>("BotTactics.Bench.Y", 16257.0f);
         g.z = sConfigMgr->GetOption<float>("BotTactics.Bench.Z", 13.2f);
         g.gap = sConfigMgr->GetOption<float>("BotTactics.Bench.Gap", 24.0f);
+        g.laneSpacing = sConfigMgr->GetOption<float>("BotTactics.Bench.LaneSpacing", 40.0f);
         g.timeoutMs = sConfigMgr->GetOption<uint32>("BotTactics.Bench.RoundTimeoutSecs", 150) * 1000;
 
         char stamp[32];
@@ -573,26 +729,46 @@ namespace
         g.csvPath = dir + "/bench_" + stamp + "_" + s[0].name + std::to_string(s[0].tab) + "_vs_" + s[1].name +
                     std::to_string(s[1].tab) + ".csv";
         g.csv.open(g.csvPath, std::ios::out | std::ios::trunc);
-        g.csv << "round,A,B,result,end_type,duration_ms,"
+        g.csv << "round,lane,A,B,result,end_type,duration_ms,"
                  "A_dmg,A_heal,A_casts,A_interrupts,A_cc,A_trinket,A_hp_end,"
                  "B_dmg,B_heal,B_casts,B_interrupts,B_cc,B_trinket,B_hp_end\n";
 
-        g_raw[0] = ga.GetRawValue();
-        g_raw[1] = gb.GetRawValue();
-        // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
-        BotTactics::SetPvpOverride(ga, pvpMask < 0 ? -1 : ((pvpMask & 1) ? 1 : 0));
-        BotTactics::SetPvpOverride(gb, pvpMask < 0 ? -1 : ((pvpMask & 2) ? 1 : 0));
         g.pvpMask = pvpMask;
-        for (ObjectGuid const& gd : g.guid)
-            if (!ObjectAccessor::FindConnectedPlayer(gd))
-                sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
-        g.st = St::LoggingIn;
-        g.stMs = 0;
+        g_laneCount = 0;
+        for (uint32 l = 0; l < MAX_LANES; ++l)
+        {
+            g_lanes[l].ResetRound();
+            g_lanes[l].raw[0] = 0;
+            g_lanes[l].raw[1] = 0;
+        }
+        std::string pairs;
+        for (uint32 l = 0; l < lanes; ++l)
+        {
+            Lane& L = g.lanes[l];
+            L.guid[0] = pickA[l];
+            L.guid[1] = pickB[l];
+            L.y = g.y + float(l) * g.laneSpacing;
+            g_lanes[l].raw[0] = L.guid[0].GetRawValue();
+            g_lanes[l].raw[1] = L.guid[1].GetRawValue();
+            // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
+            BotTactics::SetPvpOverride(L.guid[0], pvpMask < 0 ? -1 : ((pvpMask & 1) ? 1 : 0));
+            BotTactics::SetPvpOverride(L.guid[1], pvpMask < 0 ? -1 : ((pvpMask & 2) ? 1 : 0));
+            for (ObjectGuid const& gd : L.guid)
+                if (!ObjectAccessor::FindConnectedPlayer(gd))
+                    sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
+            L.st = St::LoggingIn;
+            L.stMs = 0;
+            if (!pairs.empty())
+                pairs += ", ";
+            pairs += std::to_string(L.guid[0].GetCounter()) + "/" + std::to_string(L.guid[1].GetCounter());
+        }
+        g_laneCount = lanes;
+        g.running = true;
 
-        std::string msg = "Bench started: " + s[0].name + ":" + std::to_string(s[0].tab) + " (guid " +
-                          std::to_string(ga.GetCounter()) + ") vs " + s[1].name + ":" + std::to_string(s[1].tab) +
-                          " (guid " + std::to_string(gb.GetCounter()) + "), " + std::to_string(g.rounds) +
-                          " rounds, season " + std::to_string(g.season) + ". CSV: " + g.csvPath;
+        std::string msg = "Bench started: " + s[0].name + ":" + std::to_string(s[0].tab) + " vs " + s[1].name + ":" +
+                          std::to_string(s[1].tab) + " (guids A/B per lane: " + pairs + "), " +
+                          std::to_string(g.rounds) + " rounds, season " + std::to_string(g.season) + ", " +
+                          std::to_string(lanes) + " lane(s). CSV: " + g.csvPath;
         handler->SendSysMessage(msg);
         Say(msg);
         return true;
@@ -618,35 +794,46 @@ public:
     }
 
     static bool HandleDuel(ChatHandler* handler, std::string a, std::string b, Optional<uint32> rounds,
-                           Optional<uint32> season, Optional<uint32> pvpMask)
+                           Optional<uint32> season, Optional<uint32> pvpMask, Optional<uint32> lanes)
     {
         return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1),
-                              pvpMask ? int(std::min<uint32>(*pvpMask, 3)) : -1);
+                              pvpMask ? int(std::min<uint32>(*pvpMask, 3)) : -1, lanes.value_or(1));
     }
 
     static bool HandleStatus(ChatHandler* handler)
     {
         std::ostringstream out;
-        out << "Bench: " << StName(g.st);
-        if (g.st != St::Idle)
+        out << "Bench: " << (g.running ? "running" : "idle");
+        if (g.running)
             out << " | " << g.spec[0].name << ":" << uint32(g.spec[0].tab) << " vs " << g.spec[1].name << ":"
-                << uint32(g.spec[1].tab) << " | round " << g.round << "/" << g.rounds << " | wins A " << g.wins[0]
-                << " B " << g.wins[1] << " draws " << g.draws << " | " << g.csvPath;
+                << uint32(g.spec[1].tab) << " | round " << g.round << "/" << g.rounds << " (claimed " << g.claimed
+                << ") | wins A " << g.wins[0] << " B " << g.wins[1] << " draws " << g.draws << " | lanes "
+                << g.laneCount << " | " << g.csvPath;
         handler->SendSysMessage(out.str());
+        if (!g.running)
+            return true;
+        for (uint32 l = 0; l < g.laneCount; ++l)
+        {
+            Lane const& L = g.lanes[l];
+            std::ostringstream ln;
+            ln << "  " << LaneTag(l) << ": " << StName(L.st);
+            if (L.st == St::Idle && !L.endReason.empty())
+                ln << " (" << L.endReason << ")";
+            ln << " | guids " << L.guid[0].GetCounter() << " vs " << L.guid[1].GetCounter() << " | y "
+               << int32(L.y) << " | rounds " << L.done << (L.claimed ? " +1 running" : "");
+            handler->SendSysMessage(ln.str());
+        }
         return true;
     }
 
     static bool HandleStop(ChatHandler* handler)
     {
-        if (g.st == St::Idle)
+        if (!g.running)
         {
             handler->SendSysMessage("Bench is idle.");
             return true;
         }
-        Player* a = ObjectAccessor::FindConnectedPlayer(g.guid[0]);
-        if (a && a->duel)
-            a->DuelComplete(DUEL_INTERRUPTED);
-        Finish("stopped by command");
+        Finish("stopped by command"); // interrupts duels and logs out every lane's fighters
         handler->SendSysMessage("Bench stopped.");
         return true;
     }
@@ -670,36 +857,45 @@ public:
 
     void OnPlayerDuelStart(Player* p1, Player* p2) override
     {
-        if (SideOf(p1) >= 0 && SideOf(p2) >= 0)
-            g_duelStarted = true;
+        int f1 = FighterOf(p1);
+        int f2 = FighterOf(p2);
+        if (f1 >= 0 && f2 >= 0 && f1 / 2 == f2 / 2 && f1 != f2)
+            g_lanes[f1 / 2].duelStarted = true;
     }
 
     void OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType type) override
     {
-        if (SideOf(winner) < 0 || SideOf(loser) < 0)
+        int fw = FighterOf(winner);
+        int fl = FighterOf(loser);
+        if (fw < 0 || fl < 0 || fw / 2 != fl / 2)
             return;
-        g_winnerRaw = winner->GetGUID().GetRawValue();
-        g_endType = int(type);
-        g_duelEnded = true;
+        LaneShared& sh = g_lanes[fw / 2];
+        sh.winnerRaw = winner->GetGUID().GetRawValue();
+        sh.endType = int(type);
+        sh.duelEnded = true;
     }
 
     void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
     {
-        if (!g_live || !spell)
+        if (!spell)
             return;
-        int side = SideOf(player);
-        if (side < 0)
+        int f = FighterOf(player);
+        if (f < 0)
+            return;
+        LaneShared& sh = g_lanes[f / 2];
+        if (!sh.live)
             return;
         SpellInfo const* info = spell->GetSpellInfo();
         if (!info)
             return;
-        ++g_stats[side].casts;
+        SideStats& st = sh.stats[f % 2];
+        ++st.casts;
         if (info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
-            ++g_stats[side].interrupts;
+            ++st.interrupts;
         if (info->GetAllEffectsMechanicMask() & CC_MECHANIC_MASK)
-            ++g_stats[side].cc;
+            ++st.cc;
         if (info->Id == 42292 || info->Id == 59752 || info->Id == 7744)
-            ++g_stats[side].trinket;
+            ++st.trinket;
     }
 };
 
@@ -710,20 +906,21 @@ public:
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
-        if (!g_live)
+        int fa = FighterOf(attacker);
+        if (fa < 0 || !g_lanes[fa / 2].live)
             return;
-        int side = SideOf(attacker);
-        if (side >= 0 && SideOf(victim) == 1 - side)
-            g_stats[side].dmg += damage;
+        // Victim must be the other side of the same lane.
+        if (FighterOf(victim) == (fa ^ 1))
+            g_lanes[fa / 2].stats[fa % 2].dmg += damage;
     }
 
     void OnHeal(Unit* healer, Unit* receiver, uint32& gain) override
     {
-        if (!g_live)
+        int fh = FighterOf(healer);
+        if (fh < 0 || !g_lanes[fh / 2].live)
             return;
-        int side = SideOf(healer);
-        if (side >= 0 && SideOf(receiver) == side)
-            g_stats[side].heal += gain;
+        if (FighterOf(receiver) == fh)
+            g_lanes[fh / 2].stats[fh % 2].heal += gain;
     }
 };
 

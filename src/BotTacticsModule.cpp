@@ -32,7 +32,11 @@
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 
+#include <memory>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 using namespace Acore::ChatCommands;
 
@@ -53,6 +57,83 @@ namespace
         Ctx::sharedTriggerContexts.Add(new BtTriggerContext());
     }
 
+    // Config key suffix, class id and default lists (= the former hardcoded tables). Warrior/rogue/DK peel
+    // is intentionally empty (bench v2: their peel did not pay); DK and shaman have no default stun.
+    struct ClassListDefaults
+    {
+        char const* key;
+        uint8 cls;
+        char const* stun;
+        char const* escape;
+    };
+
+    constexpr ClassListDefaults CLASS_LIST_DEFAULTS[] = {
+        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", ""},
+        {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance"},
+        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot"},
+        {"Rogue", CLASS_ROGUE, "cheap shot", ""},
+        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream"},
+        {"DeathKnight", CLASS_DEATH_KNIGHT, "", ""},
+        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock"},
+        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph"},
+        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear"},
+        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots"},
+    };
+
+    // "a, B ,c" -> {"a", "b", "c"}: comma separated, trimmed, lowercased, empty entries dropped.
+    std::vector<std::string> ParseSpellNames(std::string const& csv)
+    {
+        std::vector<std::string> out;
+        std::string cur;
+        auto flush = [&]()
+        {
+            std::size_t b = cur.find_first_not_of(" \t");
+            if (b != std::string::npos)
+            {
+                std::size_t e = cur.find_last_not_of(" \t");
+                out.push_back(cur.substr(b, e - b + 1));
+            }
+            cur.clear();
+        };
+        for (char c : csv)
+        {
+            if (c == ',')
+                flush();
+            else
+                cur.push_back((c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c);
+        }
+        flush();
+        return out;
+    }
+
+    std::string JoinNames(std::vector<std::string> const& names)
+    {
+        std::string out;
+        for (std::string const& n : names)
+        {
+            if (!out.empty())
+                out += ", ";
+            out += n;
+        }
+        return out.empty() ? "-" : out;
+    }
+
+    void LoadSpellLists(bool debug)
+    {
+        auto lists = std::make_shared<BtPvp::SpellLists>();
+        for (ClassListDefaults const& d : CLASS_LIST_DEFAULTS)
+        {
+            lists->stun[d.cls] = ParseSpellNames(
+                sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Stun.") + d.key, d.stun));
+            lists->escape[d.cls] = ParseSpellNames(
+                sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Escape.") + d.key, d.escape));
+            if (debug)
+                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}]", d.key, JoinNames(lists->stun[d.cls]),
+                         JoinNames(lists->escape[d.cls]));
+        }
+        BtPvp::SetSpellLists(std::move(lists));  // fully built before publishing; never modified afterwards
+    }
+
     void LoadSettings()
     {
         g_pvpEnabled = sConfigMgr->GetOption<bool>("BotTactics.Pvp.Enable", false);
@@ -60,9 +141,16 @@ namespace
         s.killWindowPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.KillWindowPct", 45.0f);
         s.peelPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.PeelPct", 35.0f);
         s.trinketPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.TrinketPct", 60.0f);
+        s.killWindowEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.KillWindow.Enable", true);
+        s.peelEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.Peel.Enable", true);
+        s.ccBreakEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.CcBreak.Enable", true);
+        s.stunIntoBreak = sConfigMgr->GetOption<bool>("BotTactics.Pvp.StunIntoBreak", false);
         s.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
-        LOG_INFO("module", "mod-bot-tactics: pvp={} killWindow={}% peel={}% trinket={}%", g_pvpEnabled,
-                 s.killWindowPct, s.peelPct, s.trinketPct);
+        LoadSpellLists(s.debug);
+        LOG_INFO("module",
+                 "mod-bot-tactics: pvp={} killWindow={}%({}) peel={}%({}) trinket={}%(ccBreak {}) stunIntoBreak={}",
+                 g_pvpEnabled, s.killWindowPct, s.killWindowEnable ? "on" : "off", s.peelPct,
+                 s.peelEnable ? "on" : "off", s.trinketPct, s.ccBreakEnable ? "on" : "off", s.stunIntoBreak);
     }
 
     bool InPvpFight(Player* p)

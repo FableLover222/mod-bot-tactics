@@ -27,3 +27,42 @@ BotTactics.Pvp.Enable = 0
 BotTactics.Pvp.KillWindowPct = 45
 BotTactics.Pvp.PeelPct = 35
 BotTactics.Pvp.TrinketPct = 60
+
+#    BotTactics.Pvp.KillWindow.Enable / Peel.Enable / CcBreak.Enable
+#        Switch each "bt pvp" behaviour on (1) or off (0): kill-window stun, self-peel, CC break.
+BotTactics.Pvp.KillWindow.Enable = 1
+BotTactics.Pvp.Peel.Enable = 1
+BotTactics.Pvp.CcBreak.Enable = 1
+
+#    BotTactics.Pvp.StunIntoBreak
+#        1 = spend the kill-window stun even if the enemy can break it at once (PvP medallion ready or
+#        Every Man for Himself ready). 0 = skip the stun then (bench v2: feeding a break lost damage).
+BotTactics.Pvp.StunIntoBreak = 0
+
+#    BotTactics.Pvp.Stun.<Class>
+#        Kill-window stuns per class, tried in order (comma separated spell names as playerbots knows
+#        them, case-insensitive). Empty = no stun for that class. Live with .reload config.
+BotTactics.Pvp.Stun.Warrior = "concussion blow, shockwave"
+BotTactics.Pvp.Stun.Paladin = "hammer of justice"
+BotTactics.Pvp.Stun.Hunter = "intimidation"
+BotTactics.Pvp.Stun.Rogue = "cheap shot"
+BotTactics.Pvp.Stun.Priest = "psychic horror"
+BotTactics.Pvp.Stun.DeathKnight = ""
+BotTactics.Pvp.Stun.Shaman = ""
+BotTactics.Pvp.Stun.Mage = "deep freeze"
+BotTactics.Pvp.Stun.Warlock = "shadowfury"
+BotTactics.Pvp.Stun.Druid = "bash, maim"
+
+#    BotTactics.Pvp.Escape.<Class>
+#        Self-peel fear/incapacitate/root per class, tried in order (same format). Empty = no peel; warrior,
+#        rogue and death knight are empty on purpose (bench v2: their peel did not pay).
+BotTactics.Pvp.Escape.Warrior = ""
+BotTactics.Pvp.Escape.Paladin = "hammer of justice, repentance"
+BotTactics.Pvp.Escape.Hunter = "scatter shot"
+BotTactics.Pvp.Escape.Rogue = ""
+BotTactics.Pvp.Escape.Priest = "psychic scream"
+BotTactics.Pvp.Escape.DeathKnight = ""
+BotTactics.Pvp.Escape.Shaman = "hex, frost shock"
+BotTactics.Pvp.Escape.Mage = "frost nova, polymorph"
+BotTactics.Pvp.Escape.Warlock = "howl of terror, death coil, fear"
+BotTactics.Pvp.Escape.Druid = "cyclone, entangling roots"

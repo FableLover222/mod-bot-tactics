@@ -20,6 +20,11 @@
 #include "WorldSession.h"
 #include "Log.h"
 
+#include <array>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -28,51 +33,26 @@ namespace
     constexpr uint32 SPELL_EVERY_MAN_FOR_HIMSELF = 59752;
     constexpr uint32 SPELL_WILL_OF_THE_FORSAKEN = 7744;
 
-    // Static tables: returning std::initializer_list from a function dangles (its array dies with the call).
-    using Names = std::vector<char const*>;
+    static_assert(BtPvp::CLASS_SLOTS == MAX_CLASSES, "BtPvp::CLASS_SLOTS must match MAX_CLASSES");
 
-    // Offensive control for a kill window (target low): stuns first.
-    Names const& StunList(uint8 cls)
+    // Spell lists come from the config (BotTacticsModule.cpp LoadSettings) as an immutable snapshot.
+    // Map threads copy the shared_ptr under the mutex (cheap, no parsing) and keep it for the whole
+    // Execute, so the std::string storage behind the char const* we pass around stays alive even if
+    // .reload config publishes a new snapshot meanwhile.
+    using Names = std::vector<std::string>;
+
+    std::mutex g_listsLock;
+    std::shared_ptr<BtPvp::SpellLists const> g_lists;
+
+    Names const& EmptyNames()
     {
-        static Names const warrior{"concussion blow", "shockwave"}, paladin{"hammer of justice"},
-            rogue{"cheap shot"}, priest{"psychic horror"}, mage{"deep freeze"}, warlock{"shadowfury"},
-            hunter{"intimidation"}, druid{"bash", "maim"}, none{};
-        switch (cls)
-        {
-            case CLASS_WARRIOR: return warrior;
-            case CLASS_PALADIN: return paladin;
-            case CLASS_ROGUE: return rogue;
-            case CLASS_PRIEST: return priest;
-            case CLASS_MAGE: return mage;
-            case CLASS_WARLOCK: return warlock;
-            case CLASS_HUNTER: return hunter;
-            case CLASS_DRUID: return druid;
-            default: return none;
-        }
+        static Names const none;
+        return none;
     }
 
-    // Self-peel when we are low and an enemy player is on us: fear / incapacitate / root.
-    Names const& EscapeList(uint8 cls)
+    Names const& ClassList(std::array<Names, BtPvp::CLASS_SLOTS> const& lists, uint8 cls)
     {
-        // Only classes that can use the bought time (heal or kite). Bench v2: warrior/rogue peel did not pay.
-        static Names const warrior{}, paladin{"hammer of justice", "repentance"},
-            rogue{}, priest{"psychic scream"}, dk{}, shaman{"hex", "frost shock"},
-            mage{"frost nova", "polymorph"}, warlock{"howl of terror", "death coil", "fear"}, hunter{"scatter shot"},
-            druid{"cyclone", "entangling roots"}, none{};
-        switch (cls)
-        {
-            case CLASS_WARRIOR: return warrior;
-            case CLASS_PALADIN: return paladin;
-            case CLASS_ROGUE: return rogue;
-            case CLASS_PRIEST: return priest;
-            case CLASS_DEATH_KNIGHT: return dk;
-            case CLASS_SHAMAN: return shaman;
-            case CLASS_MAGE: return mage;
-            case CLASS_WARLOCK: return warlock;
-            case CLASS_HUNTER: return hunter;
-            case CLASS_DRUID: return druid;
-            default: return none;
-        }
+        return cls < lists.size() ? lists[cls] : EmptyNames();
     }
 
     constexpr uint64 CONTROL_MECHANICS = (1ULL << MECHANIC_POLYMORPH) | (1ULL << MECHANIC_SAPPED) |
@@ -99,8 +79,9 @@ namespace
 
     char const* PickSpell(PlayerbotAI* ai, Names const& list, Unit* target)
     {
-        for (char const* name : list)
+        for (std::string const& entry : list)
         {
+            char const* name = entry.c_str();
             uint32 id = SpellIdOf(ai, name);
             bool can = id && ai->CanCastSpell(name, target);
             bool dr = id && DrAllows(target, id);
@@ -161,6 +142,23 @@ namespace BtPvp
         return s;
     }
 
+    std::shared_ptr<SpellLists const> GetSpellLists()
+    {
+        std::lock_guard<std::mutex> guard(g_listsLock);
+        return g_lists;
+    }
+
+    void SetSpellLists(std::shared_ptr<SpellLists const> lists)
+    {
+        std::shared_ptr<SpellLists const> old;
+        {
+            std::lock_guard<std::mutex> guard(g_listsLock);
+            old = std::move(g_lists);
+            g_lists = std::move(lists);
+        }
+        // 'old' is released here, outside the lock (freed now only if no reader still holds it).
+    }
+
     bool IsControlled(Unit* u)
     {
         return u->HasAuraType(SPELL_AURA_MOD_STUN) || u->HasAuraType(SPELL_AURA_MOD_FEAR) ||
@@ -190,16 +188,20 @@ namespace BtPvp
 
 bool BtKillWindowTrigger::IsActive()
 {
-    Unit* t = BtPvp::EnemyPlayerTarget(bot);
-    if (!t || t->GetHealthPct() > BtPvp::Get().killWindowPct || BtPvp::IsControlled(t))
+    BtPvp::Settings const& s = BtPvp::Get();
+    if (!s.killWindowEnable)
         return false;
-    // Never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
-    return !BtPvp::EnemyCanBreakStun(t);
+    Unit* t = BtPvp::EnemyPlayerTarget(bot);
+    if (!t || t->GetHealthPct() > s.killWindowPct || BtPvp::IsControlled(t))
+        return false;
+    // Default: never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
+    return s.stunIntoBreak || !BtPvp::EnemyCanBreakStun(t);
 }
 
 bool BtPeelSelfTrigger::IsActive()
 {
-    if (bot->GetHealthPct() > BtPvp::Get().peelPct)
+    BtPvp::Settings const& s = BtPvp::Get();
+    if (!s.peelEnable || bot->GetHealthPct() > s.peelPct)
         return false;
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     return t && t->GetVictim() == bot && bot->IsWithinMeleeRange(t) && !BtPvp::IsControlled(t);
@@ -207,7 +209,7 @@ bool BtPeelSelfTrigger::IsActive()
 
 bool BtCcBreakTrigger::IsActive()
 {
-    if (!BtPvp::IsControlled(bot))
+    if (!BtPvp::Get().ccBreakEnable || !BtPvp::IsControlled(bot))
         return false;
     if (bot->GetHealthPct() <= BtPvp::Get().trinketPct)
         return true;
@@ -220,7 +222,10 @@ bool BtStunTargetAction::Execute(Event /*event*/)
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     if (!t)
         return false;
-    char const* name = PickSpell(botAI, StunList(bot->getClass()), t);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
+    if (!lists)
+        return false;
+    char const* name = PickSpell(botAI, ClassList(lists->stun, bot->getClass()), t);
     bool ok = name && botAI->CastSpell(name, t);
     if (BtPvp::Get().debug)
         LOG_INFO("module", "[BT] {} stun on {} ({:.0f}%): {} -> {}", bot->GetName(), t->GetName(), t->GetHealthPct(),
@@ -233,7 +238,10 @@ bool BtEscapeCcAction::Execute(Event /*event*/)
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     if (!t)
         return false;
-    char const* name = PickSpell(botAI, EscapeList(bot->getClass()), t);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
+    if (!lists)
+        return false;
+    char const* name = PickSpell(botAI, ClassList(lists->escape, bot->getClass()), t);
     bool ok = name && botAI->CastSpell(name, t);
     if (BtPvp::Get().debug)
         LOG_INFO("module", "[BT] {} peel vs {} (own {:.0f}%): {} -> {}", bot->GetName(), t->GetName(),
