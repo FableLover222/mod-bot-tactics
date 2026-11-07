@@ -2,6 +2,7 @@
  * mod-bot-tactics - self-test bench: bot vs bot duels with metrics.
  *
  *   .bench duel <class[:tab]> <class[:tab]> [rounds=10] [season=1] [pvpMask] [lanes=1]
+ *   .bench arena ...   (arena bench, ArenaBench.cpp; status/stop cover it, one bench at a time)
  *   .bench status
  *   .bench stop
  *
@@ -36,6 +37,7 @@
 #include "Spell.h"
 #include "SpellInfo.h"
 
+#include "ArenaBench.h"
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
 #include "PlayerbotAI.h"
@@ -676,6 +678,11 @@ namespace
             handler->SendSysMessage("Bench already running (.bench status / .bench stop).");
             return false;
         }
+        if (ArenaBench::Running())
+        {
+            handler->SendSysMessage("An arena bench is running; stop it first (.bench stop).");
+            return false;
+        }
         SideSpec s[2];
         if (!ParseSide(sa, s[0]) || !ParseSide(sb, s[1]))
         {
@@ -784,6 +791,7 @@ public:
     {
         static ChatCommandTable benchTable = {
             {"duel", HandleDuel, SEC_GAMEMASTER, Console::Yes},
+            {"arena", HandleArena, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleStop, SEC_GAMEMASTER, Console::Yes},
         };
@@ -800,8 +808,19 @@ public:
                               pvpMask ? int(std::min<uint32>(*pvpMask, 3)) : -1, lanes.value_or(1));
     }
 
+    // ".bench arena ...": ArenaBench.cpp parses the rest of the line.
+    static bool HandleArena(ChatHandler* handler, Tail rest)
+    {
+        return ArenaBench::HandleCommand(handler, std::string(rest));
+    }
+
     static bool HandleStatus(ChatHandler* handler)
     {
+        if (ArenaBench::Running())
+        {
+            ArenaBench::Status(handler);
+            return true;
+        }
         std::ostringstream out;
         out << "Bench: " << (g.running ? "running" : "idle");
         if (g.running)
@@ -828,6 +847,11 @@ public:
 
     static bool HandleStop(ChatHandler* handler)
     {
+        if (ArenaBench::Running())
+        {
+            ArenaBench::Stop(handler);
+            return true;
+        }
         if (!g.running)
         {
             handler->SendSysMessage("Bench is idle.");
@@ -923,6 +947,11 @@ public:
             g_lanes[fh / 2].stats[fh % 2].heal += gain;
     }
 };
+
+bool BotTactics::DuelBenchRunning()
+{
+    return g.running;
+}
 
 void AddSC_bot_tactics_bench()
 {

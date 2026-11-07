@@ -63,6 +63,9 @@ namespace BtPvp
     {
         std::array<std::vector<std::string>, CLASS_SLOTS> stun;
         std::array<std::vector<std::string>, CLASS_SLOTS> escape;
+        // Kill-window stun allowed even into an available enemy break when the enemy is at or below this HP%
+        // (0 = never). Bench v2/v3: mages gained from it, rogues lost.
+        std::array<float, CLASS_SLOTS> stunIntoBreakBelowPct{};
     };
     std::shared_ptr<SpellLists const> GetSpellLists();
     void SetSpellLists(std::shared_ptr<SpellLists const> lists);

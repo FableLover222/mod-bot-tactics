@@ -65,19 +65,20 @@ namespace
         uint8 cls;
         char const* stun;
         char const* escape;
+        float stunIntoBreakBelowPct;
     };
 
     constexpr ClassListDefaults CLASS_LIST_DEFAULTS[] = {
-        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", ""},
-        {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance"},
-        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot"},
-        {"Rogue", CLASS_ROGUE, "cheap shot", ""},
-        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream"},
-        {"DeathKnight", CLASS_DEATH_KNIGHT, "", ""},
-        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock"},
-        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph"},
-        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear"},
-        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots"},
+        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", "", 0.0f},
+        {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance", 0.0f},
+        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot", 0.0f},
+        {"Rogue", CLASS_ROGUE, "cheap shot", "", 0.0f},
+        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream", 0.0f},
+        {"DeathKnight", CLASS_DEATH_KNIGHT, "", "", 0.0f},
+        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock", 0.0f},
+        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph", 20.0f},
+        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear", 0.0f},
+        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots", 0.0f},
     };
 
     // "a, B ,c" -> {"a", "b", "c"}: comma separated, trimmed, lowercased, empty entries dropped.
@@ -127,6 +128,8 @@ namespace
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Stun.") + d.key, d.stun));
             lists->escape[d.cls] = ParseSpellNames(
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Escape.") + d.key, d.escape));
+            lists->stunIntoBreakBelowPct[d.cls] = sConfigMgr->GetOption<float>(
+                std::string("BotTactics.Pvp.StunIntoBreakBelowPct.") + d.key, d.stunIntoBreakBelowPct);
             if (debug)
                 LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}]", d.key, JoinNames(lists->stun[d.cls]),
                          JoinNames(lists->escape[d.cls]));

@@ -195,7 +195,11 @@ bool BtKillWindowTrigger::IsActive()
     if (!t || t->GetHealthPct() > s.killWindowPct || BtPvp::IsControlled(t))
         return false;
     // Default: never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
-    return s.stunIntoBreak || !BtPvp::EnemyCanBreakStun(t);
+    if (s.stunIntoBreak || !BtPvp::EnemyCanBreakStun(t))
+        return true;
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+    uint8 cls = bot->getClass();
+    return lists && cls < lists->stunIntoBreakBelowPct.size() && t->GetHealthPct() <= lists->stunIntoBreakBelowPct[cls];
 }
 
 bool BtPeelSelfTrigger::IsActive()

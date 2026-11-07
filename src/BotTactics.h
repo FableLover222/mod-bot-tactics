@@ -17,6 +17,9 @@ namespace BotTactics
     // Per-bot override used by the bench: 1 = force on, 0 = force off, -1 = follow the global switch.
     void SetPvpOverride(ObjectGuid guid, int state);
     void ClearPvpOverrides();
+
+    // True while the duel bench (Bench.cpp) runs; the arena bench refuses to start meanwhile.
+    bool DuelBenchRunning();
 }
 
 #endif

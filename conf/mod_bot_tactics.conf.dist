@@ -17,6 +17,30 @@ BotTactics.Bench.Gap = 8.0
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
 
+#    Arena bench (.bench arena <2v2|3v3> <teamA> <teamB> [matches] [season] [pvpMask] [na|bem|rol|any])
+#        Team A = Alliance addclass bots, team B = Horde addclass bots. Between matches the bots wait
+#        at the bench spot above (BotTactics.Bench.MapId / X / Y / Z); that is also where they return
+#        when they leave the arena. Arena prep time is the core's Arena.PrepTime (worldserver.conf,
+#        default 60 s); 15-20 s is enough for buffs and pets and makes the bench much faster.
+#
+#    BotTactics.Bench.ArenaTimeoutSecs
+#        A match still running this many seconds after the gates opened is ended as a draw
+#        (EndBattleground with no winner) and recorded as "timeout".
+BotTactics.Bench.ArenaTimeoutSecs = 300
+
+#    BotTactics.Bench.ArenaMap
+#        Map used when the command does not name one: na (Nagrand), bem (Blade's Edge), rol (Ruins of
+#        Lordaeron) or any (random of those three per match). Dalaran Sewers and Ring of Valor are not
+#        offered: their dynamic objects make results less comparable.
+BotTactics.Bench.ArenaMap = "na"
+
+#    BotTactics.Bench.ArenaTeamGap / ArenaSpread
+#        At the bench spot team B waits ArenaTeamGap yards from team A along Y (the teams are
+#        opposite factions; keep them apart so they do not start fighting between matches), and the
+#        members of a team stand ArenaSpread yards apart along X.
+BotTactics.Bench.ArenaTeamGap = 40.0
+BotTactics.Bench.ArenaSpread = 4.0
+
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
 #        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off
@@ -66,3 +90,190 @@ BotTactics.Pvp.Escape.Shaman = "hex, frost shock"
 BotTactics.Pvp.Escape.Mage = "frost nova, polymorph"
 BotTactics.Pvp.Escape.Warlock = "howl of terror, death coil, fear"
 BotTactics.Pvp.Escape.Druid = "cyclone, entangling roots"
+
+###################################################################################################
+# GATE DUELS
+#
+#    A crowd of random bots dueling outside the Stormwind gate (C++ port of GateDuels.lua - do not run
+#    both, remove lua_scripts/GateDuels.lua). Runs only while a real player is near. Commands:
+#    .gate status | on | off | top [n] | challenge on|off | me | debug
+###################################################################################################
+
+#    BotTactics.Gate.Enable
+#        1 = gate duels on, 0 = off (every bot is released). Live switch: .gate on|off
+BotTactics.Gate.Enable = 1
+
+#    BotTactics.Gate.RunWithoutPlayer
+#        1 = run even if no real player is near (self-test only; also toggled by .gate debug).
+BotTactics.Gate.RunWithoutPlayer = 0
+
+#    BotTactics.Gate.MapId / X / Y / Z
+#        The spot: road junction in front of the Stormwind gate bridge (Elwynn Forest, area 12, duels
+#        allowed). Closer to the gate the ground is area 1617 / the city reports 1519 (no duels).
+BotTactics.Gate.MapId = 0
+BotTactics.Gate.X = -9090.0
+BotTactics.Gate.Y = 395.0
+BotTactics.Gate.Z = 93.0
+
+#    BotTactics.Gate.RingMin / RingMax / RingMaxDz / RingAreas
+#        The crowd stands on up to 48 points RingMin-RingMax yd around the spot. A point is rejected if its
+#        ground is more than RingMaxDz yd above/below the spot or its area is not in RingAreas (comma
+#        separated area ids; empty = any area with the "allow duels" flag).
+BotTactics.Gate.RingMin = 5
+BotTactics.Gate.RingMax = 20
+BotTactics.Gate.RingMaxDz = 3.0
+BotTactics.Gate.RingAreas = "12"
+
+#    BotTactics.Gate.Crowd / Pairs
+#        Bots at the spot (duelists + spectators, 2-100) and duel pairs (at most Crowd / 2).
+BotTactics.Gate.Crowd = 30
+BotTactics.Gate.Pairs = 8
+
+#    BotTactics.Gate.LevelBand / MinLevel
+#        Duelists differ by at most LevelBand levels (then the closest ladder rating is preferred).
+#        Bots below MinLevel are not recruited.
+BotTactics.Gate.LevelBand = 3
+BotTactics.Gate.MinLevel = 10
+
+#    BotTactics.Gate.DuelGap
+#        Yards between the two duelists when the challenge is cast (4-9; the duel spell range is 10).
+BotTactics.Gate.DuelGap = 7
+
+#    BotTactics.Gate.RestMinSecs / RestMaxSecs / SwapChance
+#        A pair rests RestMin-RestMax seconds after a duel, then duels again or, with SwapChance percent,
+#        splits so spectators get a turn.
+BotTactics.Gate.RestMinSecs = 10
+BotTactics.Gate.RestMaxSecs = 30
+BotTactics.Gate.SwapChance = 50
+
+#    BotTactics.Gate.HealBeforeDuel
+#        1 = full health/power (+ cooldown reset) before each bot challenge, full health after a duel, and
+#        idle crowd bots kept at full health (the playerbots AI declines duels below 90% health).
+BotTactics.Gate.HealBeforeDuel = 1
+
+#    BotTactics.Gate.AcceptDelayMs / RequestTimeoutSecs
+#        The challenged bot's accept is forced (CMSG_DUEL_ACCEPTED on its session) AcceptDelayMs after the
+#        challenge if its AI has not accepted yet. A request still open after RequestTimeoutSecs is
+#        cancelled; the pair retries once from a new slot, then is split.
+BotTactics.Gate.AcceptDelayMs = 1000
+BotTactics.Gate.RequestTimeoutSecs = 15
+
+#    BotTactics.Gate.DuelTimeoutSecs / StallSecs
+#        A bot-vs-bot duel still running after DuelTimeoutSecs (min 20) is ended (DUEL_INTERRUPTED, no
+#        rating change). A running duel where neither bot is in combat after StallSecs is ended too
+#        (0 = no stall check).
+BotTactics.Gate.DuelTimeoutSecs = 120
+BotTactics.Gate.StallSecs = 30
+
+#    BotTactics.Gate.MaxFails
+#        A bot whose pair failed to start a duel this many times (each after one retry) is replaced.
+BotTactics.Gate.MaxFails = 2
+
+#    BotTactics.Gate.Leash / LeashDuel
+#        Yards from the spot before a bot is released and replaced (dueling bots and bots within 30 s
+#        after a duel get LeashDuel). Drifting idle bots are walked back to the ring first, then teleported.
+BotTactics.Gate.Leash = 40
+BotTactics.Gate.LeashDuel = 80
+
+#    BotTactics.Gate.RootSpectators / SpectatorStay
+#        How idle crowd bots are kept in place: root (1/0) and/or the playerbots "stay" strategy (1/0).
+#        Duelists are never held. Both are undone when a bot is released, on .gate off and on disable.
+BotTactics.Gate.RootSpectators = 1
+BotTactics.Gate.SpectatorStay = 1
+
+#    BotTactics.Gate.Emotes / EmoteChance
+#        Spectators cheer / applaud running duels: EmoteChance percent per spectator per tick.
+BotTactics.Gate.Emotes = 1
+BotTactics.Gate.EmoteChance = 5
+
+#    BotTactics.Gate.PlayerAutoAccept / PlayerAcceptWaitSecs
+#        A real player may challenge any crowd bot; it leaves the pairing logic for that duel. 1 = the
+#        bot's accept is forced like for bot duels. Not accepted within PlayerAcceptWaitSecs = bot replaced.
+BotTactics.Gate.PlayerAutoAccept = 1
+BotTactics.Gate.PlayerAcceptWaitSecs = 30
+
+#    BotTactics.Gate.PlayerRestMinSecs / PlayerRestMaxSecs / PlayerDuelTimeoutSecs
+#        Rest of a crowd bot after a duel with a real player before it rejoins the pairing; such a duel
+#        is ended after PlayerDuelTimeoutSecs (0 = never).
+BotTactics.Gate.PlayerRestMinSecs = 10
+BotTactics.Gate.PlayerRestMaxSecs = 20
+BotTactics.Gate.PlayerDuelTimeoutSecs = 300
+
+#    BotTactics.Gate.Challenge.Enable / Range / IdleSecs / Chance / CooldownSecs / WaitSecs
+#        Challenger mode (live: .gate challenge on|off): a real player standing within Range yd of the
+#        spot, out of combat and not AFK / mounted / dueling for IdleSecs, may be challenged (Chance
+#        percent per tick) by an idle crowd bot of his level (+-LevelBand) that walks up to him. At most
+#        one challenge per CooldownSecs (also after any duel of his); the bot withdraws after WaitSecs.
+BotTactics.Gate.Challenge.Enable = 1
+BotTactics.Gate.Challenge.Range = 35
+BotTactics.Gate.Challenge.IdleSecs = 20
+BotTactics.Gate.Challenge.Chance = 10
+BotTactics.Gate.Challenge.CooldownSecs = 150
+BotTactics.Gate.Challenge.WaitSecs = 60
+
+#    BotTactics.Gate.ActiveZones / ActiveRange
+#        Runs only while a real player is on MapId in one of ActiveZones (12 Elwynn, 1519 Stormwind) or
+#        within ActiveRange yd of the spot; otherwise all bots are released (after 12 s) and the tick
+#        only checks the real players.
+BotTactics.Gate.ActiveZones = "12,1519"
+BotTactics.Gate.ActiveRange = 400
+
+#    BotTactics.Gate.TickMs / RecruitPerTick / CandidateRefreshSecs / ReleaseCooldownSecs
+#        World-thread tick (500-5000 ms), bots recruited per tick, how often the candidate list (random
+#        bots: Alliance, idle, ungrouped, alive, out of combat, Elwynn / Stormwind first) is rebuilt while
+#        the crowd is short, and how long a released bot is not picked again.
+BotTactics.Gate.TickMs = 1500
+BotTactics.Gate.RecruitPerTick = 3
+BotTactics.Gate.CandidateRefreshSecs = 10
+BotTactics.Gate.ReleaseCooldownSecs = 300
+
+#    BotTactics.Gate.UseBtPvp
+#        1 = our "bt pvp" strategy is forced on for gate duelists (also against a real player), cleared
+#        when the pair splits or the bot is released. 0 = follow BotTactics.Pvp.Enable.
+BotTactics.Gate.UseBtPvp = 1
+
+#    BotTactics.Gate.Ladder.Persist / StartRating / K
+#        Per-character wins / losses / streak and Elo rating (bots, and real players vs gate bots), kept
+#        in memory and written asynchronously to characters.mod_bot_tactics_gate_ladder (loaded once at
+#        startup). Persist = 0: memory only, lost on restart.
+BotTactics.Gate.Ladder.Persist = 1
+BotTactics.Gate.Ladder.StartRating = 1500
+BotTactics.Gate.Ladder.K = 24
+
+#    BotTactics.Gate.Announce.Enable / StreakMin / UpsetGap / CooldownSecs / PlayerResults
+#        /say lines from the winner or a nearby spectator for win streaks >= StreakMin and upsets (the
+#        winner was rated at least UpsetGap below the loser), at most one per CooldownSecs. PlayerResults
+#        = 1: every result of a real player vs a crowd bot is announced too (no cooldown).
+BotTactics.Gate.Announce.Enable = 1
+BotTactics.Gate.Announce.StreakMin = 3
+BotTactics.Gate.Announce.UpsetGap = 150
+BotTactics.Gate.Announce.CooldownSecs = 20
+BotTactics.Gate.Announce.PlayerResults = 1
+
+#    BotTactics.Gate.Log / LogPerMinute
+#        Duel / join / drop lines in Server.log ("module" logger, prefix [GateDuels]), at most LogPerMinute
+#        per minute. A stats line is written every 5 minutes regardless.
+BotTactics.Gate.Log = 1
+BotTactics.Gate.LogPerMinute = 40
+
+#    BotTactics.Bench.LaneSpacing
+#        Yards between parallel duel lanes (.bench duel ... <mask> <lanes>) along the Y axis of the bench spot.
+BotTactics.Bench.LaneSpacing = 40
+
+#    BotTactics.Pvp.StunIntoBreakBelowPct.<Class>
+#        Kill-window stun is allowed even into an available enemy trinket/racial when the enemy is at or below
+#        this HP% (0 = never). Bench 2026-11-07: mages gained from 20, rogues lost.
+BotTactics.Pvp.StunIntoBreakBelowPct.Warrior = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Paladin = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Hunter = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Rogue = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Priest = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.DeathKnight = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Shaman = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Mage = 20
+BotTactics.Pvp.StunIntoBreakBelowPct.Warlock = 0
+BotTactics.Pvp.StunIntoBreakBelowPct.Druid = 0
+
+#    BotTactics.Debug
+#        1 = log bt pvp decisions ([BT] lines in Server.log). Verbose.
+BotTactics.Debug = 0
