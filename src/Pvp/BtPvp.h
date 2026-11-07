@@ -17,6 +17,12 @@
  *   bt cc break     -> bt break cc      : we are stunned/feared/charmed/polymorphed and it matters
  *                                          (HP <= TrinketPct or the enemy is low) -> PvP medallion,
  *                                          else racial (Every Man for Himself / Will of the Forsaken).
+ *   bt healer cc window -> bt cc healer : arena only, non-healer bot: the team kill target ("arena kill target")
+ *                                          is <= HealerCcPct HP and is not the enemy healer -> cast the first
+ *                                          usable spell of BotTactics.Pvp.HealerCc.<Class> on the nearest enemy
+ *                                          healer (in range + LoS, DR at full/half, not already CC'd/silenced/
+ *                                          turtled, not claimed by a teammate's cast in the last 2 s). The bot's
+ *                                          victim/selection stay on the kill target.
  *
  * Per-class spell lists (BotTactics.Pvp.Stun.<Class> / BotTactics.Pvp.Escape.<Class>) and the per-behaviour
  * switches (BotTactics.Pvp.KillWindow/Peel/CcBreak.Enable) come from the config, live with .reload config.
@@ -52,6 +58,8 @@ namespace BtPvp
         bool peelEnable = true;
         bool ccBreakEnable = true;
         bool stunIntoBreak = false;  // true: kill-window stun even if the enemy can break it at once
+        bool healerCcEnable = true;  // arena: CC the enemy healer while the team bursts the kill target
+        float healerCcPct = 60.0f;   // ... once the kill target is at or below this HP%
     };
     Settings& Get();
 
@@ -63,6 +71,7 @@ namespace BtPvp
     {
         std::array<std::vector<std::string>, CLASS_SLOTS> stun;
         std::array<std::vector<std::string>, CLASS_SLOTS> escape;
+        std::array<std::vector<std::string>, CLASS_SLOTS> healerCc;
         // Kill-window stun allowed even into an available enemy break when the enemy is at or below this HP%
         // (0 = never). Bench v2/v3: mages gained from it, rogues lost.
         std::array<float, CLASS_SLOTS> stunIntoBreakBelowPct{};
@@ -96,6 +105,13 @@ public:
     bool IsActive() override;
 };
 
+class BtHealerCcWindowTrigger : public Trigger
+{
+public:
+    BtHealerCcWindowTrigger(PlayerbotAI* ai) : Trigger(ai, "bt healer cc window", 1) {}
+    bool IsActive() override;
+};
+
 class BtStunTargetAction : public Action
 {
 public:
@@ -107,6 +123,13 @@ class BtEscapeCcAction : public Action
 {
 public:
     BtEscapeCcAction(PlayerbotAI* ai) : Action(ai, "bt escape cc") {}
+    bool Execute(Event event) override;
+};
+
+class BtCcHealerAction : public Action
+{
+public:
+    BtCcHealerAction(PlayerbotAI* ai) : Action(ai, "bt cc healer") {}
     bool Execute(Event event) override;
 };
 
@@ -150,9 +173,11 @@ public:
         creators["bt kill window"] = &BtTriggerContext::kill_window;
         creators["bt peel self"] = &BtTriggerContext::peel_self;
         creators["bt cc break"] = &BtTriggerContext::cc_break;
+        creators["bt healer cc window"] = &BtTriggerContext::healer_cc_window;
     }
 
 private:
+    static Trigger* healer_cc_window(PlayerbotAI* ai) { return new BtHealerCcWindowTrigger(ai); }
     static Trigger* kill_window(PlayerbotAI* ai) { return new BtKillWindowTrigger(ai); }
     static Trigger* peel_self(PlayerbotAI* ai) { return new BtPeelSelfTrigger(ai); }
     static Trigger* cc_break(PlayerbotAI* ai) { return new BtCcBreakTrigger(ai); }
@@ -166,9 +191,11 @@ public:
         creators["bt stun target"] = &BtActionContext::stun_target;
         creators["bt escape cc"] = &BtActionContext::escape_cc;
         creators["bt break cc"] = &BtActionContext::break_cc;
+        creators["bt cc healer"] = &BtActionContext::cc_healer;
     }
 
 private:
+    static Action* cc_healer(PlayerbotAI* ai) { return new BtCcHealerAction(ai); }
     static Action* stun_target(PlayerbotAI* ai) { return new BtStunTargetAction(ai); }
     static Action* escape_cc(PlayerbotAI* ai) { return new BtEscapeCcAction(ai); }
     static Action* break_cc(PlayerbotAI* ai) { return new BtBreakCcAction(ai); }

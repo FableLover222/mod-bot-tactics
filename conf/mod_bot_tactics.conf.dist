@@ -97,6 +97,38 @@ BotTactics.Pvp.Escape.Mage = "frost nova, polymorph"
 BotTactics.Pvp.Escape.Warlock = "howl of terror, death coil, fear"
 BotTactics.Pvp.Escape.Druid = "cyclone, entangling roots"
 
+#    BotTactics.Pvp.HealerCc.Enable / HealerCcPct
+#        Arena only: while the team kill target ("arena kill target") is at or below HealerCcPct HP and is
+#        not the enemy healer, one non-healer bot crowd-controls the nearest enemy healer (in range and line
+#        of sight, core DR at full/half) with its class list below, then goes on hitting the kill target
+#        (victim and selection are not changed). Skipped while the healer is already stunned / feared /
+#        incapacitated / polymorphed / silenced / turtled (Divine Shield etc.) or a teammate cast a CC on it
+#        in the last 2 s, so the team never stacks or breaks its own CC. Healer-spec bots never do it.
+#        Spells broken by damage (polymorph, blind, gouge, repentance, hex, scatter shot, fear, scream) are
+#        skipped while a DoT ticks on the healer, so the next entry (e.g. death coil) is tried.
+BotTactics.Pvp.HealerCc.Enable = 1
+BotTactics.Pvp.HealerCcPct = 60
+
+#    BotTactics.Pvp.HealerCc.<Class>
+#        Healer CC per class, tried in order (same format as Stun.<Class>). Notes:
+#        - Priest: "silence" is a cast lockout, not a CC, but on a healer it does the same job and counts as
+#          "locked out" for the other bots. "psychic scream" is last on purpose: as a caster-centred AoE it
+#          is used only when the healer is inside its radius (8 yd) and the kill target is outside it (+2 yd),
+#          so the scream never fears our own kill target. The same rule guards Intimidating Shout.
+#        - Paladin: repentance first (talent) so hammer of justice stays free for the kill-window stun.
+#        - Hunter: freezing arrow is ground targeted; used only when the kill target is > 10 yd from the healer.
+#        - Death knight: strangulate is a silence (lockout), DK has no real ranged CC in 3.3.5.
+BotTactics.Pvp.HealerCc.Warrior = "intimidating shout"
+BotTactics.Pvp.HealerCc.Paladin = "repentance, hammer of justice"
+BotTactics.Pvp.HealerCc.Hunter = "scatter shot, freezing arrow"
+BotTactics.Pvp.HealerCc.Rogue = "blind, gouge"
+BotTactics.Pvp.HealerCc.Priest = "silence, psychic scream"
+BotTactics.Pvp.HealerCc.DeathKnight = "strangulate"
+BotTactics.Pvp.HealerCc.Shaman = "hex"
+BotTactics.Pvp.HealerCc.Mage = "polymorph"
+BotTactics.Pvp.HealerCc.Warlock = "fear, death coil"
+BotTactics.Pvp.HealerCc.Druid = "cyclone"
+
 ###################################################################################################
 # GATE DUELS
 #

@@ -68,19 +68,21 @@ namespace
         char const* stun;
         char const* escape;
         float stunIntoBreakBelowPct;
+        char const* healerCc;  // arena: CC on the enemy healer during the team burst (BotTactics.Pvp.HealerCc.*)
     };
 
     constexpr ClassListDefaults CLASS_LIST_DEFAULTS[] = {
-        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", "", 0.0f},
-        {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance", 0.0f},
-        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot", 0.0f},
-        {"Rogue", CLASS_ROGUE, "cheap shot", "", 0.0f},
-        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream", 0.0f},
-        {"DeathKnight", CLASS_DEATH_KNIGHT, "", "", 0.0f},
-        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock", 0.0f},
-        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph", 20.0f},
-        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear", 0.0f},
-        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots", 0.0f},
+        {"Warrior", CLASS_WARRIOR, "concussion blow, shockwave", "", 0.0f, "intimidating shout"},
+        {"Paladin", CLASS_PALADIN, "hammer of justice", "hammer of justice, repentance", 0.0f,
+         "repentance, hammer of justice"},
+        {"Hunter", CLASS_HUNTER, "intimidation", "scatter shot", 0.0f, "scatter shot, freezing arrow"},
+        {"Rogue", CLASS_ROGUE, "cheap shot", "", 0.0f, "blind, gouge"},
+        {"Priest", CLASS_PRIEST, "psychic horror", "psychic scream", 0.0f, "silence, psychic scream"},
+        {"DeathKnight", CLASS_DEATH_KNIGHT, "", "", 0.0f, "strangulate"},
+        {"Shaman", CLASS_SHAMAN, "", "hex, frost shock", 0.0f, "hex"},
+        {"Mage", CLASS_MAGE, "deep freeze", "frost nova, polymorph", 20.0f, "polymorph"},
+        {"Warlock", CLASS_WARLOCK, "shadowfury", "howl of terror, death coil, fear", 0.0f, "fear, death coil"},
+        {"Druid", CLASS_DRUID, "bash, maim", "cyclone, entangling roots", 0.0f, "cyclone"},
     };
 
     // "a, B ,c" -> {"a", "b", "c"}: comma separated, trimmed, lowercased, empty entries dropped.
@@ -132,9 +134,12 @@ namespace
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Escape.") + d.key, d.escape));
             lists->stunIntoBreakBelowPct[d.cls] = sConfigMgr->GetOption<float>(
                 std::string("BotTactics.Pvp.StunIntoBreakBelowPct.") + d.key, d.stunIntoBreakBelowPct);
+            lists->healerCc[d.cls] = ParseSpellNames(
+                sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.HealerCc.") + d.key, d.healerCc));
             if (debug)
-                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}]", d.key, JoinNames(lists->stun[d.cls]),
-                         JoinNames(lists->escape[d.cls]));
+                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}] healerCc=[{}]", d.key,
+                         JoinNames(lists->stun[d.cls]), JoinNames(lists->escape[d.cls]),
+                         JoinNames(lists->healerCc[d.cls]));
         }
         BtPvp::SetSpellLists(std::move(lists));  // fully built before publishing; never modified afterwards
     }
@@ -150,13 +155,17 @@ namespace
         s.peelEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.Peel.Enable", true);
         s.ccBreakEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.CcBreak.Enable", true);
         s.stunIntoBreak = sConfigMgr->GetOption<bool>("BotTactics.Pvp.StunIntoBreak", false);
+        s.healerCcEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.HealerCc.Enable", true);
+        s.healerCcPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.HealerCcPct", 60.0f);
         s.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         g_arenaTargetMode = int(sConfigMgr->GetOption<uint32>("BotTactics.Arena.TargetMode", 1));
         LoadSpellLists(s.debug);
         LOG_INFO("module",
-                 "mod-bot-tactics: pvp={} killWindow={}%({}) peel={}%({}) trinket={}%(ccBreak {}) stunIntoBreak={}",
+                 "mod-bot-tactics: pvp={} killWindow={}%({}) peel={}%({}) trinket={}%(ccBreak {}) stunIntoBreak={} "
+                 "healerCc={}%({})",
                  g_pvpEnabled, s.killWindowPct, s.killWindowEnable ? "on" : "off", s.peelPct,
-                 s.peelEnable ? "on" : "off", s.trinketPct, s.ccBreakEnable ? "on" : "off", s.stunIntoBreak);
+                 s.peelEnable ? "on" : "off", s.trinketPct, s.ccBreakEnable ? "on" : "off", s.stunIntoBreak,
+                 s.healerCcPct, s.healerCcEnable ? "on" : "off");
     }
 
     bool InPvpFight(Player* p)

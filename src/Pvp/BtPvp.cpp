@@ -19,11 +19,18 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "Log.h"
+#include "Battleground.h"
+#include "GameTime.h"
+#include "Spell.h"
+#include "Value/ArenaCoordValues.h"
 
+#include <algorithm>
 #include <array>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -132,6 +139,204 @@ namespace
             return SPELL_WILL_OF_THE_FORSAKEN;
         return 0;
     }
+
+    // ---- Arena healer CC ("bt healer cc window" / "bt cc healer") ----------------------------------------
+    constexpr uint64 HEALER_CC_CLAIM_MS = 2000;  // covers a 1.5 s cast plus missile flight (Death Coil, Scatter)
+    constexpr float HEALER_CC_SCAN_RANGE = 40.0f;
+    constexpr float AOE_KILL_MARGIN = 2.0f;       // yards kept between an AoE CC and the kill target
+    constexpr float DEST_FALLBACK_RADIUS = 8.0f;  // ground-targeted CC without a radius in its own spell
+
+    constexpr uint64 CC_MECHANICS = CONTROL_MECHANICS | (1ULL << MECHANIC_STUN) | (1ULL << MECHANIC_FEAR) |
+                                    (1ULL << MECHANIC_SILENCE) | (1ULL << MECHANIC_CHARM);
+
+    // Already locked out (any CC or a silence) or turtled: never re-CC it (would waste DR / break our own CC).
+    bool HealerLockedOut(Unit* u)
+    {
+        return BtPvp::IsControlled(u) || u->HasAuraType(SPELL_AURA_MOD_SILENCE) ||
+               u->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE) || ArenaKillTargetValue::HasTurtleAura(u);
+    }
+
+    bool IsCcSpell(SpellInfo const* info)
+    {
+        if (!info)
+            return false;
+        if (info->GetAllEffectsMechanicMask() & CC_MECHANICS)
+            return true;
+        if (info->Mechanic && ((1ULL << info->Mechanic) & CC_MECHANICS))
+            return true;
+        for (SpellEffectInfo const& eff : info->GetEffects())
+        {
+            switch (eff.ApplyAuraName)
+            {
+                case SPELL_AURA_MOD_STUN:
+                case SPELL_AURA_MOD_FEAR:
+                case SPELL_AURA_MOD_CONFUSE:
+                case SPELL_AURA_MOD_CHARM:
+                case SPELL_AURA_MOD_SILENCE:
+                case SPELL_AURA_MOD_PACIFY_SILENCE:
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    // Removed by any damage (Polymorph, Blind, Gouge, Repentance, Hex, Scatter Shot, ...) or a fear
+    // (damage-capped in 3.3.5): pointless on a target with a DoT ticking.
+    bool BreaksOnDamage(SpellInfo const* info)
+    {
+        if (info->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE)
+            return true;
+        for (SpellEffectInfo const& eff : info->GetEffects())
+            if (eff.ApplyAuraName == SPELL_AURA_MOD_FEAR)
+                return true;
+        return false;
+    }
+
+    bool HasDamageOverTime(Unit* u)
+    {
+        return u->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE) || u->HasAuraType(SPELL_AURA_PERIODIC_DAMAGE_PERCENT) ||
+               u->HasAuraType(SPELL_AURA_PERIODIC_LEECH);
+    }
+
+    // Range and AoE safety for one spell. Caster-centred AoE (Psychic Scream, Intimidating Shout's fear) needs
+    // the healer inside its radius and the kill target outside it; target/ground-centred AoE (Freezing Arrow)
+    // needs the kill target away from the healer. Single-target spells: healer within max range.
+    bool GeometryOk(Player* bot, SpellInfo const* info, Unit* healer, Unit* kill)
+    {
+        bool groundTargeted = (info->Targets & TARGET_FLAG_DEST_LOCATION) != 0;
+        float selfRadius = 0.0f;
+        float targetRadius = groundTargeted ? DEST_FALLBACK_RADIUS : 0.0f;
+        for (SpellEffectInfo const& eff : info->GetEffects())
+        {
+            if (!eff.IsEffect() || !eff.IsTargetingArea())
+                continue;
+            float r = eff.HasRadius() ? eff.CalcRadius(bot) : DEST_FALLBACK_RADIUS;
+            SpellTargetReferenceTypes ref = eff.TargetA.GetReferenceType();
+            bool casterCentred =
+                ref == TARGET_REFERENCE_TYPE_CASTER || (ref == TARGET_REFERENCE_TYPE_SRC && !groundTargeted);
+            if (casterCentred)
+                selfRadius = std::max(selfRadius, r);
+            else
+                targetRadius = std::max(targetRadius, r);
+        }
+        float range = info->GetMaxRange(false, bot);
+        if (!bot->IsWithinDist(healer, range > 0.0f ? range : selfRadius))
+            return false;
+        if (selfRadius > 0.0f && bot->IsWithinDist(kill, selfRadius + AOE_KILL_MARGIN))
+            return false;
+        if (targetRadius > 0.0f && healer->IsWithinDist(kill, targetRadius + AOE_KILL_MARGIN))
+            return false;
+        return true;
+    }
+
+    char const* PickHealerCc(PlayerbotAI* ai, Names const& list, Unit* healer, Unit* kill, bool verbose)
+    {
+        Player* b = ai->GetBot();
+        bool dotted = HasDamageOverTime(healer);
+        for (std::string const& entry : list)
+        {
+            char const* name = entry.c_str();
+            uint32 id = SpellIdOf(ai, name);
+            SpellInfo const* info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+            bool geo = info && GeometryOk(b, info, healer, kill);
+            bool dmgOk = info && !(dotted && BreaksOnDamage(info));
+            bool dr = info && DrAllows(healer, id);
+            bool can = geo && dmgOk && dr && ai->CanCastSpell(name, healer);  // CanCastSpell last: it builds a Spell
+            if (verbose)
+                LOG_INFO("module", "[BT]   {} healer-cc '{}': id={} known={} cd={} geo={} dmgOk={} drOk={} canCast={} "
+                         "dist={:.1f}", b->GetName(), name, id, id ? b->HasSpell(id) : false,
+                         id ? b->HasSpellCooldown(id) : false, geo, dmgOk, dr, can, b->GetDistance(healer));
+            if (can)
+                return name;
+        }
+        return nullptr;
+    }
+
+    // One CC per healer at a time: a bot that casts claims the healer for HEALER_CC_CLAIM_MS, so teammates
+    // do not stack a second CC on it while the first is still casting/in flight (the aura check takes over
+    // once it lands). Map threads of different arenas share the table -> mutex.
+    struct HealerClaim
+    {
+        uint64 by;
+        uint64 untilMs;
+    };
+    std::mutex g_claimLock;
+    std::unordered_map<uint64, HealerClaim> g_claims;
+
+    uint64 NowMs() { return uint64(GameTime::GetGameTimeMS().count()); }
+
+    bool ClaimActive(Unit* healer)
+    {
+        std::lock_guard<std::mutex> guard(g_claimLock);
+        auto it = g_claims.find(healer->GetGUID().GetRawValue());
+        return it != g_claims.end() && it->second.untilMs > NowMs();
+    }
+
+    void ClaimHealer(Unit* healer, Player* bot)
+    {
+        std::lock_guard<std::mutex> guard(g_claimLock);
+        uint64 now = NowMs();
+        if (g_claims.size() > 256)
+            for (auto it = g_claims.begin(); it != g_claims.end();)
+                it = it->second.untilMs <= now ? g_claims.erase(it) : std::next(it);
+        g_claims[healer->GetGUID().GetRawValue()] = {bot->GetGUID().GetRawValue(), now + HEALER_CC_CLAIM_MS};
+    }
+
+    // Real players (or bots outside this action) currently casting a CC on the healer count as a claim too.
+    bool TeammateCastingCcOn(Battleground* bg, Player* bot, Unit* healer)
+    {
+        for (auto const& [guid, p] : bg->GetPlayers())
+        {
+            if (!p || p == bot || p->GetBgTeamId() != bot->GetBgTeamId())
+                continue;
+            Spell* sp = p->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (sp && sp->m_targets.GetUnitTargetGUID() == healer->GetGUID() && IsCcSpell(sp->GetSpellInfo()))
+                return true;
+        }
+        return false;
+    }
+
+    // Closest live enemy healer-spec player within scan range and LoS that is not the kill target and not
+    // already locked out.
+    Player* FindCcHealer(Player* bot, Battleground* bg, Unit* kill)
+    {
+        Player* best = nullptr;
+        float bestDist = HEALER_CC_SCAN_RANGE;
+        for (auto const& [guid, p] : bg->GetPlayers())
+        {
+            if (!p || p == kill || !p->IsAlive() || p->GetBgTeamId() == bot->GetBgTeamId())
+                continue;
+            if (!ArenaKillTargetValue::IsHealerSpec(p) || !bot->IsValidAttackTarget(p))
+                continue;
+            float d = bot->GetDistance(p);
+            if (d > bestDist || HealerLockedOut(p) || !bot->IsWithinLOSInMap(p))
+                continue;
+            best = p;
+            bestDist = d;
+        }
+        return best;
+    }
+
+    // Shared precondition of trigger and action: returns the healer to CC (and the kill target), or nullptr.
+    Player* HealerCcCandidate(PlayerbotAI* ai, Player* bot, Unit*& kill)
+    {
+        kill = nullptr;
+        BtPvp::Settings const& s = BtPvp::Get();
+        if (!s.healerCcEnable || !bot->InArena() || ArenaKillTargetValue::IsHealerSpec(bot))
+            return nullptr;
+        Battleground* bg = bot->GetBattleground();
+        if (!bg)
+            return nullptr;
+        kill = ai->GetAiObjectContext()->GetValue<Unit*>("arena kill target")->Get();
+        if (!kill || !kill->IsAlive() || kill->GetHealthPct() > s.healerCcPct)
+            return nullptr;
+        Player* healer = FindCcHealer(bot, bg, kill);
+        if (!healer || ClaimActive(healer) || TeammateCastingCcOn(bg, bot, healer))
+            return nullptr;
+        return healer;
+    }
 }
 
 namespace BtPvp
@@ -221,6 +426,47 @@ bool BtCcBreakTrigger::IsActive()
     return t && t->GetHealthPct() <= 25.0f;
 }
 
+bool BtHealerCcWindowTrigger::IsActive()
+{
+    if (!BtPvp::Get().healerCcEnable)
+        return false;
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+    if (!lists)
+        return false;
+    Names const& list = ClassList(lists->healerCc, bot->getClass());
+    if (list.empty())
+        return false;
+    Unit* kill = nullptr;
+    Player* healer = HealerCcCandidate(botAI, bot, kill);
+    return healer && PickHealerCc(botAI, list, healer, kill, false);
+}
+
+bool BtCcHealerAction::Execute(Event /*event*/)
+{
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
+    if (!lists)
+        return false;
+    Unit* kill = nullptr;
+    Player* healer = HealerCcCandidate(botAI, bot, kill);
+    if (!healer)
+        return false;
+    bool dbg = BtPvp::Get().debug;
+    char const* name = PickHealerCc(botAI, ClassList(lists->healerCc, bot->getClass()), healer, kill, dbg);
+    // Cast on the healer unit directly; victim is untouched, and the selection is put back even when the
+    // cast fails (PlayerbotAI::CastSpell only restores it on success).
+    ObjectGuid sel = bot->GetTarget();
+    bool ok = name && botAI->CastSpell(name, healer);
+    if (bot->GetTarget() != sel)
+        bot->SetSelection(sel);
+    if (ok)
+        ClaimHealer(healer, bot);
+    if (dbg)
+        LOG_INFO("module", "[BT] {} healer cc on {} ({:.0f}%, kill target {} {:.0f}%): {} -> {}", bot->GetName(),
+                 healer->GetName(), healer->GetHealthPct(), kill->GetName(), kill->GetHealthPct(),
+                 name ? name : "none castable", ok ? "cast" : "failed");
+    return ok;
+}
+
 bool BtStunTargetAction::Execute(Event /*event*/)
 {
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
@@ -294,4 +540,6 @@ void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("bt cc break", {NextAction("bt break cc", ACTION_EMERGENCY + 2)}));
     triggers.push_back(new TriggerNode("bt peel self", {NextAction("bt escape cc", ACTION_EMERGENCY - 5)}));
     triggers.push_back(new TriggerNode("bt kill window", {NextAction("bt stun target", ACTION_INTERRUPT + 2)}));
+    // Above normal damage, below the kill-window stun (direct kill pressure) and the escape/break emergencies.
+    triggers.push_back(new TriggerNode("bt healer cc window", {NextAction("bt cc healer", ACTION_INTERRUPT + 1)}));
 }
