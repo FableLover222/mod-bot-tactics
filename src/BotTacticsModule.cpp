@@ -31,6 +31,7 @@
 #include "Ai/Class/Warrior/WarriorAiObjectContext.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "Value/ArenaCoordValues.h"
 
 #include <memory>
 #include <string>
@@ -45,6 +46,7 @@ namespace
     bool g_pvpEnabled = false;
     std::unordered_map<uint64, int> g_overrides;
     uint32 g_bots_with_pvp = 0;
+    int g_arenaTargetMode = 1;  // BotTactics.Arena.TargetMode for bots with the feature on
 
     constexpr uint32 GATE_SWEEP_MS = 1000;
     char const* const PVP_STRATEGY = "bt pvp";
@@ -149,6 +151,7 @@ namespace
         s.ccBreakEnable = sConfigMgr->GetOption<bool>("BotTactics.Pvp.CcBreak.Enable", true);
         s.stunIntoBreak = sConfigMgr->GetOption<bool>("BotTactics.Pvp.StunIntoBreak", false);
         s.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
+        g_arenaTargetMode = int(sConfigMgr->GetOption<uint32>("BotTactics.Arena.TargetMode", 1));
         LoadSpellLists(s.debug);
         LOG_INFO("module",
                  "mod-bot-tactics: pvp={} killWindow={}%({}) peel={}%({}) trinket={}%(ccBreak {}) stunIntoBreak={}",
@@ -169,6 +172,15 @@ namespace
         auto it = g_overrides.find(p->GetGUID().GetRawValue());
         bool enabled = it != g_overrides.end() && it->second >= 0 ? it->second == 1 : g_pvpEnabled;
         return enabled && InPvpFight(p);
+    }
+
+    // Arena focus-target mode hook for mod-playerbots ArenaKillTargetValue: bots with the feature
+    // on (global or bench override) use BotTactics.Arena.TargetMode; others follow playerbots config.
+    int ArenaTargetModeHook(Player* p)
+    {
+        auto it = g_overrides.find(p->GetGUID().GetRawValue());
+        bool enabled = it != g_overrides.end() && it->second >= 0 ? it->second == 1 : g_pvpEnabled;
+        return enabled ? g_arenaTargetMode : -1;
     }
 
     void Sweep()
@@ -228,6 +240,7 @@ public:
         {
             _registered = true;
             LoadSettings();  // OnAfterConfigLoad at startup can fire before this script exists
+            ArenaKillTargetValue::targetModeHook = &ArenaTargetModeHook;
             RegisterClass<WarriorAiObjectContext>();
             RegisterClass<PaladinAiObjectContext>();
             RegisterClass<DruidAiObjectContext>();
