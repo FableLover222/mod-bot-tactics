@@ -11,6 +11,12 @@
  * otherwise. Here the destination is a level-matched playerbots location (quest givers + hubs, the same lists
  * RandomTeleportForLevel uses) inside the player's zone, at least 150 yd from every real player.
  *
+ * Zone cap (MaxBotsPerZone): playerbots concentrates random bots into real players' zones, and a whole
+ * continent updates on one map thread. Before pulling, every real-player zone holding more online random bots
+ * than the cap gets up to MaxEvictPerSweep idle bots (never within 300 yd of a real player, levels farthest
+ * from the player's first) teleported to a level-matched spot in a zone without a real player, preferring
+ * another map. The pull never fills a zone beyond the cap.
+ *
  * Bots re-levelled by >= 2 levels (bracket re-levels go through PlayerbotFactory -> Player::GiveLevel ->
  * OnPlayerLevelChanged) get a ScheduleTeleport(5-60 s) so playerbots relocates them for their new level.
  * The hook may fire from a map thread, so it only queues the guid; the world thread schedules it.
@@ -42,11 +48,14 @@
 #include "TravelMgr.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -54,6 +63,10 @@ using namespace Acore::ChatCommands;
 namespace
 {
     constexpr float NO_POP_YARDS = 150.0f;
+    constexpr float EVICT_SAFE_YARDS = 300.0f;  // never evict (pop out) a bot this close to a real player
+
+    using ZoneKey = std::pair<uint32, uint32>;  // (mapId, zoneId)
+    using ZoneTotals = std::map<ZoneKey, uint32>;
 
     struct Config
     {
@@ -63,6 +76,8 @@ namespace
         uint32 levelAbove = 3;
         uint32 targetPerFaction = 25;
         uint32 maxPerSweep = 8;
+        uint32 maxBotsPerZone = 250;
+        uint32 maxEvictPerSweep = 15;
         bool relevelTeleport = true;
         bool debug = false;
     };
@@ -73,8 +88,9 @@ namespace
         uint32 mapId, zoneId;
         uint8 level;
         TeamId team;
-        bool eligible;  // may be moved
+        bool eligible;   // may be pulled (not in a real-player zone)
         bool inCapital;
+        bool evictable;  // in a real-player zone, idle and >= 300 yd from every real player
     };
 
     struct RealInfo
@@ -94,10 +110,26 @@ namespace
         time_t when = 0;
     };
 
+    struct LastEvict
+    {
+        uint32 evicted = 0;
+        uint32 before = 0;
+        uint32 after = 0;
+        time_t when = 0;
+    };
+
+    enum class Place
+    {
+        Skip,    // spot unusable, try the next one
+        Done,    // teleported
+        Failed,  // TeleportTo refused, give up on this bot
+    };
+
     Config cfg;
     bool g_loaded = false;
     bool g_enabled = false;
     std::map<ObjectGuid, LastMove> g_lastMove;
+    std::map<ZoneKey, LastEvict> g_lastEvict;
     std::mutex g_relevelLock;
     std::vector<ObjectGuid> g_relevelQueue;
 
@@ -110,6 +142,8 @@ namespace
         c.levelAbove = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.LevelAbove", 3);
         c.targetPerFaction = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.TargetPerFaction", 25);
         c.maxPerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.MaxPerSweep", 8);
+        c.maxBotsPerZone = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.MaxBotsPerZone", 250);
+        c.maxEvictPerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.MaxEvictPerSweep", 15);
         c.relevelTeleport = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.RelevelTeleport", true);
         c.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         cfg = c;
@@ -140,6 +174,20 @@ namespace
         return botLevel + cfg.levelBelow >= playerLevel && botLevel <= playerLevel + cfg.levelAbove;
     }
 
+    bool IsRandomBotMap(uint32 mapId)
+    {
+        return std::find(sPlayerbotAIConfig.RandomBotMaps.begin(), sPlayerbotAIConfig.RandomBotMaps.end(), mapId) !=
+               sPlayerbotAIConfig.RandomBotMaps.end();
+    }
+
+    // Zone owned by the bot's enemy faction (AreaTable team: 2 = Alliance, 4 = Horde).
+    bool HostileZone(Player* bot, uint32 zoneId)
+    {
+        AreaTableEntry const* z = sAreaTableStore.LookupEntry(zoneId);
+        return z && ((z->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE) ||
+                     (z->team == 2 && bot->GetTeamId() == TEAM_HORDE));
+    }
+
     // A random bot nobody else is using (war-bands, bench, gate duels, groups, guild/arena team of a real player).
     bool Movable(Player* p, PlayerbotAI* ai, std::set<uint32> const& realGuilds)
     {
@@ -160,30 +208,68 @@ namespace
         return true;
     }
 
-    bool CloseToReal(uint32 mapId, float x, float y, float z, std::vector<Player*> const& reals)
+    bool CloseToReal(uint32 mapId, float x, float y, float z, std::vector<Player*> const& reals,
+                     float yards = NO_POP_YARDS)
     {
         for (Player* r : reals)
-            if (r->GetMapId() == mapId && r->GetExactDist(x, y, z) < NO_POP_YARDS)
+            if (r->GetMapId() == mapId && r->GetExactDist(x, y, z) < yards)
                 return true;
         return false;
+    }
+
+    // Level-matched playerbots spots for the bot: quest givers + hubs (what RandomTeleportForLevel uses).
+    std::vector<WorldLocation> LevelSpots(Player* bot)
+    {
+        std::vector<WorldLocation> locs = sTravelMgr.GetValidQuestGiverLocations(bot);
+        std::vector<WorldLocation> hubs = sTravelMgr.GetTeleportLocations(bot);
+        locs.insert(locs.end(), hubs.begin(), hubs.end());
+        return locs;
+    }
+
+    // Checks one spot (away from real players, dry ground, level distance) and teleports the bot there.
+    Place PlaceAt(Player* bot, PlayerbotAI* ai, Map* map, WorldLocation const& l, std::vector<Player*> const& reals)
+    {
+        uint32 mapId = l.GetMapId();
+        float x = l.GetPositionX(), y = l.GetPositionY(), z = l.GetPositionZ();
+        if (CloseToReal(mapId, x, y, z, reals))
+            return Place::Skip;
+        if (map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
+            return Place::Skip;
+        float ground = map->GetHeight(bot->GetPhaseMask(), x, y, z + 0.5f);
+        if (ground <= INVALID_HEIGHT)
+            return Place::Skip;
+        if (ai && !ai->StarterLevelDistanceCheck(bot, l, true))
+            return Place::Skip;
+        z = ground + 0.05f;
+
+        if (bot->IsMounted())
+            bot->Dismount();
+        bot->GetMotionMaster()->Clear();
+        if (ai)
+            ai->Reset(true);
+        bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
+        if (!bot->TeleportTo(mapId, x, y, z, 0.0f))
+            return Place::Failed;
+        bot->SendMovementFlagUpdate();
+        // Keep playerbots from moving it away again right after arrival.
+        sRandomPlayerbotMgr.ScheduleTeleport(bot->GetGUID().GetCounter(),
+                                             urand(sPlayerbotAIConfig.MinRandomBotTeleportInterval,
+                                                   sPlayerbotAIConfig.MaxRandomBotTeleportInterval));
+        return Place::Done;
     }
 
     // Level-matched playerbots location in (mapId, zoneId), away from real players; teleports the bot there.
     bool TeleportIntoZone(Player* bot, uint32 mapId, uint32 zoneId, std::vector<Player*> const& reals)
     {
-        if (std::find(sPlayerbotAIConfig.RandomBotMaps.begin(), sPlayerbotAIConfig.RandomBotMaps.end(), mapId) ==
-            sPlayerbotAIConfig.RandomBotMaps.end())
+        if (!IsRandomBotMap(mapId))
             return false;
         Map* map = sMapMgr->FindMap(mapId, 0);
         if (!map)
             return false;
-        if (AreaTableEntry const* z = sAreaTableStore.LookupEntry(zoneId))
-            if ((z->team == 4 && bot->GetTeamId() == TEAM_ALLIANCE) || (z->team == 2 && bot->GetTeamId() == TEAM_HORDE))
-                return false;
+        if (HostileZone(bot, zoneId))
+            return false;
 
-        std::vector<WorldLocation> locs = sTravelMgr.GetValidQuestGiverLocations(bot);
-        std::vector<WorldLocation> hubs = sTravelMgr.GetTeleportLocations(bot);
-        locs.insert(locs.end(), hubs.begin(), hubs.end());
+        std::vector<WorldLocation> locs = LevelSpots(bot);
         locs.erase(std::remove_if(locs.begin(), locs.end(),
                                   [&](WorldLocation const& l)
                                   {
@@ -198,32 +284,51 @@ namespace
         PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
         for (WorldLocation const& l : locs)
         {
-            float x = l.GetPositionX(), y = l.GetPositionY(), z = l.GetPositionZ();
-            if (CloseToReal(mapId, x, y, z, reals))
-                continue;
-            if (map->IsInWater(bot->GetPhaseMask(), x, y, z, bot->GetCollisionHeight()))
-                continue;
-            float ground = map->GetHeight(bot->GetPhaseMask(), x, y, z + 0.5f);
-            if (ground <= INVALID_HEIGHT)
-                continue;
-            if (ai && !ai->StarterLevelDistanceCheck(bot, l, true))
-                continue;
-            z = ground + 0.05f;
-
-            if (bot->IsMounted())
-                bot->Dismount();
-            bot->GetMotionMaster()->Clear();
-            if (ai)
-                ai->Reset(true);
-            bot->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
-            if (!bot->TeleportTo(mapId, x, y, z, 0.0f))
+            Place res = PlaceAt(bot, ai, map, l, reals);
+            if (res == Place::Done)
+                return true;
+            if (res == Place::Failed)
                 return false;
-            bot->SendMovementFlagUpdate();
-            // Keep playerbots from moving it away again right after arrival.
-            sRandomPlayerbotMgr.ScheduleTeleport(bot->GetGUID().GetCounter(),
-                                                 urand(sPlayerbotAIConfig.MinRandomBotTeleportInterval,
-                                                       sPlayerbotAIConfig.MaxRandomBotTeleportInterval));
-            return true;
+        }
+        return false;
+    }
+
+    // Level-matched playerbots location in a zone without any real player (another map preferred, so the
+    // crowded continent's map thread gets relief); teleports the bot there and reports the destination.
+    bool TeleportOutOfZone(Player* bot, std::set<ZoneKey> const& realZones, std::vector<Player*> const& reals,
+                           ZoneKey& dest)
+    {
+        uint32 srcMap = bot->GetMapId();
+        std::vector<WorldLocation> locs = LevelSpots(bot);
+        locs.erase(std::remove_if(locs.begin(), locs.end(),
+                                  [](WorldLocation const& l) { return !IsRandomBotMap(l.GetMapId()); }),
+                   locs.end());
+        if (locs.empty())
+            return false;
+        Acore::Containers::RandomShuffle(locs);
+        std::stable_partition(locs.begin(), locs.end(),
+                              [srcMap](WorldLocation const& l) { return l.GetMapId() != srcMap; });
+
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+        uint32 checked = 0;
+        for (WorldLocation const& l : locs)
+        {
+            if (++checked > 60)  // bound the per-bot cost (zone + height lookups)
+                break;
+            Map* map = sMapMgr->FindMap(l.GetMapId(), 0);
+            if (!map)
+                continue;
+            uint32 zoneId = map->GetZoneId(PHASEMASK_NORMAL, l.GetPositionX(), l.GetPositionY(), l.GetPositionZ());
+            if (!zoneId || realZones.count({l.GetMapId(), zoneId}) || HostileZone(bot, zoneId))
+                continue;
+            Place res = PlaceAt(bot, ai, map, l, reals);
+            if (res == Place::Done)
+            {
+                dest = {l.GetMapId(), zoneId};
+                return true;
+            }
+            if (res == Place::Failed)
+                return false;
         }
         return false;
     }
@@ -252,18 +357,31 @@ namespace
                 botPlayers.push_back({p, ai});
         }
 
-        std::set<std::pair<uint32, uint32>> realZones;
+        std::set<ZoneKey> realZones;
         for (RealInfo const& r : realInfo)
             realZones.insert({r.mapId, r.zoneId});
 
         for (auto const& [p, ai] : botPlayers)
         {
             BotInfo b{p->GetGUID(), p->GetMapId(), p->GetZoneId(), uint8(p->GetLevel()), p->GetTeamId(), false,
-                      IsCityArea(p->GetZoneId()) || IsCityArea(p->GetAreaId())};
-            b.eligible = !realZones.count({b.mapId, b.zoneId}) && Movable(p, ai, realGuilds) &&
-                         !CloseToReal(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(), reals);
+                      IsCityArea(p->GetZoneId()) || IsCityArea(p->GetAreaId()), false};
+            if (realZones.count({b.mapId, b.zoneId}))
+                b.evictable = Movable(p, ai, realGuilds) &&
+                              !CloseToReal(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(),
+                                           reals, EVICT_SAFE_YARDS);
+            else
+                b.eligible = Movable(p, ai, realGuilds) &&
+                             !CloseToReal(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(), reals);
             bots.push_back(b);
         }
+    }
+
+    ZoneTotals CountZones(std::vector<BotInfo> const& bots)
+    {
+        ZoneTotals totals;
+        for (BotInfo const& b : bots)
+            ++totals[{b.mapId, b.zoneId}];
+        return totals;
     }
 
     void CountFor(RealInfo& r, std::vector<BotInfo> const& bots)
@@ -295,12 +413,94 @@ namespace
         }
     }
 
+    // Brings every real-player zone above MaxBotsPerZone back toward the cap (at most MaxEvictPerSweep bots).
+    void Evict(std::vector<RealInfo> const& realInfo, std::vector<Player*> const& reals, std::vector<BotInfo>& bots,
+               ZoneTotals& totals)
+    {
+        if (!cfg.maxBotsPerZone || !cfg.maxEvictPerSweep)
+            return;
+
+        std::set<ZoneKey> realZones;
+        for (RealInfo const& r : realInfo)
+            realZones.insert({r.mapId, r.zoneId});
+
+        uint32 budget = cfg.maxEvictPerSweep;
+        for (ZoneKey const& zk : realZones)
+        {
+            if (!budget)
+                break;
+            uint32 before = totals[zk];
+            if (before <= cfg.maxBotsPerZone)
+                continue;
+            uint32 want = std::min(before - cfg.maxBotsPerZone, budget);
+
+            // Level distance to the nearest real player's level in this zone; farthest first, ties random.
+            std::vector<std::pair<BotInfo*, int>> cand;
+            for (BotInfo& b : bots)
+            {
+                if (!b.evictable || b.mapId != zk.first || b.zoneId != zk.second)
+                    continue;
+                int dist = std::numeric_limits<int>::max();
+                for (RealInfo const& r : realInfo)
+                    if (r.mapId == zk.first && r.zoneId == zk.second)
+                        dist = std::min(dist, std::abs(int(b.level) - int(r.level)));
+                cand.push_back({&b, dist});
+            }
+            Acore::Containers::RandomShuffle(cand);
+            std::stable_sort(cand.begin(), cand.end(),
+                             [](std::pair<BotInfo*, int> const& a, std::pair<BotInfo*, int> const& b)
+                             { return a.second > b.second; });
+
+            uint32 got = 0, tried = 0;
+            for (auto& [b, dist] : cand)
+            {
+                if (got >= want || tried >= want * 2 + 5)
+                    break;
+                Player* bot = ObjectAccessor::FindPlayer(b->guid);
+                if (!bot || !bot->IsInWorld())
+                    continue;
+                ++tried;
+                b->evictable = false;
+                ZoneKey dest{0, 0};
+                if (!TeleportOutOfZone(bot, realZones, reals, dest))
+                {
+                    if (cfg.debug)
+                        LOG_INFO("module", "[ZoneFill] no spot outside real-player zones for {} (lvl {})",
+                                 bot->GetName(), bot->GetLevel());
+                    continue;
+                }
+                if (cfg.debug)
+                    LOG_INFO("module", "[ZoneFill] evict {} (lvl {}, {} from player lvl) {} -> {}", bot->GetName(),
+                             bot->GetLevel(), dist, ZoneName(zk.second), ZoneName(dest.second));
+                --totals[zk];
+                ++totals[dest];
+                b->mapId = dest.first;
+                b->zoneId = dest.second;
+                ++got;
+                --budget;
+            }
+
+            if (got)
+            {
+                g_lastEvict[zk] = {got, before, totals[zk], time(nullptr)};
+                LOG_INFO("module", "[ZoneFill] {} (map {}): evicted {} (zone total {} -> {}, cap {})",
+                         ZoneName(zk.second), zk.first, got, before, totals[zk], cfg.maxBotsPerZone);
+            }
+            else if (cfg.debug)
+                LOG_INFO("module", "[ZoneFill] {} over cap ({} > {}) but nothing evictable ({} candidates)",
+                         ZoneName(zk.second), before, cfg.maxBotsPerZone, uint32(cand.size()));
+        }
+    }
+
     void Sweep()
     {
         std::vector<RealInfo> realInfo;
         std::vector<Player*> reals;
         std::vector<BotInfo> bots;
         Snapshot(realInfo, reals, bots);
+        ZoneTotals totals = CountZones(bots);
+
+        Evict(realInfo, reals, bots, totals);
 
         uint32 budget = cfg.maxPerSweep;
         for (RealInfo& r : realInfo)
@@ -309,13 +509,27 @@ namespace
             if (!r.valid || !budget)
                 continue;
 
+            ZoneKey zk{r.mapId, r.zoneId};
+            uint32 room = std::numeric_limits<uint32>::max();
+            if (cfg.maxBotsPerZone)
+            {
+                if (totals[zk] >= cfg.maxBotsPerZone)
+                {
+                    if (cfg.debug)
+                        LOG_INFO("module", "[ZoneFill] {}: zone at cap ({} >= {}), no pull", ZoneName(r.zoneId),
+                                 totals[zk], cfg.maxBotsPerZone);
+                    continue;
+                }
+                room = cfg.maxBotsPerZone - totals[zk];
+            }
+
             uint32 moved = 0;
             uint32 perFaction = std::max<uint32>(1, (cfg.maxPerSweep + 1) / 2);
-            for (uint8 t = TEAM_ALLIANCE; t <= TEAM_HORDE && budget; ++t)
+            for (uint8 t = TEAM_ALLIANCE; t <= TEAM_HORDE && budget && room; ++t)
             {
                 if (r.count[t] >= cfg.targetPerFaction)
                     continue;
-                uint32 want = std::min({cfg.targetPerFaction - r.count[t], perFaction, budget});
+                uint32 want = std::min({cfg.targetPerFaction - r.count[t], perFaction, budget, room});
 
                 std::vector<BotInfo*> cand;
                 for (BotInfo& b : bots)
@@ -345,10 +559,15 @@ namespace
                     if (cfg.debug)
                         LOG_INFO("module", "[ZoneFill] {} (lvl {}) {} -> {}", bot->GetName(), bot->GetLevel(),
                                  ZoneName(b->zoneId), ZoneName(r.zoneId));
+                    ZoneKey src{b->mapId, b->zoneId};
+                    if (totals[src])
+                        --totals[src];
+                    ++totals[zk];
                     b->mapId = r.mapId;
                     b->zoneId = r.zoneId;
                     ++got;
                     --budget;
+                    --room;
                 }
                 moved += got;
             }
@@ -442,13 +661,16 @@ public:
         std::vector<Player*> reals;
         std::vector<BotInfo> bots;
         Snapshot(realInfo, reals, bots);
+        ZoneTotals totals = CountZones(bots);
         uint32 movable = 0;
         for (BotInfo const& b : bots)
             movable += b.eligible ? 1 : 0;
         handler->SendSysMessage(Acore::StringFormat(
-            "|cff66ccffZone fill:|r {} | every {} s, target {}/faction, lvl -{}/+{}, max {}/sweep | {} random bots, {} movable",
+            "|cff66ccffZone fill:|r {} | every {} s, target {}/faction, lvl -{}/+{}, max {}/sweep | cap {}/zone, "
+            "evict max {}/sweep | {} random bots, {} movable",
             g_enabled ? "ON" : "OFF", cfg.intervalSec, cfg.targetPerFaction, cfg.levelBelow, cfg.levelAbove,
-            cfg.maxPerSweep, uint32(bots.size()), movable));
+            cfg.maxPerSweep, cfg.maxBotsPerZone ? std::to_string(cfg.maxBotsPerZone) : std::string("off"),
+            cfg.maxEvictPerSweep, uint32(bots.size()), movable));
         time_t now = time(nullptr);
         for (RealInfo& r : realInfo)
         {
@@ -462,6 +684,27 @@ public:
                                                         r.name, ZoneName(r.zoneId), r.level, r.count[TEAM_ALLIANCE],
                                                         r.count[TEAM_HORDE], r.valid ? "" : " (skipped: city/instance/flight)",
                                                         last));
+        }
+
+        std::set<ZoneKey> realZones;
+        for (RealInfo const& r : realInfo)
+            realZones.insert({r.mapId, r.zoneId});
+        for (ZoneKey const& zk : realZones)
+        {
+            uint32 evictable = 0;
+            for (BotInfo const& b : bots)
+                if (b.evictable && b.mapId == zk.first && b.zoneId == zk.second)
+                    ++evictable;
+            std::string last = "never";
+            auto it = g_lastEvict.find(zk);
+            if (it != g_lastEvict.end())
+                last = Acore::StringFormat("{} ({} -> {}), {} min ago", it->second.evicted, it->second.before,
+                                           it->second.after, uint32((now - it->second.when) / MINUTE));
+            auto tot = totals.find(zk);
+            handler->SendSysMessage(Acore::StringFormat(
+                "Zone {} (map {}): {} random bots online, cap {}, {} evictable | last evicted: {}",
+                ZoneName(zk.second), zk.first, tot != totals.end() ? tot->second : 0u,
+                cfg.maxBotsPerZone ? std::to_string(cfg.maxBotsPerZone) : std::string("off"), evictable, last));
         }
         return true;
     }

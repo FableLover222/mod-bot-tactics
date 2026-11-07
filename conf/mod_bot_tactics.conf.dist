@@ -612,6 +612,23 @@ BotTactics.ZoneFill.TargetPerFaction = 25
 #        Bots moved per sweep in total (each faction gets at most half, rounded up).
 BotTactics.ZoneFill.MaxPerSweep = 8
 
+#    BotTactics.ZoneFill.MaxBotsPerZone
+#        Cap on the total number of online random bots (any level, both factions) in a zone that
+#        contains a real player. playerbots concentrates bots into real players' zones and a whole
+#        continent updates on one map thread, so an overfull zone causes world-update lag. Each sweep
+#        a zone above the cap gets idle bots teleported out to a level-matched playerbots spot
+#        (quest giver / hub) in a zone without a real player (another map preferred); bots whose level
+#        is farthest from the player's go first. Never evicted: bots within 300 yd of a real player plus
+#        everything the pull never moves (see Enable). The pull never fills a zone beyond the cap.
+#        Needs Enable = 1. 0 = no cap.
+#        Default: 250
+BotTactics.ZoneFill.MaxBotsPerZone = 250
+
+#    BotTactics.ZoneFill.MaxEvictPerSweep
+#        Bots evicted per sweep in total (all over-cap zones together).
+#        Default: 15
+BotTactics.ZoneFill.MaxEvictPerSweep = 15
+
 #    BotTactics.ZoneFill.RelevelTeleport
 #        1 = a random bot whose level changes by 2 or more (bracket re-level) gets a playerbots teleport
 #        scheduled in 5-60 s so it relocates to a spot for its new level.
