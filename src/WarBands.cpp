@@ -96,6 +96,9 @@ namespace
 
     constexpr uint32 FAST_TICK_MS = 1000;
     constexpr uint32 STEER_MS = 3000;
+    constexpr float REGROUP_YARDS = 120.0f;    // stop and gather before closing in (live: band arrived strung out)
+    constexpr float TOGETHER_YARDS = 15.0f;
+    constexpr uint64 REGROUP_MAX_MS = 20000;
     constexpr uint64 WIPE_DISSOLVE_MS = 3 * MINUTE * IN_MILLISECONDS;
     constexpr uint64 LEADER_DEAD_DISSOLVE_MS = 5 * MINUTE * IN_MILLISECONDS;
     constexpr uint64 NO_PLAYER_DISSOLVE_MS = 5 * MINUTE * IN_MILLISECONDS;
@@ -214,6 +217,8 @@ namespace
         bool forced = false;
         bool engaged = false;
         uint64 huntStartMs = 0;
+        uint64 regroupStartMs = 0;
+        bool regrouped = false;
         uint64 lastSteerMs = 0;
         uint64 lastFlagMs = 0;
         // health
@@ -401,6 +406,11 @@ namespace
         }
         if (isLeader && b.state == BandState::Hunting && ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
             ai->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);  // don't stop for mobs on the way
+        // No lone aggression inside a band: stock "pvp" makes each bot charge any enemy player it sees (live: a
+        // stealthed rogue ran ahead and died alone). The coordinator engages for the whole band; members still
+        // defend themselves through normal combat. ResetStrategies() on release restores it.
+        if (ai->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
+            ai->ChangeStrategy("-pvp", BOT_STATE_NON_COMBAT);
         if (cfg.useBtPvp && !b.overridden.count(p->GetGUID()) && BotTactics::GetPvpOverride(p->GetGUID()) < 0)
         {
             BotTactics::SetPvpOverride(p->GetGUID(), 1);
@@ -761,6 +771,8 @@ namespace
         b.targetBand = 0;
         b.forced = forced;
         b.engaged = false;
+        b.regroupStartMs = 0;
+        b.regrouped = false;
         b.huntStartMs = g_now;
         b.lastSteerMs = 0;
         b.lastFlagMs = g_now;
@@ -785,6 +797,8 @@ namespace
             x.targetBand = otherId;
             x.forced = false;
             x.engaged = false;
+            x.regroupStartMs = 0;
+            x.regrouped = false;
             x.huntStartMs = g_now;
             x.lastSteerMs = 0;
             x.lastFlagMs = g_now;
@@ -822,6 +836,8 @@ namespace
         b.targetBand = 0;
         b.forced = false;
         b.engaged = false;
+        b.regroupStartMs = 0;
+        b.regrouped = false;
         if (Player* leader = ObjectAccessor::FindPlayer(b.leader))
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
             {
@@ -983,6 +999,54 @@ namespace
             b.lastFlagMs = g_now;
             for (Player* e : enemies)
                 FlagPlayer(e);
+        }
+
+        // Someone already fighting the prey (they struck first, or a member got in range): everyone goes in now.
+        if (!b.engaged)
+            for (Player* p : own)
+            {
+                Unit* v = p->GetVictim();
+                if (p->IsInCombat() && v && std::find(enemies.begin(), enemies.end(), v) != enemies.end())
+                {
+                    b.engaged = true;
+                    Dbg(Acore::StringFormat("#{} engages: {} is already fighting {}", b.id, p->GetName(), v->GetName()));
+                    break;
+                }
+                for (Player* e : enemies)
+                    if (e->GetVictim() == p)
+                    {
+                        b.engaged = true;
+                        Dbg(Acore::StringFormat("#{} engages: {} attacked {}", b.id, e->GetName(), p->GetName()));
+                        break;
+                    }
+                if (b.engaged)
+                    break;
+            }
+
+        // Regroup: stop short of the prey until the band is together (or REGROUP_MAX_MS passed), then go in as one.
+        if (!b.engaged && !b.regrouped && dist <= REGROUP_YARDS && leader->IsAlive() && !leader->IsInCombat())
+        {
+            if (!b.regroupStartMs)
+            {
+                b.regroupStartMs = g_now;
+                if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+                    ai->rpgInfo.ChangeToIdle();
+                leader->StopMoving();
+                leader->GetMotionMaster()->Clear();
+                Dbg(Acore::StringFormat("#{} regrouping {:.0f} yd from {}", b.id, dist, tp->GetName()));
+            }
+            bool together = true;
+            for (Player* p : own)
+                if (p != leader && p->GetExactDist(leader) > TOGETHER_YARDS)
+                {
+                    together = false;
+                    break;
+                }
+            if (!together && g_now - b.regroupStartMs < REGROUP_MAX_MS)
+                return;  // hold position, followers catch up
+            b.regrouped = true;
+            b.lastSteerMs = 0;  // steer again right away
+            Dbg(Acore::StringFormat("#{} regrouped ({}), moving in", b.id, together ? "together" : "timeout"));
         }
 
         if (!b.engaged && dist <= cfg.engageYards)
