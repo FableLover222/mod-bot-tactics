@@ -18,8 +18,9 @@
 #include "Unit.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "Log.h"
 
-#include <initializer_list>
+#include <vector>
 
 namespace
 {
@@ -27,41 +28,49 @@ namespace
     constexpr uint32 SPELL_EVERY_MAN_FOR_HIMSELF = 59752;
     constexpr uint32 SPELL_WILL_OF_THE_FORSAKEN = 7744;
 
-    using Names = std::initializer_list<char const*>;
+    // Static tables: returning std::initializer_list from a function dangles (its array dies with the call).
+    using Names = std::vector<char const*>;
 
     // Offensive control for a kill window (target low): stuns first.
-    Names StunList(uint8 cls)
+    Names const& StunList(uint8 cls)
     {
+        static Names const warrior{"concussion blow", "shockwave"}, paladin{"hammer of justice"},
+            rogue{"kidney shot", "cheap shot"}, priest{"psychic horror"}, mage{"deep freeze"}, warlock{"shadowfury"},
+            hunter{"intimidation"}, druid{"bash", "maim"}, none{};
         switch (cls)
         {
-            case CLASS_WARRIOR: return {"concussion blow", "shockwave"};
-            case CLASS_PALADIN: return {"hammer of justice"};
-            case CLASS_ROGUE: return {"kidney shot", "cheap shot"};
-            case CLASS_PRIEST: return {"psychic horror"};
-            case CLASS_MAGE: return {"deep freeze"};
-            case CLASS_WARLOCK: return {"shadowfury"};
-            case CLASS_HUNTER: return {"intimidation"};
-            case CLASS_DRUID: return {"bash", "maim"};
-            default: return {};
+            case CLASS_WARRIOR: return warrior;
+            case CLASS_PALADIN: return paladin;
+            case CLASS_ROGUE: return rogue;
+            case CLASS_PRIEST: return priest;
+            case CLASS_MAGE: return mage;
+            case CLASS_WARLOCK: return warlock;
+            case CLASS_HUNTER: return hunter;
+            case CLASS_DRUID: return druid;
+            default: return none;
         }
     }
 
     // Self-peel when we are low and an enemy player is on us: fear / incapacitate / root.
-    Names EscapeList(uint8 cls)
+    Names const& EscapeList(uint8 cls)
     {
+        static Names const warrior{"intimidating shout"}, paladin{"hammer of justice", "repentance"},
+            rogue{"gouge", "blind"}, priest{"psychic scream"}, dk{"hungering cold"}, shaman{"hex", "frost shock"},
+            mage{"frost nova", "polymorph"}, warlock{"howl of terror", "death coil", "fear"}, hunter{"scatter shot"},
+            druid{"cyclone", "entangling roots"}, none{};
         switch (cls)
         {
-            case CLASS_WARRIOR: return {"intimidating shout"};
-            case CLASS_PALADIN: return {"hammer of justice", "repentance"};
-            case CLASS_ROGUE: return {"gouge", "blind"};
-            case CLASS_PRIEST: return {"psychic scream"};
-            case CLASS_DEATH_KNIGHT: return {"hungering cold"};
-            case CLASS_SHAMAN: return {"hex", "frost shock"};
-            case CLASS_MAGE: return {"frost nova", "polymorph"};
-            case CLASS_WARLOCK: return {"howl of terror", "death coil", "fear"};
-            case CLASS_HUNTER: return {"scatter shot"};
-            case CLASS_DRUID: return {"cyclone", "entangling roots"};
-            default: return {};
+            case CLASS_WARRIOR: return warrior;
+            case CLASS_PALADIN: return paladin;
+            case CLASS_ROGUE: return rogue;
+            case CLASS_PRIEST: return priest;
+            case CLASS_DEATH_KNIGHT: return dk;
+            case CLASS_SHAMAN: return shaman;
+            case CLASS_MAGE: return mage;
+            case CLASS_WARLOCK: return warlock;
+            case CLASS_HUNTER: return hunter;
+            case CLASS_DRUID: return druid;
+            default: return none;
         }
     }
 
@@ -87,14 +96,21 @@ namespace
         return target->GetDiminishing(group) <= DIMINISHING_LEVEL_2;
     }
 
-    char const* PickSpell(PlayerbotAI* ai, Names list, Unit* target)
+    char const* PickSpell(PlayerbotAI* ai, Names const& list, Unit* target)
     {
         for (char const* name : list)
         {
-            if (!ai->CanCastSpell(name, target))
-                continue;
             uint32 id = SpellIdOf(ai, name);
-            if (id && DrAllows(target, id))
+            bool can = id && ai->CanCastSpell(name, target);
+            bool dr = id && DrAllows(target, id);
+            if (BtPvp::Get().debug)
+            {
+                Player* b = ai->GetBot();
+                LOG_INFO("module", "[BT]   {} '{}': id={} known={} cd={} canCast={} drOk={} dist={:.1f}", b->GetName(),
+                         name, id, id ? b->HasSpell(id) : false, id ? b->HasSpellCooldown(id) : false, can, dr,
+                         b->GetDistance(target));
+            }
+            if (can && dr)
                 return name;
         }
         return nullptr;
@@ -151,6 +167,17 @@ namespace BtPvp
                u->HasAuraWithMechanic(CONTROL_MECHANICS);
     }
 
+    // Medallion (42292) or Every Man for Himself (59752) ready: a stun would be broken at once.
+    bool EnemyCanBreakStun(Unit* enemy)
+    {
+        Player* p = enemy->ToPlayer();
+        if (!p)
+            return false;
+        if (FindPvpTrinket(p))
+            return true;
+        return p->HasSpell(SPELL_EVERY_MAN_FOR_HIMSELF) && !p->HasSpellCooldown(SPELL_EVERY_MAN_FOR_HIMSELF);
+    }
+
     Unit* EnemyPlayerTarget(Player* bot)
     {
         Unit* t = bot->GetVictim();
@@ -163,7 +190,10 @@ namespace BtPvp
 bool BtKillWindowTrigger::IsActive()
 {
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
-    return t && t->GetHealthPct() <= BtPvp::Get().killWindowPct && !BtPvp::IsControlled(t);
+    if (!t || t->GetHealthPct() > BtPvp::Get().killWindowPct || BtPvp::IsControlled(t))
+        return false;
+    // Do not feed a stun into an instant break, unless it decides the kill.
+    return t->GetHealthPct() <= 20.0f || !BtPvp::EnemyCanBreakStun(t);
 }
 
 bool BtPeelSelfTrigger::IsActive()
@@ -190,7 +220,11 @@ bool BtStunTargetAction::Execute(Event /*event*/)
     if (!t)
         return false;
     char const* name = PickSpell(botAI, StunList(bot->getClass()), t);
-    return name && botAI->CastSpell(name, t);
+    bool ok = name && botAI->CastSpell(name, t);
+    if (BtPvp::Get().debug)
+        LOG_INFO("module", "[BT] {} stun on {} ({:.0f}%): {} -> {}", bot->GetName(), t->GetName(), t->GetHealthPct(),
+                 name ? name : "none castable", ok ? "cast" : "failed");
+    return ok;
 }
 
 bool BtEscapeCcAction::Execute(Event /*event*/)
@@ -199,7 +233,11 @@ bool BtEscapeCcAction::Execute(Event /*event*/)
     if (!t)
         return false;
     char const* name = PickSpell(botAI, EscapeList(bot->getClass()), t);
-    return name && botAI->CastSpell(name, t);
+    bool ok = name && botAI->CastSpell(name, t);
+    if (BtPvp::Get().debug)
+        LOG_INFO("module", "[BT] {} peel vs {} (own {:.0f}%): {} -> {}", bot->GetName(), t->GetName(),
+                 bot->GetHealthPct(), name ? name : "none castable", ok ? "cast" : "failed");
+    return ok;
 }
 
 bool BtBreakCcAction::Execute(Event /*event*/)
@@ -225,6 +263,17 @@ bool BtBreakCcAction::Execute(Event /*event*/)
     if (uint32 racial = RacialBreak(bot))
         return bot->CastSpell(bot, racial, false) == SPELL_CAST_OK;
     return false;
+}
+
+float BtSuppressStockBreakMultiplier::GetValue(Action* action)
+{
+    std::string const& name = action->getName();
+    return (name == "every man for himself" || name == "will of the forsaken") ? 0.0f : 1.0f;
+}
+
+void BtPvpStrategy::InitMultipliers(std::vector<Multiplier*>& multipliers)
+{
+    multipliers.push_back(new BtSuppressStockBreakMultiplier(botAI));
 }
 
 void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)

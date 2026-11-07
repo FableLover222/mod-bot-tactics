@@ -60,6 +60,7 @@ namespace
         s.killWindowPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.KillWindowPct", 45.0f);
         s.peelPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.PeelPct", 35.0f);
         s.trinketPct = sConfigMgr->GetOption<float>("BotTactics.Pvp.TrinketPct", 60.0f);
+        s.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         LOG_INFO("module", "mod-bot-tactics: pvp={} killWindow={}% peel={}% trinket={}%", g_pvpEnabled,
                  s.killWindowPct, s.peelPct, s.trinketPct);
     }
@@ -92,7 +93,12 @@ namespace
             bool want = WantsPvp(p);
             bool has = ai->HasStrategy(PVP_STRATEGY, BOT_STATE_COMBAT);
             if (want && !has)
+            {
                 ai->ChangeStrategy(std::string("+") + PVP_STRATEGY, BOT_STATE_COMBAT);
+                if (BtPvp::Get().debug)
+                    LOG_INFO("module", "[BT] +bt pvp for {} (now has: {})", p->GetName(),
+                             ai->HasStrategy(PVP_STRATEGY, BOT_STATE_COMBAT));
+            }
             else if (!want && has)
                 ai->ChangeStrategy(std::string("-") + PVP_STRATEGY, BOT_STATE_COMBAT);
             if (want)
@@ -195,6 +201,8 @@ public:
                                  "peel {}% trinket {}%",
                                  g_pvpEnabled ? "ON" : "OFF", g_bots_with_pvp, uint32(g_overrides.size()),
                                  s.killWindowPct, s.peelPct, s.trinketPct);
+        LOG_INFO("module", "[BT] status: pvp={} withPvpNow={} overrides={}", g_pvpEnabled, g_bots_with_pvp,
+                 uint32(g_overrides.size()));
         return true;
     }
 };

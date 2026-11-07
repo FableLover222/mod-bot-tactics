@@ -383,8 +383,10 @@ namespace
                 g_endType = -1;
                 g_stats[0].Reset();
                 g_stats[1].Reset();
-                ResetFighter(a, g.x - g.gap / 2, 0.0f);
-                ResetFighter(b, g.x + g.gap / 2, 3.14159265f);
+                // Alternate sides and challenger every round so neither fighter keeps a positional edge.
+                bool swap = (g.round % 2) == 1;
+                ResetFighter(a, swap ? g.x + g.gap / 2 : g.x - g.gap / 2, swap ? 3.14159265f : 0.0f);
+                ResetFighter(b, swap ? g.x - g.gap / 2 : g.x + g.gap / 2, swap ? 0.0f : 3.14159265f);
                 g.st = St::Settle;
                 g.stMs = 0;
                 break;
@@ -418,10 +420,12 @@ namespace
                 TopUp(a);
                 TopUp(b);
                 {
-                    SpellCastResult res = a->CastSpell(b, SPELL_DUEL, true);
+                    Player* challenger = (g.round % 2) == 1 ? b : a;
+                    Player* challenged = challenger == a ? b : a;
+                    SpellCastResult res = challenger->CastSpell(challenged, SPELL_DUEL, true);
                     if (res != SPELL_CAST_OK)
                         LOG_INFO("module", "[Bench] duel cast failed: SpellCastResult {} (area {})", uint32(res),
-                                 a->GetAreaId());
+                                 challenger->GetAreaId());
                 }
                 ++g.tries;
                 g.st = St::Challenge;
@@ -442,15 +446,16 @@ namespace
                 }
                 // Accept on B's behalf (same packet AcceptDuelAction sends) instead of relying on the
                 // bot AI noticing the request: masterless bench bots do not always run "duel".
-                if (g.stMs >= 1500 && b->duel && b->duel->State == DUEL_STATE_CHALLENGED)
+                Player* challenged = (g.round % 2) == 1 ? a : b;
+                if (g.stMs >= 1500 && challenged->duel && challenged->duel->State == DUEL_STATE_CHALLENGED)
                 {
-                    ObjectGuid flag = b->GetGuidValue(PLAYER_DUEL_ARBITER);
+                    ObjectGuid flag = challenged->GetGuidValue(PLAYER_DUEL_ARBITER);
                     if (!flag.IsEmpty())
                     {
                         WorldPacket packet(CMSG_DUEL_ACCEPTED, 8);
                         packet << flag;
-                        b->GetSession()->HandleDuelAcceptedOpcode(packet);
-                        LOG_INFO("module", "[Bench] duel accepted for {}", b->GetName());
+                        challenged->GetSession()->HandleDuelAcceptedOpcode(packet);
+                        LOG_INFO("module", "[Bench] duel accepted for {}", challenged->GetName());
                     }
                 }
                 if (g.stMs > 20000)

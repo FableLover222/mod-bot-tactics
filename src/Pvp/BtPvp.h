@@ -1,6 +1,9 @@
 /*
  * mod-bot-tactics - PvP layer ("bt pvp" combat strategy) for mod-playerbots bots.
  *
+ * While active, the stock "every man for himself" / "will of the forsaken" reactions (instant on any loss of
+ * control, racials strategy) are zeroed by a multiplier so only "bt break cc" decides when to break.
+ *
  * Installed only while a bot is in a PvP fight (duel, battleground/arena, or fighting an enemy
  * player) by the gate in BotTacticsModule.cpp, so idle and PvE bots pay nothing.
  *
@@ -8,6 +11,8 @@
  *                                          DR (core-tracked) still at full/half -> class stun.
  *   bt peel self    -> bt escape cc     : own HP <= PeelPct and an enemy player in melee on us ->
  *                                          class fear/incapacitate/root to buy time.
+ *   bt kill window skips a stun while the enemy can instantly break it (medallion / Every Man for Himself)
+ *                                          unless the enemy is <= 20% (the stun then wins the kill).
  *   bt cc break     -> bt break cc      : we are stunned/feared/charmed/polymorphed and it matters
  *                                          (HP <= TrinketPct or the enemy is low) -> PvP medallion,
  *                                          else racial (Every Man for Himself / Will of the Forsaken).
@@ -17,6 +22,7 @@
 #define MOD_BOT_TACTICS_PVP_H
 
 #include "Action.h"
+#include "Multiplier.h"
 #include "NamedObjectContext.h"
 #include "Strategy.h"
 #include "Trigger.h"
@@ -33,10 +39,12 @@ namespace BtPvp
         float killWindowPct = 45.0f;
         float peelPct = 35.0f;
         float trinketPct = 60.0f;
+        bool debug = false;
     };
     Settings& Get();
 
     bool IsControlled(Unit* u);
+    bool EnemyCanBreakStun(Unit* enemy);
     Unit* EnemyPlayerTarget(Player* bot);
 }
 
@@ -82,12 +90,20 @@ public:
     bool Execute(Event event) override;
 };
 
+class BtSuppressStockBreakMultiplier : public Multiplier
+{
+public:
+    BtSuppressStockBreakMultiplier(PlayerbotAI* ai) : Multiplier(ai, "bt suppress stock cc break") {}
+    float GetValue(Action* action) override;
+};
+
 class BtPvpStrategy : public Strategy
 {
 public:
     BtPvpStrategy(PlayerbotAI* ai) : Strategy(ai) {}
     std::string const getName() override { return "bt pvp"; }
     void InitTriggers(std::vector<TriggerNode*>& triggers) override;
+    void InitMultipliers(std::vector<Multiplier*>& multipliers) override;
 };
 
 class BtStrategyContext : public NamedObjectContext<Strategy>
