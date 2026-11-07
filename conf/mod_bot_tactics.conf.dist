@@ -633,3 +633,11 @@ BotTactics.ZoneFill.MaxEvictPerSweep = 15
 #        1 = a random bot whose level changes by 2 or more (bracket re-level) gets a playerbots teleport
 #        scheduled in 5-60 s so it relocates to a spot for its new level.
 BotTactics.ZoneFill.RelevelTeleport = 1
+
+#
+#    BotTactics.QuestDropRate
+#        Description: Multiplier for quest-only loot (items that drop only while you have the quest).
+#                     The core's Rate.Drop.Item.* rates are per quality and would also multiply white junk.
+#        Default:     1 (stock); chance is capped at 100%
+
+BotTactics.QuestDropRate = 1

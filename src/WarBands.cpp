@@ -61,6 +61,7 @@
 #include "TravelMgr.h"
 
 #include <algorithm>
+#include <mutex>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -280,6 +281,16 @@ namespace
     std::unordered_map<uint64, uint64> g_playerCooldown;    // player raw guid -> no hunt before
     std::unordered_map<uint64, uint64> g_playerDiedToBand;  // player raw guid -> time of death
     std::unordered_set<uint64> g_memberSet;                 // raw guids of all band members
+    std::mutex g_activeLock;                                 // guards g_activeSet (read from map threads)
+    std::unordered_set<uint64> g_activeSet;
+    // War-band members are always active (else bands far from real players crawl and every hunt times out).
+    bool ForceActiveHook(Player* bot)
+    {
+        if (!bot)
+            return false;
+        std::lock_guard<std::mutex> lock(g_activeLock);
+        return g_activeSet.count(bot->GetGUID().GetRawValue()) != 0;
+    }
     std::vector<RealPlayerInfo> g_realPlayers;              // snapshot of the last sweep
     uint32 g_formedTotal = 0, g_huntsTotal = 0, g_killsTotal = 0;
 
@@ -307,6 +318,8 @@ namespace
         for (auto const& [id, b] : g_bands)
             for (ObjectGuid const& g : b.members)
                 g_memberSet.insert(g.GetRawValue());
+        std::lock_guard<std::mutex> lock(g_activeLock);  // copy for map threads (PlayerbotAI::forceActiveHook)
+        g_activeSet = g_memberSet;
     }
 
     uint32 TotalMembers()
@@ -1664,6 +1677,8 @@ public:
         g_now += diff;
         if (!g_loaded)
             LoadConfig();
+        if (!PlayerbotAI::forceActiveHook)
+            PlayerbotAI::forceActiveHook = &ForceActiveHook;
         if (!g_notoLoaded && cfg.notoEnable)
             LoadNotoriety();
         if (!g_enabled)
