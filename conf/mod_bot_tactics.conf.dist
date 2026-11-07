@@ -286,7 +286,8 @@ BotTactics.Debug = 0
 #
 #    BotTactics.Arena.TargetMode
 #        Description: Arena focus-target rule for bots with "bt pvp" on (global or bench pvpMask).
-#                     0 = healer first (original arena coordination), 1 = composition-aware
+#                     0 = healer first (original arena coordination), 2 = armor first (squishiest,
+#                     DPS before healer on ties, + execute), 1 = composition-aware
 #                     (vs a healer comp kill a DPS, hit the healer only below ArenaCoord.HealerLowPct,
 #                     execute any enemy below ArenaCoord.ExecutePct). Bots without the feature follow
 #                     ArenaCoord.TargetMode from playerbots.conf (default 0).
