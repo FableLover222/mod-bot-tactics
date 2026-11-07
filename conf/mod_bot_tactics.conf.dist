@@ -578,6 +578,67 @@ BotTactics.Warband.Notoriety.MaxLevelBonus = 8
 BotTactics.Warband.Notoriety.IlvlPerTier = 5
 BotTactics.Warband.Notoriety.DeathTierLoss = 1
 
+#    BotTactics.Warband.Team.Enable
+#        1 = an engaged band fights as a team (below); 0 = old behaviour (everyone on the hunted player).
+#        Re-evaluated every FocusEvalMs (the coordinator ticks once a second, so values below 1000 act as 1000):
+#        - Prey group: the hunted player, his group members within PreyRadius yards of him, and any enemy player
+#          (or pet owner) hitting a band member. Band vs band: the other band's members.
+#        - Focus (team kill target): lowest score = HP% + 12 per armor class (cloth 0 .. plate 36) + 0.3/yard;
+#          anyone at or below ExecutePct HP comes first; turtled targets (Divine Shield, Ice Block, Hand of
+#          Protection, Deterrence, Cloak of Shadows, Dispersion) never; the prey healer only at or below
+#          HealerFocusPct HP, when no other prey member is within 30 yd of him, or when he is alone. The current
+#          focus is kept unless another scores SwitchMargin lower (no flip-flop). Every non-healer member attacks it;
+#          bt pvp uses it as kill target (kill-window stun chain, damage discipline on breakable CC).
+#        - HealerCc: up to HealerCcBots members (closest with a BotTactics.Pvp.Chain.Cc.<Class> list) chain CC the
+#          prey healer while the focus is at or below HealerCcPct HP, one CC at a time, DR-aware, on the band's own
+#          CC timeline (BotTactics.Pvp.Chain.Enable must be 1; Chain.Enable = 0 falls back to one healer CC per
+#          window with BotTactics.Pvp.HealerCc.<Class>).
+#        - Peel: when a prey member hits (or casts at) the band healer, the closest non-healer member casts the
+#          first usable BotTactics.Warband.Team.Peel.<Class> spell on it (its target stays the focus).
+#        - Opener: on engage rogues (Stealth) and cat druids (Prowl) go stealthed and open from stealth; for
+#          OpenerMs the stun chain may start on the focus at any HP.
+#        - Boost: keep the class "boost" strategy (offensive cooldowns on a player target) on for members.
+#        - Retreat: after RetreatMinFightMs, when RetreatDead members (or the band healer) are dead and the focus
+#          is above RetreatFocusPct HP, or the band's average HP is below RetreatBandPct while the prey's is above
+#          RetreatPreyPct: the band stops attacking, the leader runs RetreatYards away from the prey, the band
+#          rests BandRestMin minutes and may hunt the same player again after that (the player's notoriety rises:
+#          he survived). Logged as "[Warband] #N ... retreats (...)".
+#        Debug lines ("#N focus -> ...", "prey healer ... controlled by ...", "... peels", "opener: ...") with
+#        BotTactics.Debug = 1; bt pvp's own [BT] lines show the casts.
+BotTactics.Warband.Team.Enable = 1
+BotTactics.Warband.Team.FocusEvalMs = 1000
+BotTactics.Warband.Team.ExecutePct = 30
+BotTactics.Warband.Team.HealerFocusPct = 40
+BotTactics.Warband.Team.SwitchMargin = 15
+BotTactics.Warband.Team.PreyRadius = 50
+BotTactics.Warband.Team.HealerCc = 1
+BotTactics.Warband.Team.HealerCcBots = 2
+BotTactics.Warband.Team.HealerCcPct = 80
+BotTactics.Warband.Team.Peel = 1
+BotTactics.Warband.Team.Opener = 1
+BotTactics.Warband.Team.OpenerMs = 6000
+BotTactics.Warband.Team.Boost = 1
+BotTactics.Warband.Team.Retreat = 1
+BotTactics.Warband.Team.RetreatDead = 2
+BotTactics.Warband.Team.RetreatFocusPct = 50
+BotTactics.Warband.Team.RetreatBandPct = 30
+BotTactics.Warband.Team.RetreatPreyPct = 60
+BotTactics.Warband.Team.RetreatYards = 80
+BotTactics.Warband.Team.RetreatMinFightMs = 5000
+
+#    BotTactics.Warband.Team.Peel.<Class>
+#        Peel spells per class (playerbots spell names, first usable wins; range, DR and AoE geometry checked).
+BotTactics.Warband.Team.Peel.Warrior = "concussion blow, intimidating shout, hamstring"
+BotTactics.Warband.Team.Peel.Paladin = "hammer of justice, repentance"
+BotTactics.Warband.Team.Peel.Hunter = "scatter shot, intimidation, concussive shot, wing clip"
+BotTactics.Warband.Team.Peel.Rogue = "kidney shot, gouge, blind"
+BotTactics.Warband.Team.Peel.Priest = "psychic horror, psychic scream"
+BotTactics.Warband.Team.Peel.DeathKnight = "chains of ice, hungering cold"
+BotTactics.Warband.Team.Peel.Shaman = "frost shock, hex"
+BotTactics.Warband.Team.Peel.Mage = "deep freeze, frost nova, polymorph, cone of cold"
+BotTactics.Warband.Team.Peel.Warlock = "death coil, shadowfury, fear"
+BotTactics.Warband.Team.Peel.Druid = "bash, maim, cyclone, entangling roots"
+
 ###################################################################################################
 #    ZONE FILL
 #

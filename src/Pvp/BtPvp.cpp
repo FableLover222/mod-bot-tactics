@@ -3,6 +3,7 @@
  */
 
 #include "BtPvp.h"
+#include "BtTeam.h"
 
 #include "Event.h"
 #include "Item.h"
@@ -20,6 +21,7 @@
 #include "WorldSession.h"
 #include "Log.h"
 #include "Battleground.h"
+#include "ObjectAccessor.h"
 #include "GameTime.h"
 #include "Spell.h"
 #include "Value/ArenaCoordValues.h"
@@ -319,13 +321,39 @@ namespace
         return best;
     }
 
+    Player* TeamUnit(Player* bot, uint64 raw)
+    {
+        return raw ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(raw)) : nullptr;  // map-local lookup
+    }
+
+    // War-band (chain off): the prey healer, for the members the coordinator allowed to CC it.
+    Player* BandHealerCcCandidate(Player* bot, BtPvp::Settings const& s, Unit*& kill)
+    {
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
+        if (!team || !BtTeam::Contains(team->ccBots, bot->GetGUID().GetRawValue()))
+            return nullptr;
+        kill = TeamUnit(bot, team->focus);
+        if (!kill || !kill->IsAlive() || kill->GetHealthPct() > std::max(s.healerCcPct, team->healerCcPct))
+            return nullptr;
+        Player* healer = TeamUnit(bot, team->healer);
+        if (!healer || healer == kill || !healer->IsAlive() || !bot->IsValidAttackTarget(healer) ||
+            bot->GetDistance(healer) > HEALER_CC_SCAN_RANGE || HealerLockedOut(healer) ||
+            !bot->IsWithinLOSInMap(healer))
+            return nullptr;
+        if (ClaimActive(healer) || BtPvp::TeammateCastingCcOn(bot, healer))
+            return nullptr;
+        return healer;
+    }
+
     // Shared precondition of trigger and action: returns the healer to CC (and the kill target), or nullptr.
     Player* HealerCcCandidate(PlayerbotAI* ai, Player* bot, Unit*& kill)
     {
         kill = nullptr;
         BtPvp::Settings const& s = BtPvp::Get();
-        if (!s.healerCcEnable || !bot->InArena() || ArenaKillTargetValue::IsHealerSpec(bot))
+        if (!s.healerCcEnable || ArenaKillTargetValue::IsHealerSpec(bot))
             return nullptr;
+        if (!bot->InArena())
+            return BandHealerCcCandidate(bot, s, kill);
         Battleground* bg = bot->GetBattleground();
         if (!bg)
             return nullptr;
@@ -403,8 +431,22 @@ namespace BtPvp
 
     bool TeammateCastingCcOn(Player* bot, Unit* target)
     {
-        Battleground* bg = bot->GetBattleground();
-        return bg && ::TeammateCastingCcOn(bg, bot, target);
+        if (Battleground* bg = bot->GetBattleground())
+            return ::TeammateCastingCcOn(bg, bot, target);
+        // War-band: the other band members.
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
+        if (!team)
+            return false;
+        for (uint64 raw : team->members)
+        {
+            Player* p = raw != bot->GetGUID().GetRawValue() ? TeamUnit(bot, raw) : nullptr;
+            if (!p)
+                continue;
+            Spell* sp = p->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (sp && sp->m_targets.GetUnitTargetGUID() == target->GetGUID() && ::IsCcSpell(sp->GetSpellInfo()))
+                return true;
+        }
+        return false;
     }
 
     // Default: never feed a stun into an instant break (bench v2: rogues/paladins lost damage doing it).
@@ -424,8 +466,8 @@ bool BtKillWindowTrigger::IsActive()
     BtPvp::Settings const& s = BtPvp::Get();
     if (!s.killWindowEnable)
         return false;
-    // Arena with chaining on: "bt cc chain" owns the kill-target stuns (team-timed).
-    if (s.chainEnable && bot->InArena())
+    // Arena / engaged war-band with chaining on: "bt cc chain" owns the kill-target stuns (team-timed).
+    if (s.chainEnable && (bot->InArena() || BtTeam::Get(bot)))
         return false;
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     if (!t || t->GetHealthPct() > s.killWindowPct)
@@ -585,6 +627,74 @@ bool BtBreakCcAction::Execute(Event /*event*/)
     return false;
 }
 
+namespace
+{
+    // War-band peel: the attacker of our healer, if this bot is the designated peeler and it is still peelable.
+    Player* PeelCandidate(Player* bot)
+    {
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);  // peeler set only with Team.Peel = 1
+        if (!team || !team->peelTarget || team->peeler != bot->GetGUID().GetRawValue())
+            return nullptr;
+        Player* t = TeamUnit(bot, team->peelTarget);
+        if (!t || !t->IsAlive() || !bot->IsValidAttackTarget(t) || BtPvp::IsControlled(t) ||
+            ArenaKillTargetValue::HasTurtleAura(t) || ClaimActive(t))
+            return nullptr;
+        return t;
+    }
+
+    char const* PickPeel(PlayerbotAI* ai, Names const& list, Unit* target, bool verbose)
+    {
+        Player* b = ai->GetBot();
+        for (std::string const& entry : list)
+        {
+            char const* name = entry.c_str();
+            uint32 id = SpellIdOf(ai, name);
+            SpellInfo const* info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+            if (!info || b->HasSpellCooldown(id))
+                continue;
+            bool geo = GeometryOk(b, info, target, nullptr);
+            bool dr = DrAllows(target, id);
+            bool can = geo && dr && ai->CanCastSpell(name, target);  // CanCastSpell last: it builds a Spell
+            if (verbose)
+                LOG_INFO("module", "[BT]   {} peel '{}': id={} geo={} drOk={} canCast={} dist={:.1f}", b->GetName(), name,
+                         id, geo, dr, can, b->GetDistance(target));
+            if (can)
+                return name;
+        }
+        return nullptr;
+    }
+}
+
+bool BtPeelHealerTrigger::IsActive()
+{
+    Player* t = PeelCandidate(bot);
+    if (!t)
+        return false;
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+    return lists && PickPeel(botAI, ClassList(lists->peel, bot->getClass()), t, false);
+}
+
+bool BtPeelHealerAction::Execute(Event /*event*/)
+{
+    Player* t = PeelCandidate(bot);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
+    if (!t || !lists)
+        return false;
+    bool dbg = BtPvp::Get().debug;
+    char const* name = PickPeel(botAI, ClassList(lists->peel, bot->getClass()), t, dbg);
+    // Victim untouched (stays on the band focus); selection put back even when the cast fails.
+    ObjectGuid sel = bot->GetTarget();
+    bool ok = name && botAI->CastSpell(name, t);
+    if (bot->GetTarget() != sel)
+        bot->SetSelection(sel);
+    if (ok)
+        ClaimHealer(t, bot);  // same 2 s claim table: no second peel on it while this one is in flight
+    if (dbg)
+        LOG_INFO("module", "[BT] {} peels {} off the band healer: {} -> {}", bot->GetName(), t->GetName(),
+                 name ? name : "none castable", ok ? "cast" : "failed");
+    return ok;
+}
+
 float BtSuppressStockBreakMultiplier::GetValue(Action* action)
 {
     std::string const& name = action->getName();
@@ -601,6 +711,8 @@ void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
 {
     triggers.push_back(new TriggerNode("bt cc break", {NextAction("bt break cc", ACTION_EMERGENCY + 2)}));
     triggers.push_back(new TriggerNode("bt peel self", {NextAction("bt escape cc", ACTION_EMERGENCY - 5)}));
+    // War-band: protect the band healer (above the kill-window stun: a dead healer loses the fight).
+    triggers.push_back(new TriggerNode("bt peel healer", {NextAction("bt peel healer", ACTION_INTERRUPT + 4)}));
     triggers.push_back(new TriggerNode("bt kill window", {NextAction("bt stun target", ACTION_INTERRUPT + 2)}));
     // Above normal damage, below the kill-window stun (direct kill pressure) and the escape/break emergencies.
     triggers.push_back(new TriggerNode("bt healer cc window", {NextAction("bt cc healer", ACTION_INTERRUPT + 1)}));

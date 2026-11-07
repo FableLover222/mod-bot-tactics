@@ -19,6 +19,11 @@
  * once it is <= KillWindowPct HP or while it is already controlled; the off target (enemy healer, else the
  * other enemy) gets the CC chain (BotTactics.Pvp.Chain.Cc.*) while the kill target is <= HealerCcPct HP.
  *
+ * War-bands (BtTeam.h): an engaged band's members share one timeline keyed "band:<id>" (top bit + band id);
+ * the kill target is the band focus published by the coordinator, the off target the prey group's healer,
+ * CC'd only by the members the coordinator allows (BotTactics.Warband.Team.HealerCcBots); during the opener
+ * window the stun chain may start on the focus at any HP.
+ *
  * Damage discipline: "bt no damage on breakable cc" zeroes damage spells / melee whose target is in a
  * damage-breakable CC (Polymorph, Blind, Gouge, Sap, Repentance, Fear, Hex, Freezing Trap/Arrow, Scatter...),
  * AoE damage with such a target nearby; "bt target in cc" -> "bt leave cc target" moves the bot (and its pet)
@@ -67,6 +72,8 @@ namespace BtCcChain
               bool offTarget, Decision& out);
     // Arena decision: kill-target stun chain or off-target CC chain, whichever is due first.
     bool DecideArena(PlayerbotAI* ai, Player* bot, BtPvp::SpellLists const& lists, Decision& out);
+    // Arena (above) or engaged war-band member (band focus = kill target, prey healer = off target).
+    bool Decide(PlayerbotAI* ai, Player* bot, BtPvp::SpellLists const& lists, Decision& out);
     // Cast + claim + debug line. 'tag' names the caller in the log.
     bool Cast(PlayerbotAI* ai, Player* bot, Decision const& d, char const* tag);
 

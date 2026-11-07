@@ -29,6 +29,10 @@
  *                                          duel/BG kill-window stun against CC already on the target.
  *   bt target in cc -> bt leave cc target : victim in a damage-breakable CC -> kill target / stop attacking;
  *                                          multiplier "bt no damage on breakable cc" zeroes such damage.
+ *   bt peel healer  -> bt peel healer   : war-band only (BtTeam.h): the member the coordinator picked as peeler
+ *                                          casts the first usable BotTactics.Warband.Team.Peel.<Class> spell on
+ *                                          the prey member attacking the band healer (victim unchanged).
+ *   War-bands also use the CC chain / kill-window / healer-CC logic with the band focus as kill target.
  *
  * Per-class spell lists (BotTactics.Pvp.Stun.<Class> / BotTactics.Pvp.Escape.<Class>) and the per-behaviour
  * switches (BotTactics.Pvp.KillWindow/Peel/CcBreak.Enable) come from the config, live with .reload config.
@@ -87,6 +91,8 @@ namespace BtPvp
         // CC chain (BotTactics.Pvp.Chain.Stun/Cc.<Class>): stuns for the kill target, CC for the off target.
         std::array<std::vector<std::string>, CLASS_SLOTS> chainStun;
         std::array<std::vector<std::string>, CLASS_SLOTS> chainCc;
+        // War-band peel (BotTactics.Warband.Team.Peel.<Class>): stun/snare/fear on a prey member hitting our healer.
+        std::array<std::vector<std::string>, CLASS_SLOTS> peel;
     };
     std::shared_ptr<SpellLists const> GetSpellLists();
     void SetSpellLists(std::shared_ptr<SpellLists const> lists);
@@ -133,6 +139,20 @@ class BtHealerCcWindowTrigger : public Trigger
 public:
     BtHealerCcWindowTrigger(PlayerbotAI* ai) : Trigger(ai, "bt healer cc window", 1) {}
     bool IsActive() override;
+};
+
+class BtPeelHealerTrigger : public Trigger
+{
+public:
+    BtPeelHealerTrigger(PlayerbotAI* ai) : Trigger(ai, "bt peel healer", 1) {}
+    bool IsActive() override;
+};
+
+class BtPeelHealerAction : public Action
+{
+public:
+    BtPeelHealerAction(PlayerbotAI* ai) : Action(ai, "bt peel healer") {}
+    bool Execute(Event event) override;
 };
 
 class BtStunTargetAction : public Action
@@ -203,11 +223,13 @@ public:
         creators["bt healer cc window"] = &BtTriggerContext::healer_cc_window;
         creators["bt cc chain"] = &BtTriggerContext::cc_chain;
         creators["bt target in cc"] = &BtTriggerContext::target_in_cc;
+        creators["bt peel healer"] = &BtTriggerContext::peel_healer;
     }
 
 private:
     static Trigger* cc_chain(PlayerbotAI* ai) { return new BtCcChainTrigger(ai); }
     static Trigger* target_in_cc(PlayerbotAI* ai) { return new BtTargetInCcTrigger(ai); }
+    static Trigger* peel_healer(PlayerbotAI* ai) { return new BtPeelHealerTrigger(ai); }
     static Trigger* healer_cc_window(PlayerbotAI* ai) { return new BtHealerCcWindowTrigger(ai); }
     static Trigger* kill_window(PlayerbotAI* ai) { return new BtKillWindowTrigger(ai); }
     static Trigger* peel_self(PlayerbotAI* ai) { return new BtPeelSelfTrigger(ai); }
@@ -225,11 +247,13 @@ public:
         creators["bt cc healer"] = &BtActionContext::cc_healer;
         creators["bt chain cc"] = &BtActionContext::chain_cc;
         creators["bt leave cc target"] = &BtActionContext::leave_cc_target;
+        creators["bt peel healer"] = &BtActionContext::peel_healer;
     }
 
 private:
     static Action* chain_cc(PlayerbotAI* ai) { return new BtChainCcAction(ai); }
     static Action* leave_cc_target(PlayerbotAI* ai) { return new BtLeaveCcTargetAction(ai); }
+    static Action* peel_healer(PlayerbotAI* ai) { return new BtPeelHealerAction(ai); }
     static Action* cc_healer(PlayerbotAI* ai) { return new BtCcHealerAction(ai); }
     static Action* stun_target(PlayerbotAI* ai) { return new BtStunTargetAction(ai); }
     static Action* escape_cc(PlayerbotAI* ai) { return new BtEscapeCcAction(ai); }

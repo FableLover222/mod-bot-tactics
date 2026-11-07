@@ -26,11 +26,25 @@
  *     Player::GiveLevel, so neither the bot's own level-up handler (teleport for level) nor the
  *     OnPlayerLevelChanged hooks (level-bracket reset, zone fill relocation) pull it out of the band - and their
  *     gear is re-rolled by PlayerbotFactory::AutoGear with the random-bot ilvl ceiling raised by T * IlvlPerTier.
+ *   - Team play (BotTactics.Warband.Team.*), engaged bands, every second: prey group = targets + the prey player's
+ *     group within PreyRadius + any enemy player hitting a member. Focus = best score (HP% + armor class + a little
+ *     distance; execute range first; turtled never; the healer only when low / exposed), kept unless another is
+ *     SwitchMargin better. Non-healers attack the focus. The prey healer is controlled by up to HealerCcBots members
+ *     through the bt pvp CC chain; a prey member hitting the band healer is peeled by one member; rogues / cat
+ *     druids open from stealth and the stun chain may open on the focus during OpenerMs; "boost" is kept on.
+ *     Retreat when RetreatDead members (or the healer) are dead while the focus is above RetreatFocusPct, or the
+ *     band is below RetreatBandPct while the prey is above RetreatPreyPct. The plan reaches bt pvp on the map
+ *     threads through BtTeam (Pvp/BtTeam.h: guid snapshot under a mutex).
  */
 
 #include "BotTactics.h"
+#include "Pvp/BtPvp.h"
+#include "Pvp/BtTeam.h"
 
 #include "CharacterCache.h"
+#include "GameTime.h"
+#include "Spell.h"
+#include "SpellInfo.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Config.h"
@@ -59,8 +73,10 @@
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
 #include "TravelMgr.h"
+#include "Value/ArenaCoordValues.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <cmath>
 #include <deque>
@@ -113,6 +129,30 @@ namespace
         uint32 maxLevelBonus = 8;  // hard cap 8 (owner rule: never more than 8 levels above the player)
         uint32 ilvlPerTier = 5;
         uint32 deathTierLoss = 1;
+        // team play of an engaged band (BotTactics.Warband.Team.*)
+        struct Team
+        {
+            bool enable = true;
+            uint32 focusEvalMs = 1000;
+            float executePct = 30.0f;
+            float healerFocusPct = 40.0f;  // the prey healer becomes the focus only at/below this (or when exposed)
+            float switchMargin = 15.0f;    // hysteresis: a new focus must score this much better
+            float preyRadius = 50.0f;      // prey group = target + his group members within this of him
+            bool healerCc = true;
+            uint32 healerCcBots = 2;
+            float healerCcPct = 80.0f;
+            bool peel = true;
+            bool opener = true;
+            uint32 openerMs = 6000;
+            bool boost = true;
+            bool retreat = true;
+            uint32 retreatDead = 2;
+            float retreatFocusPct = 50.0f;
+            float retreatBandPct = 30.0f;
+            float retreatPreyPct = 60.0f;
+            float retreatYards = 80.0f;
+            uint32 retreatMinFightMs = 5000;
+        } team;
     };
 
     Config cfg;
@@ -195,6 +235,30 @@ namespace
         c.maxLevelBonus = std::min<uint32>(8, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxLevelBonus", 8));
         c.ilvlPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.IlvlPerTier", 5);
         c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
+        {
+            auto& t = c.team;
+            std::string const p = "BotTactics.Warband.Team.";
+            t.enable = sConfigMgr->GetOption<bool>(p + "Enable", true);
+            t.focusEvalMs = std::max<uint32>(250, sConfigMgr->GetOption<uint32>(p + "FocusEvalMs", 1000));
+            t.executePct = sConfigMgr->GetOption<float>(p + "ExecutePct", 30.0f);
+            t.healerFocusPct = sConfigMgr->GetOption<float>(p + "HealerFocusPct", 40.0f);
+            t.switchMargin = sConfigMgr->GetOption<float>(p + "SwitchMargin", 15.0f);
+            t.preyRadius = sConfigMgr->GetOption<float>(p + "PreyRadius", 50.0f);
+            t.healerCc = sConfigMgr->GetOption<bool>(p + "HealerCc", true);
+            t.healerCcBots = std::min<uint32>(5, sConfigMgr->GetOption<uint32>(p + "HealerCcBots", 2));
+            t.healerCcPct = sConfigMgr->GetOption<float>(p + "HealerCcPct", 80.0f);
+            t.peel = sConfigMgr->GetOption<bool>(p + "Peel", true);
+            t.opener = sConfigMgr->GetOption<bool>(p + "Opener", true);
+            t.openerMs = sConfigMgr->GetOption<uint32>(p + "OpenerMs", 6000);
+            t.boost = sConfigMgr->GetOption<bool>(p + "Boost", true);
+            t.retreat = sConfigMgr->GetOption<bool>(p + "Retreat", true);
+            t.retreatDead = std::max<uint32>(1, sConfigMgr->GetOption<uint32>(p + "RetreatDead", 2));
+            t.retreatFocusPct = sConfigMgr->GetOption<float>(p + "RetreatFocusPct", 50.0f);
+            t.retreatBandPct = sConfigMgr->GetOption<float>(p + "RetreatBandPct", 30.0f);
+            t.retreatPreyPct = sConfigMgr->GetOption<float>(p + "RetreatPreyPct", 60.0f);
+            t.retreatYards = sConfigMgr->GetOption<float>(p + "RetreatYards", 80.0f);
+            t.retreatMinFightMs = sConfigMgr->GetOption<uint32>(p + "RetreatMinFightMs", 5000);
+        }
         cfg = std::move(c);
         if (!g_loaded)
             g_enabled = cfg.enable;
@@ -210,6 +274,14 @@ namespace
                  "deathTierLoss={}",
                  cfg.notoEnable, cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus, cfg.ilvlPerTier,
                  cfg.deathTierLoss);
+        LOG_INFO("module",
+                 "[Warband] team config: enable={} focusEval={}ms execute={}% healerFocus={}% margin={} healerCc={} "
+                 "(bots {}, focus<={}%) peel={} opener={}({}ms) boost={} retreat={} (dead {}, focus>{}%, band<{}% vs "
+                 "prey>{}%, {} yd)",
+                 cfg.team.enable, cfg.team.focusEvalMs, cfg.team.executePct, cfg.team.healerFocusPct,
+                 cfg.team.switchMargin, cfg.team.healerCc, cfg.team.healerCcBots, cfg.team.healerCcPct, cfg.team.peel,
+                 cfg.team.opener, cfg.team.openerMs, cfg.team.boost, cfg.team.retreat, cfg.team.retreatDead,
+                 cfg.team.retreatFocusPct, cfg.team.retreatBandPct, cfg.team.retreatPreyPct, cfg.team.retreatYards);
     }
 
     // ------------------------------------------------------------------------------------------------ state
@@ -259,6 +331,17 @@ namespace
         uint64 lastFlagMs = 0;
         // notoriety: members already empowered (at most once per member per band)
         std::set<ObjectGuid> empowered;
+        // team play (engaged): focus with hysteresis, prey healer control, peel, opener, retreat
+        ObjectGuid focus;
+        uint64 nextFocusEvalMs = 0;
+        uint64 engagedAtMs = 0;
+        bool openerDone = false;
+        uint64 openerUntilGameMs = 0;
+        ObjectGuid preyHealer;
+        std::vector<ObjectGuid> ccBots;
+        ObjectGuid peeler;
+        ObjectGuid peelTarget;
+        uint64 retreatUntilMs = 0;
         // health
         uint64 wipedSinceMs = 0;
         uint64 leaderDeadSinceMs = 0;
@@ -586,6 +669,11 @@ namespace
         // defend themselves through normal combat. ResetStrategies() on release restores it.
         if (ai->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
             ai->ChangeStrategy("-pvp", BOT_STATE_NON_COMBAT);
+        // Offensive cooldowns: the class "boost" strategies fire on a player "current target" (set on engage).
+        // Default on for most bots; make sure (warrior / DK have no "boost" strategy).
+        if (cfg.team.enable && cfg.team.boost && p->getClass() != CLASS_WARRIOR &&
+            p->getClass() != CLASS_DEATH_KNIGHT && !ai->HasStrategy("boost", BOT_STATE_COMBAT))
+            ai->ChangeStrategy("+boost", BOT_STATE_COMBAT);
         if (cfg.useBtPvp && !b.overridden.count(p->GetGUID()) && BotTactics::GetPvpOverride(p->GetGUID()) < 0)
         {
             BotTactics::SetPvpOverride(p->GetGUID(), 1);
@@ -811,6 +899,7 @@ namespace
         LOG_INFO("module", "[Warband] #{} {} dissolved in {} ({} members, {} min old): {}", b.id, TeamName(b.team),
                  ZoneName(b.zoneId), uint32(b.members.size()), uint32((g_now - b.bornMs) / MINUTE / IN_MILLISECONDS),
                  reason);
+        BtTeam::Withdraw(id);
         g_bands.erase(id);
         RebuildMemberSet();
     }
@@ -1170,6 +1259,17 @@ namespace
     {
         if (b.state != BandState::Hunting)
             return;
+        // Team plan off (map threads stop seeing a focus within the next bot update).
+        BtTeam::Withdraw(b.id);
+        b.focus = ObjectGuid::Empty;
+        b.preyHealer = ObjectGuid::Empty;
+        b.peeler = ObjectGuid::Empty;
+        b.peelTarget = ObjectGuid::Empty;
+        b.ccBots.clear();
+        b.nextFocusEvalMs = 0;
+        b.engagedAtMs = 0;
+        b.openerDone = false;
+        b.openerUntilGameMs = 0;
         if (!b.targetPlayer.IsEmpty())
         {
             g_playerCooldown[b.targetPlayer.GetRawValue()] =
@@ -1305,7 +1405,420 @@ namespace
         p->SetSelection(victim->GetGUID());
         ai->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(victim);
         ai->ChangeEngine(BOT_STATE_COMBAT);
+        // Stealthed (opener): no auto attack, the class AI opens from stealth (Cheap Shot / Ambush / Pounce).
+        if (p->HasStealthAura())
+            return;
         p->Attack(victim, p->IsWithinMeleeRange(victim) || !PlayerbotAI::IsRanged(p));
+    }
+
+    // ------------------------------------------------------------------------------------------------ team play
+    // Engaged bands (BotTactics.Warband.Team.*), world thread, every FAST_TICK_MS: prey group, team focus with
+    // hysteresis, prey-healer control (CC chain via bt pvp), peel for the band healer, opener, retreat. The plan
+    // is published to the members' map threads through BtTeam (guids only).
+    uint64 GameMs() { return uint64(GameTime::GetGameTimeMS().count()); }
+
+    bool HasClassList(std::array<std::vector<std::string>, BtPvp::CLASS_SLOTS> const& lists, Player* p)
+    {
+        uint8 cls = p->getClass();
+        return cls < lists.size() && !lists[cls].empty();
+    }
+
+    // Enemy players the band fights: its targets (prey player / enemy band), the prey player's group members
+    // within PreyRadius of him, and any enemy player (or the owner of an enemy pet) hitting a member.
+    std::vector<Player*> CollectPrey(Band& b, Player* tp, std::vector<Player*> const& enemies,
+                                     std::vector<Player*> const& own)
+    {
+        std::vector<Player*> prey;
+        uint32 mapId = own.front()->GetMapId();
+        auto add = [&](Player* e)
+        {
+            if (e && e->IsInWorld() && e->IsAlive() && e->GetMapId() == mapId && !e->IsGameMaster() &&
+                e->GetTeamId() != b.team && std::find(prey.begin(), prey.end(), e) == prey.end())
+                prey.push_back(e);
+        };
+        for (Player* e : enemies)
+            add(e);
+        if (!b.targetPlayer.IsEmpty() && tp)
+            if (Group* g = tp->GetGroup())
+                for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                    if (Player* m = ref->GetSource())
+                        if (m != tp && m->IsInWorld() && m->GetMapId() == tp->GetMapId() &&
+                            m->GetExactDist(tp) <= cfg.team.preyRadius)
+                            add(m);
+        for (Player* p : own)
+            for (Unit* a : p->getAttackers())
+                if (a)
+                    add(a->GetCharmerOrOwnerPlayerOrPlayerItself());
+        return prey;
+    }
+
+    float MinDistTo(std::vector<Player*> const& own, Unit* u)
+    {
+        float best = 1e9f;
+        for (Player* p : own)
+            best = std::min(best, p->GetExactDist(u));
+        return best;
+    }
+
+    // A healer without another prey member within 30 yd: alone, nobody to peel for him.
+    bool Exposed(Player* h, std::vector<Player*> const& prey)
+    {
+        for (Player* e : prey)
+            if (e != h && e->GetExactDist(h) <= 30.0f)
+                return false;
+        return true;
+    }
+
+    // Lower is better. Squishy and low first (cloth +0 .. plate +36), a little distance, execute range far ahead.
+    // Not eligible: turtled (Divine Shield, Ice Block, Hand of Protection, Deterrence, Cloak of Shadows,
+    // Dispersion), or the healer while he is neither low, exposed, nor the only prey.
+    float FocusScore(Player* e, Player* ref, std::vector<Player*> const& prey, bool& eligible)
+    {
+        float hp = e->GetHealthPct();
+        eligible = !ArenaKillTargetValue::HasTurtleAura(e);
+        if (eligible && prey.size() > 1 && ArenaKillTargetValue::IsHealerSpec(e))
+            eligible = hp <= cfg.team.healerFocusPct || hp <= cfg.team.executePct || Exposed(e, prey);
+        float s = hp + float(ArenaKillTargetValue::SquishRank(e->getClass())) * 12.0f + ref->GetExactDist(e) * 0.3f;
+        if (hp <= cfg.team.executePct)
+            s -= 1000.0f;
+        return s;
+    }
+
+    std::string NameOf(ObjectGuid g)
+    {
+        if (g.IsEmpty())
+            return "-";
+        if (Player* p = ObjectAccessor::FindPlayer(g))
+            return p->GetName();
+        return g.ToString();
+    }
+
+    void EvaluateTeam(Band& b, Player* leader, std::vector<Player*> const& prey, std::vector<Player*> const& own,
+                      Player* cur)
+    {
+        float reach = 2.0f * cfg.engageYards;
+        std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+
+        // 1. Focus (hysteresis: keep the current one unless the best is SwitchMargin better; execute wins).
+        Player* best = nullptr;
+        float bestS = 1e9f, curS = 1e9f;
+        bool curOk = false;
+        for (Player* e : prey)
+        {
+            if (MinDistTo(own, e) > reach)
+                continue;
+            bool eligible = false;
+            float s = FocusScore(e, leader, prey, eligible);
+            if (!eligible)
+                continue;
+            if (e == cur)
+            {
+                curS = s;
+                curOk = true;
+            }
+            if (s < bestS)
+            {
+                bestS = s;
+                best = e;
+            }
+        }
+        Player* pick = (curOk && best != cur && bestS > curS - cfg.team.switchMargin) ? cur : best;
+        ObjectGuid newFocus = pick ? pick->GetGUID() : ObjectGuid::Empty;
+        if (newFocus != b.focus)
+            Dbg(Acore::StringFormat("#{} focus -> {} ({:.0f}%{}{}) [was {}]", b.id, pick ? pick->GetName() : "-",
+                                    pick ? pick->GetHealthPct() : 0.0f,
+                                    pick && ArenaKillTargetValue::IsHealerSpec(pick) ? ", healer" : "",
+                                    pick && pick->GetHealthPct() <= cfg.team.executePct ? ", execute" : "",
+                                    NameOf(b.focus)));
+        b.focus = newFocus;
+
+        // 2. Prey healer to control (not the focus), and the members allowed to CC it (stable selection).
+        Player* healer = nullptr;
+        float hd = 1e9f;
+        for (Player* e : prey)
+            if (e != pick && ArenaKillTargetValue::IsHealerSpec(e) && leader->GetExactDist(e) < hd)
+            {
+                hd = leader->GetExactDist(e);
+                healer = e;
+            }
+        b.preyHealer = healer ? healer->GetGUID() : ObjectGuid::Empty;
+        std::vector<ObjectGuid> oldCc = b.ccBots;
+        b.ccBots.clear();
+        if (cfg.team.healerCc && healer && lists)
+        {
+            std::vector<std::pair<float, Player*>> cands;
+            for (Player* p : own)
+            {
+                if (IsHealer(p) || !HasClassList(lists->chainCc, p))
+                    continue;
+                float d = p->GetExactDist(healer);
+                if (std::find(oldCc.begin(), oldCc.end(), p->GetGUID()) != oldCc.end())
+                    d -= 15.0f;
+                cands.emplace_back(d, p);
+            }
+            std::sort(cands.begin(), cands.end(),
+                      [](auto const& x, auto const& y) { return x.first < y.first; });
+            for (size_t i = 0; i < cands.size() && i < cfg.team.healerCcBots; ++i)
+                b.ccBots.push_back(cands[i].second->GetGUID());
+        }
+        if (b.ccBots != oldCc && !b.ccBots.empty())
+        {
+            std::string names;
+            for (ObjectGuid const& g : b.ccBots)
+                names += (names.empty() ? "" : ", ") + NameOf(g);
+            Dbg(Acore::StringFormat("#{} prey healer {} ({:.0f}%), controlled by {}", b.id, healer->GetName(),
+                                    healer->GetHealthPct(), names));
+        }
+
+        // 3. Peel: a prey member hitting (or casting a harmful spell at) a band healer.
+        ObjectGuid oldPeeler = b.peeler, oldPeelTarget = b.peelTarget;
+        b.peeler = ObjectGuid::Empty;
+        b.peelTarget = ObjectGuid::Empty;
+        if (cfg.team.peel && lists)
+        {
+            Player* attacker = nullptr;
+            Player* ownHealer = nullptr;
+            float ad = 1e9f;
+            for (Player* h : own)
+            {
+                if (!IsHealer(h))
+                    continue;
+                for (Player* e : prey)
+                {
+                    bool onHealer = e->GetVictim() == h;
+                    for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                    {
+                        Spell* sp = onHealer ? nullptr : e->GetCurrentSpell(type);
+                        if (sp && sp->m_targets.GetUnitTargetGUID() == h->GetGUID() && !sp->GetSpellInfo()->IsPositive())
+                            onHealer = true;
+                    }
+                    if (onHealer && e->GetExactDist(h) < ad)
+                    {
+                        ad = e->GetExactDist(h);
+                        attacker = e;
+                        ownHealer = h;
+                    }
+                }
+            }
+            if (attacker)
+            {
+                Player* peeler = nullptr;
+                float pd = 1e9f;
+                for (Player* p : own)
+                {
+                    if (IsHealer(p) || !HasClassList(lists->peel, p))
+                        continue;
+                    float d = p->GetExactDist(attacker);
+                    if (std::find(b.ccBots.begin(), b.ccBots.end(), p->GetGUID()) != b.ccBots.end())
+                        d += 10.0f;  // the healer controllers have their own job
+                    if (p->GetGUID() == oldPeeler)
+                        d -= 10.0f;
+                    if (d < pd)
+                    {
+                        pd = d;
+                        peeler = p;
+                    }
+                }
+                if (peeler)
+                {
+                    b.peeler = peeler->GetGUID();
+                    b.peelTarget = attacker->GetGUID();
+                    if (b.peeler != oldPeeler || b.peelTarget != oldPeelTarget)
+                        Dbg(Acore::StringFormat("#{} {} is on our healer {} ({:.0f}%): {} peels", b.id,
+                                                attacker->GetName(), ownHealer->GetName(), ownHealer->GetHealthPct(),
+                                                peeler->GetName()));
+                }
+            }
+        }
+    }
+
+    void PublishTeam(Band const& b, std::vector<Player*> const& prey)
+    {
+        BtTeam::Info info;
+        info.bandId = b.id;
+        info.focus = b.focus.GetRawValue();
+        info.healer = cfg.team.healerCc ? b.preyHealer.GetRawValue() : 0;
+        info.peelTarget = b.peelTarget.GetRawValue();
+        info.peeler = b.peeler.GetRawValue();
+        info.openerUntilMs = b.openerUntilGameMs;
+        info.healerCcPct = cfg.team.healerCcPct;
+        for (ObjectGuid const& g : b.ccBots)
+            info.ccBots.push_back(g.GetRawValue());
+        for (ObjectGuid const& g : b.members)
+            info.members.push_back(g.GetRawValue());
+        for (Player* e : prey)
+            info.prey.push_back(e->GetGUID().GetRawValue());
+        BtTeam::Publish(std::move(info));
+    }
+
+    // Stealth classes go in stealthed (rogue: Stealth, cat druid: Prowl) and open with their stun.
+    void Opener(Band& b, std::vector<Player*> const& own)
+    {
+        for (Player* p : own)
+        {
+            if (p->IsInCombat() || p->HasStealthAura() || IsHealer(p))
+                continue;
+            char const* spell = nullptr;
+            if (p->getClass() == CLASS_ROGUE)
+                spell = "stealth";
+            else if (p->getClass() == CLASS_DRUID && p->GetShapeshiftForm() == FORM_CAT)
+                spell = "prowl";
+            PlayerbotAI* ai = spell ? GET_PLAYERBOT_AI(p) : nullptr;
+            if (!ai || !ai->HasSpell(spell))
+                continue;
+            bool ok = ai->CastSpell(spell, p);
+            Dbg(Acore::StringFormat("#{} opener: {} {} -> {}", b.id, p->GetName(), spell, ok ? "stealthed" : "failed"));
+        }
+    }
+
+    // Disengage when the fight is lost: 2+ dead (or the healer dead) while the focus is still healthy, or the
+    // band is low while the prey is not. Returns true when the band retreated (the hunt is over).
+    bool TryRetreat(Band& b, Player* leader, std::vector<Player*> const& prey, std::vector<Player*> const& own,
+                    Player* focus)
+    {
+        if (!cfg.team.retreat || g_now - b.engagedAtMs < cfg.team.retreatMinFightMs)
+            return false;
+        uint32 dead = 0;
+        bool healerDead = false;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+                if (!p->IsAlive())
+                {
+                    ++dead;
+                    healerDead |= IsHealer(p);
+                }
+        float focusHp = focus ? focus->GetHealthPct() : 100.0f;
+        float bandAvg = 0.0f, preyAvg = 0.0f;
+        for (Player* p : own)
+            bandAvg += p->GetHealthPct();
+        bandAvg /= float(own.size());
+        for (Player* e : prey)
+            preyAvg += e->GetHealthPct();
+        preyAvg = prey.empty() ? 0.0f : preyAvg / float(prey.size());
+
+        std::string why;
+        if ((dead >= cfg.team.retreatDead || healerDead) && focusHp > cfg.team.retreatFocusPct)
+            why = Acore::StringFormat("{} dead{}, focus {} still at {:.0f}%", dead, healerDead ? " incl. the healer" : "",
+                                      focus ? focus->GetName() : "-", focusHp);
+        else if (!prey.empty() && bandAvg < cfg.team.retreatBandPct && preyAvg > cfg.team.retreatPreyPct)
+            why = Acore::StringFormat("band at {:.0f}% average vs prey at {:.0f}%", bandAvg, preyAvg);
+        if (why.empty())
+            return false;
+
+        // Away from the prey's centre.
+        float cx = 0.0f, cy = 0.0f;
+        for (Player* e : prey)
+        {
+            cx += e->GetPositionX();
+            cy += e->GetPositionY();
+        }
+        float dx = 0.0f, dy = 0.0f, len = 0.0f;
+        if (!prey.empty())
+        {
+            cx /= float(prey.size());
+            cy /= float(prey.size());
+            dx = leader->GetPositionX() - cx;
+            dy = leader->GetPositionY() - cy;
+            len = std::sqrt(dx * dx + dy * dy);
+        }
+        if (len < 1.0f)
+        {
+            float o = leader->GetOrientation() + 3.14159265f;
+            dx = std::cos(o);
+            dy = std::sin(o);
+            len = 1.0f;
+        }
+        float x = leader->GetPositionX() + dx / len * cfg.team.retreatYards;
+        float y = leader->GetPositionY() + dy / len * cfg.team.retreatYards;
+        float z = leader->GetPositionZ();
+        leader->UpdateGroundPositionZ(x, y, z);
+        uint32 mapId = leader->GetMapId();
+        ObjectGuid preyGuid = b.targetPlayer;
+
+        LOG_INFO("module", "[Warband] #{} {} retreats ({}), {} member(s) alive; leader {} runs {:.0f} yd away",
+                 b.id, TeamName(b.team), why, uint32(own.size()), leader->GetName(), cfg.team.retreatYards);
+        EndHunt(b, "retreat: " + why, false);  // Resting for BandRestMin; an engaged prey survived it
+        if (!preyGuid.IsEmpty())  // may be hunted again once the band has rested
+            g_playerCooldown[preyGuid.GetRawValue()] = g_now + uint64(cfg.bandRestMin) * MINUTE * IN_MILLISECONDS;
+
+        for (Player* p : own)
+        {
+            PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+            if (!ai || !p->IsAlive())
+                continue;
+            p->AttackStop();
+            p->SetSelection(ObjectGuid::Empty);
+            ai->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+            ai->ChangeEngine(BOT_STATE_NON_COMBAT);
+        }
+        if (leader->IsAlive())
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+            {
+                ai->rpgInfo.ChangeToGoGrind(WorldPosition(mapId, x, y, z));
+                if (ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+                    ai->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);
+            }
+        b.retreatUntilMs = g_now + 30 * IN_MILLISECONDS;
+        return true;
+    }
+
+    void TeamTick(Band& b, Player* leader, Player* tp, std::vector<Player*> const& enemies,
+                  std::vector<Player*> const& own)
+    {
+        if (!b.engagedAtMs)
+            b.engagedAtMs = g_now;
+        std::vector<Player*> prey = CollectPrey(b, tp, enemies, own);
+        float reach = 2.0f * cfg.engageYards;
+
+        bool publish = false;
+        if (!b.openerDone)
+        {
+            b.openerDone = true;
+            if (cfg.team.opener)
+            {
+                b.openerUntilGameMs = GameMs() + cfg.team.openerMs;
+                Opener(b, own);
+            }
+            publish = true;
+        }
+
+        Player* focus = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus);
+        bool focusOk = focus && std::find(prey.begin(), prey.end(), focus) != prey.end() &&
+                       !ArenaKillTargetValue::HasTurtleAura(focus) && MinDistTo(own, focus) <= reach;
+        if (!focusOk || g_now >= b.nextFocusEvalMs)
+        {
+            b.nextFocusEvalMs = g_now + cfg.team.focusEvalMs;
+            EvaluateTeam(b, leader, prey, own, focusOk ? focus : nullptr);
+            focus = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus);
+            if (TryRetreat(b, leader, prey, own, focus))
+                return;
+            publish = true;
+        }
+        if (publish)
+            PublishTeam(b, prey);
+
+        // Every non-healer on the focus (else the closest attackable prey in reach); healers keep healing.
+        for (Player* p : own)
+        {
+            if (IsHealer(p))
+                continue;
+            Player* victim = focus && p->GetExactDist(focus) <= reach ? focus : nullptr;
+            if (!victim)
+            {
+                float bd = reach;
+                for (Player* e : prey)
+                    if (!ArenaKillTargetValue::HasTurtleAura(e) && p->GetExactDist(e) <= bd)
+                    {
+                        bd = p->GetExactDist(e);
+                        victim = e;
+                    }
+            }
+            if (!victim)
+                continue;
+            if (!p->IsValidAttackTarget(victim) && cfg.flagTarget)
+                FlagPlayer(victim);
+            AttackWith(p, victim);
+        }
     }
 
     // Hunting bands: steering and engagement (every FAST_TICK_MS).
@@ -1448,6 +1961,9 @@ namespace
             return;
         }
 
+        if (cfg.team.enable)
+            return TeamTick(b, leader, tp, enemies, own);
+
         // Engaged: every alive member attacks directly (healers keep healing).
         for (Player* p : own)
         {
@@ -1582,6 +2098,16 @@ namespace
                 }
                 break;
             case BandState::Resting:
+                if (b.retreatUntilMs && g_now >= b.retreatUntilMs)
+                {
+                    b.retreatUntilMs = 0;  // got away: the leader goes back to levelling
+                    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+                    {
+                        ai->rpgInfo.ChangeToIdle();
+                        if (!ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+                            ai->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
+                    }
+                }
                 if (g_now >= b.restUntilMs)
                     b.state = BandState::Roaming;
                 break;
@@ -1653,6 +2179,66 @@ namespace
             }
         }
         return best;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- BtTeam store
+// Written by the coordinator (world thread), read by bt pvp on map threads: one immutable snapshot per band,
+// swapped under the mutex; readers keep their shared_ptr while they use it.
+namespace BtTeam
+{
+    namespace
+    {
+        std::mutex g_teamLock;
+        std::unordered_map<uint32, std::shared_ptr<Info const>> g_teamByBand;
+        std::unordered_map<uint64, uint32> g_teamByMember;
+        std::atomic<uint32> g_teamCount{0};  // lock-free "no band engaged" fast path for every bot
+
+        void EraseMembersLocked(uint32 bandId)
+        {
+            for (auto it = g_teamByMember.begin(); it != g_teamByMember.end();)
+                it = it->second == bandId ? g_teamByMember.erase(it) : std::next(it);
+        }
+    }
+
+    std::shared_ptr<Info const> Get(Player* bot)
+    {
+        if (!bot || g_teamCount.load(std::memory_order_relaxed) == 0)
+            return nullptr;
+        uint64 me = bot->GetGUID().GetRawValue();
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        auto m = g_teamByMember.find(me);
+        if (m == g_teamByMember.end())
+            return nullptr;
+        auto b = g_teamByBand.find(m->second);
+        return b == g_teamByBand.end() ? nullptr : b->second;
+    }
+
+    void Publish(Info info)
+    {
+        auto snap = std::make_shared<Info const>(std::move(info));
+        std::shared_ptr<Info const> old;  // released outside the lock
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        EraseMembersLocked(snap->bandId);
+        for (uint64 m : snap->members)
+            g_teamByMember[m] = snap->bandId;
+        std::shared_ptr<Info const>& slot = g_teamByBand[snap->bandId];
+        old = std::move(slot);
+        slot = std::move(snap);
+        g_teamCount.store(uint32(g_teamByBand.size()), std::memory_order_relaxed);
+    }
+
+    void Withdraw(uint32 bandId)
+    {
+        std::shared_ptr<Info const> old;
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        auto it = g_teamByBand.find(bandId);
+        if (it == g_teamByBand.end())
+            return;
+        old = std::move(it->second);
+        g_teamByBand.erase(it);
+        EraseMembersLocked(bandId);
+        g_teamCount.store(uint32(g_teamByBand.size()), std::memory_order_relaxed);
     }
 }
 
@@ -1756,6 +2342,9 @@ public:
             }
             else if (b.targetBand)
                 target = Acore::StringFormat("band #{}{}", b.targetBand, b.engaged ? " (engaged)" : "");
+            if (b.engaged && !b.focus.IsEmpty())
+                target += Acore::StringFormat(" focus {}{}", NameOf(b.focus),
+                                              b.preyHealer.IsEmpty() ? "" : ", cc " + NameOf(b.preyHealer));
             std::string where = l && me && l->GetMapId() == me->GetMapId()
                                     ? Acore::StringFormat(", {:.0f} yd from you", me->GetExactDist(l))
                                     : "";

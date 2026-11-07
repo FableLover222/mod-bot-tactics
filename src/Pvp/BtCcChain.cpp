@@ -4,6 +4,7 @@
 
 #include "BtCcChain.h"
 #include "BtPvp.h"
+#include "BtTeam.h"
 
 #include "AttackAction.h"
 #include "Battleground.h"
@@ -185,8 +186,13 @@ namespace
     std::unordered_map<uint64, Timeline> g_timelines;
     uint64 g_lastPruneMs = 0;
 
+    // Arena: map id + instance id. War-band member (engaged band): "band:<id>" (top bit set, cannot collide
+    // with a map key), so the band's members share one timeline wherever they stand.
     uint64 KeyOf(Player* bot)
     {
+        if (!bot->InArena())
+            if (std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot))
+                return (1ULL << 63) | team->bandId;
         Map* m = bot->GetMap();
         return m ? (uint64(m->GetId()) << 32) | m->GetInstanceId() : 0;
     }
@@ -212,10 +218,11 @@ namespace
 
     bool GetClaim(Player* bot, Unit* enemy, Claim& out)
     {
+        uint64 key = KeyOf(bot);  // outside the timeline lock (may take the team lock)
         std::lock_guard<std::mutex> guard(g_timelineLock);
         uint64 now = NowMs();
         PruneLocked(now);
-        auto t = g_timelines.find(KeyOf(bot));
+        auto t = g_timelines.find(key);
         if (t == g_timelines.end())
             return false;
         t->second.touchedMs = now;
@@ -228,18 +235,20 @@ namespace
 
     void PutClaim(Player* bot, Unit* enemy, Claim const& claim)
     {
+        uint64 key = KeyOf(bot);
         std::lock_guard<std::mutex> guard(g_timelineLock);
         uint64 now = NowMs();
         PruneLocked(now);
-        Timeline& t = g_timelines[KeyOf(bot)];
+        Timeline& t = g_timelines[key];
         t.touchedMs = now;
         t.claims[enemy->GetGUID().GetRawValue()] = claim;
     }
 
     void DropTimeline(Player* bot)
     {
+        uint64 key = KeyOf(bot);
         std::lock_guard<std::mutex> guard(g_timelineLock);
-        g_timelines.erase(KeyOf(bot));
+        g_timelines.erase(key);
     }
 
     // ---- current CC on a unit: live auras + a teammate's pending claim ---------------------------------
@@ -335,9 +344,39 @@ namespace
 
     bool IsEnemyUnit(Player* bot, Unit* u) { return u && u != bot && u->IsAlive() && bot->IsValidAttackTarget(u); }
 
+    Player* TeamUnit(Player* bot, uint64 raw)
+    {
+        return raw ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(raw)) : nullptr;  // map-local lookup
+    }
+
+    // War-band: the band focus first, else the closest prey member not in a breakable CC.
+    Unit* BandAlternativeTarget(Player* bot, BtTeam::Info const& team, Unit* avoid)
+    {
+        Unit* kill = TeamUnit(bot, team.focus);
+        if (kill && kill != avoid && IsEnemyUnit(bot, kill) && !BtCcChain::UnderBreakableCc(kill))
+            return kill;
+        Unit* best = nullptr;
+        float bestDist = ALT_TARGET_SCAN;
+        for (uint64 raw : team.prey)
+        {
+            Player* p = TeamUnit(bot, raw);
+            if (!p || p == avoid || !IsEnemyUnit(bot, p))
+                continue;
+            float d = bot->GetDistance(p);
+            if (d >= bestDist || BtCcChain::UnderBreakableCc(p))
+                continue;
+            best = p;
+            bestDist = d;
+        }
+        return best;
+    }
+
     // Not in a breakable CC, alive, attackable: the kill target first, else the closest such enemy player.
     Unit* AlternativeTarget(PlayerbotAI* ai, Player* bot, Unit* avoid)
     {
+        if (!bot->InArena())
+            if (std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot))
+                return BandAlternativeTarget(bot, *team, avoid);
         Unit* kill = ai->GetAiObjectContext()->GetValue<Unit*>("arena kill target")->Get();
         if (kill && kill != avoid && IsEnemyUnit(bot, kill) && !BtCcChain::UnderBreakableCc(kill))
             return kill;
@@ -512,6 +551,51 @@ namespace BtCcChain
         return true;
     }
 
+    // War-band: kill target = the band focus (coordinator), off target = the prey group's healer, CC'd only by
+    // the members the coordinator allowed (ccBots). Opener window: the stun chain may start at any HP.
+    bool DecideBand(PlayerbotAI* ai, Player* bot, BtPvp::SpellLists const& lists, BtTeam::Info const& team,
+                    Decision& out)
+    {
+        BtPvp::Settings const& s = BtPvp::Get();
+        if (!s.chainEnable || ArenaKillTargetValue::IsHealerSpec(bot))
+            return false;
+        Unit* kill = TeamUnit(bot, team.focus);
+        if (!kill || !IsEnemyUnit(bot, kill))
+            return false;
+
+        uint8 cls = bot->getClass();
+        Decision a, b;
+        bool hasA = false, hasB = false;
+
+        bool opener = NowMs() < team.openerUntilMs;
+        Names const& stuns = ClassNames(lists.chainStun, cls);
+        if (s.killWindowEnable && !stuns.empty() &&
+            (opener || kill->GetHealthPct() <= s.killWindowPct || LiveCc(kill, false).remainingMs > 0) &&
+            BtPvp::StunStartAllowed(bot, kill))
+            hasA = Pick(ai, bot, kill, stuns, nullptr, false, a);
+
+        Names const& ccs = ClassNames(lists.chainCc, cls);
+        if (team.healer && team.healer != team.focus && !ccs.empty() &&
+            BtTeam::Contains(team.ccBots, bot->GetGUID().GetRawValue()) &&
+            (opener || kill->GetHealthPct() <= team.healerCcPct))
+            if (Player* off = TeamUnit(bot, team.healer))
+                if (IsEnemyUnit(bot, off) && bot->GetDistance(off) <= OFF_TARGET_SCAN)
+                    hasB = Pick(ai, bot, off, ccs, kill, true, b);
+
+        if (!hasA && !hasB)
+            return false;
+        out = (hasA && (!hasB || a.prevRemainingMs < b.prevRemainingMs)) ? a : b;
+        return true;
+    }
+
+    bool Decide(PlayerbotAI* ai, Player* bot, BtPvp::SpellLists const& lists, Decision& out)
+    {
+        if (bot->InArena())
+            return DecideArena(ai, bot, lists, out);
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
+        return team && DecideBand(ai, bot, lists, *team, out);
+    }
+
     bool Cast(PlayerbotAI* ai, Player* bot, Decision const& d, char const* tag)
     {
         if (!d.target || !d.spell)
@@ -566,7 +650,7 @@ namespace BtCcChain
 bool BtCcChainTrigger::IsActive()
 {
     BtPvp::Settings const& s = BtPvp::Get();
-    if (!s.chainEnable || !bot->InArena())
+    if (!s.chainEnable || (!bot->InArena() && !BtTeam::Get(bot)))
         return false;
     uint64 now = NowMs();
     uint64 me = bot->GetGUID().GetRawValue();
@@ -577,7 +661,7 @@ bool BtCcChainTrigger::IsActive()
     t_cache.bot = me;
     t_cache.ms = now;
     t_cache.lists = lists;
-    t_cache.ok = lists && BtCcChain::DecideArena(botAI, bot, *lists, t_cache.d);
+    t_cache.ok = lists && BtCcChain::Decide(botAI, bot, *lists, t_cache.d);
     return t_cache.ok;
 }
 
@@ -591,7 +675,7 @@ bool BtChainCcAction::Execute(Event /*event*/)
         t_cache.bot = me;
         t_cache.ms = now;
         t_cache.lists = BtPvp::GetSpellLists();
-        t_cache.ok = t_cache.lists && BtCcChain::DecideArena(botAI, bot, *t_cache.lists, t_cache.d);
+        t_cache.ok = t_cache.lists && BtCcChain::Decide(botAI, bot, *t_cache.lists, t_cache.d);
     }
     if (!t_cache.ok)
         return false;
@@ -603,7 +687,7 @@ bool BtChainCcAction::Execute(Event /*event*/)
 
 bool BtTargetInCcTrigger::IsActive()
 {
-    if (!BtPvp::Get().chainEnable || !bot->InArena())
+    if (!BtPvp::Get().chainEnable || (!bot->InArena() && !BtTeam::Get(bot)))
         return false;
     Unit* v = bot->GetVictim();
     if (v && BtCcChain::UnderBreakableCc(v))
@@ -667,7 +751,10 @@ bool BtLeaveCcTargetAction::Execute(Event /*event*/)
 
 float BtNoDamageOnBreakableCcMultiplier::GetValue(Action* action)
 {
-    if (!BtPvp::Get().chainEnable || !bot->InArena())
+    if (!BtPvp::Get().chainEnable)
+        return 1.0f;
+    std::shared_ptr<BtTeam::Info const> team;
+    if (!bot->InArena() && !(team = BtTeam::Get(bot)))
         return 1.0f;
     bool melee = dynamic_cast<AttackAction*>(action) != nullptr;
     CastSpellAction* cast = melee ? nullptr : dynamic_cast<CastSpellAction*>(action);
@@ -688,6 +775,19 @@ float BtNoDamageOnBreakableCcMultiplier::GetValue(Action* action)
     if (onCcd)
         return 0.0f;
     // AoE damage: skip it while an enemy in a breakable CC stands near us or near the AoE's target.
+    if (team)  // war-band: the prey group
+    {
+        for (uint64 raw : team->prey)
+        {
+            Player* p = TeamUnit(bot, raw);
+            if (!p || !p->IsAlive())
+                continue;
+            bool nearby = bot->IsWithinDist(p, AOE_BREAK_RADIUS) || (t && t->IsWithinDist(p, AOE_BREAK_RADIUS));
+            if (nearby && BtCcChain::UnderBreakableCc(p))
+                return 0.0f;
+        }
+        return 1.0f;
+    }
     Battleground* bg = bot->GetBattleground();
     if (!bg)
         return 1.0f;
