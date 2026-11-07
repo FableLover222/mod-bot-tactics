@@ -234,6 +234,12 @@ namespace BotTactics
     }
 
     void ClearPvpOverrides() { g_overrides.clear(); }
+
+    int GetPvpOverride(ObjectGuid guid)
+    {
+        auto it = g_overrides.find(guid.GetRawValue());
+        return it == g_overrides.end() ? -1 : it->second;
+    }
 }
 
 class BotTacticsWorld : public WorldScript

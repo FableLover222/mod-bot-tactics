@@ -326,3 +326,95 @@ BotTactics.Debug = 0
 #        Default:     1
 
 BotTactics.Arena.TargetMode = 1
+
+###################################################################################################
+#    WAR-BANDS (world PvP hunting groups)
+#
+#    Random bots of both factions sometimes form small groups in an outdoor zone where a real player
+#    is online. The leader keeps levelling (grind / new rpg), the others follow it. Now and then a band
+#    hunts an enemy real player (and his group) or an enemy band nearby. Never in cities, sanctuaries,
+#    instances, battlegrounds, Playerbots.PvpProhibitedZoneIds/AreaIds or the ZoneBlacklist below.
+#    Only random bots are used (no addclass/alt bots, no bots with a real master, none in BG/LFG/queue).
+#    Commands (GM): .warband status | on | off | form | hunt | disband [all]
+#
+#    BotTactics.Warband.Enable
+#        1 = on. Live switch: .warband on|off (off dissolves every band).
+BotTactics.Warband.Enable = 0
+
+#    BotTactics.Warband.SweepMs
+#        Coordinator period (formation, upkeep, hunt decisions). Hunting bands are steered every second.
+BotTactics.Warband.SweepMs = 5000
+
+#    BotTactics.Warband.BandSize / MinLevel / LevelRange / GatherRadius
+#        Wanted members per band (3-5; a band forms with at least 3). Bots below MinLevel never join.
+#        Members are within LevelRange levels of the leader, and the leader within LevelRange of a real
+#        player in the zone (of the enemy faction when there is one). Members are taken within
+#        GatherRadius yards of the leader and walk to it (follow).
+BotTactics.Warband.BandSize = 5
+BotTactics.Warband.MinLevel = 10
+BotTactics.Warband.LevelRange = 3
+BotTactics.Warband.GatherRadius = 200
+
+#    BotTactics.Warband.GatherTeleportYards
+#        Members farther than this from the leader at formation are teleported next to it. 0 = never.
+BotTactics.Warband.GatherTeleportYards = 0
+
+#    BotTactics.Warband.FormIntervalSec / FormChancePct
+#        Per zone with a real player: every FormIntervalSec (randomised +-50%) each faction forms a band
+#        with FormChancePct percent chance (if enough idle bots are around).
+BotTactics.Warband.FormIntervalSec = 120
+BotTactics.Warband.FormChancePct = 50
+
+#    BotTactics.Warband.MaxBots / MaxBandsPerZone
+#        Total bots in all bands; bands per zone and faction.
+BotTactics.Warband.MaxBots = 200
+BotTactics.Warband.MaxBandsPerZone = 2
+
+#    BotTactics.Warband.LifetimeMin / LifetimeMax
+#        A band lives a random number of minutes in this range, then dissolves (a running fight ends
+#        first). It also dissolves when the leader logs out / changes map, after a 3-minute wipe, with
+#        fewer than 3 members, or after 5 minutes without a real player in its zone. Members straying
+#        more than 400 yd from the leader are dropped.
+BotTactics.Warband.LifetimeMin = 20
+BotTactics.Warband.LifetimeMax = 60
+
+#    BotTactics.Warband.HuntRadius / HuntEvalSec / HuntChancePct / BandVsBandPct
+#        Every HuntEvalSec (+-50%) a roaming band looks for an enemy real player within HuntRadius yards
+#        of its leader and commits with HuntChancePct percent chance. With no player around it looks for
+#        an enemy band with BandVsBandPct percent chance (then HuntChancePct again).
+BotTactics.Warband.HuntRadius = 300
+BotTactics.Warband.HuntEvalSec = 20
+BotTactics.Warband.HuntChancePct = 35
+BotTactics.Warband.BandVsBandPct = 30
+
+#    BotTactics.Warband.MaxLevelGap / MaxLevelGapBelow
+#        A player is hunted only if his level is at most MaxLevelGap above and at most MaxLevelGapBelow
+#        below the band's average level (bands: average levels within MaxLevelGap).
+BotTactics.Warband.MaxLevelGap = 3
+BotTactics.Warband.MaxLevelGapBelow = 5
+
+#    BotTactics.Warband.TargetCooldownMin / BandRestMin / HuntTimeoutSec / EngageYards
+#        A hunted player is left alone by all bands for TargetCooldownMin minutes (and 10 minutes after he
+#        died to a band). After a fight a band rests BandRestMin minutes. A hunt is abandoned after
+#        HuntTimeoutSec (doubled while the fight is on) or when the target gets 2*HuntRadius away, flies
+#        or enters a safe area. Within EngageYards of the target the whole band attacks it directly.
+BotTactics.Warband.TargetCooldownMin = 20
+BotTactics.Warband.BandRestMin = 5
+BotTactics.Warband.HuntTimeoutSec = 180
+BotTactics.Warband.EngageYards = 40
+
+#    BotTactics.Warband.FlagTarget / WarnTarget
+#        FlagTarget: when a band commits, the target and his group nearby get the PvP flag (the normal
+#        combat flag: it drops 5 minutes after the fight in friendly territory), otherwise unflagged
+#        players in their own territory cannot be attacked. The band members are flagged too.
+#        WarnTarget: real players of the target group get "A Horde war-band has spotted you!".
+BotTactics.Warband.FlagTarget = 1
+BotTactics.Warband.WarnTarget = 1
+
+#    BotTactics.Warband.UseBtPvp
+#        1 = band members use the "bt pvp" strategy in their PvP fights even when BotTactics.Pvp.Enable = 0.
+BotTactics.Warband.UseBtPvp = 1
+
+#    BotTactics.Warband.ZoneBlacklist
+#        Comma separated zone or area ids where bands never form or hunt, e.g. "12,40" (Elwynn, Westfall).
+BotTactics.Warband.ZoneBlacklist = ""
