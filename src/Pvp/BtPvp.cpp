@@ -467,6 +467,23 @@ bool BtCcHealerAction::Execute(Event /*event*/)
     return ok;
 }
 
+// Bench 2026-11-07: Arms warrior / Disc priest have no listed stun (Concussion Blow, Shockwave, Psychic
+// Horror are other specs' talents); without this check the kill-window trigger fired every tick and the
+// failing action cost the team (DiscArms mirror 4:12 with kill window, 10:6 without).
+bool BtStunTargetAction::isUseful()
+{
+    Unit* t = BtPvp::EnemyPlayerTarget(bot);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+    return t && lists && PickSpell(botAI, ClassList(lists->stun, bot->getClass()), t) != nullptr;
+}
+
+bool BtEscapeCcAction::isUseful()
+{
+    Unit* t = BtPvp::EnemyPlayerTarget(bot);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+    return t && lists && PickSpell(botAI, ClassList(lists->escape, bot->getClass()), t) != nullptr;
+}
+
 bool BtStunTargetAction::Execute(Event /*event*/)
 {
     Unit* t = BtPvp::EnemyPlayerTarget(bot);

@@ -117,6 +117,7 @@ class BtStunTargetAction : public Action
 public:
     BtStunTargetAction(PlayerbotAI* ai) : Action(ai, "bt stun target") {}
     bool Execute(Event event) override;
+    bool isUseful() override;  // only when a listed stun is actually castable (else the trigger wastes ticks)
 };
 
 class BtEscapeCcAction : public Action
@@ -124,6 +125,7 @@ class BtEscapeCcAction : public Action
 public:
     BtEscapeCcAction(PlayerbotAI* ai) : Action(ai, "bt escape cc") {}
     bool Execute(Event event) override;
+    bool isUseful() override;
 };
 
 class BtCcHealerAction : public Action
