@@ -240,9 +240,12 @@ namespace
         std::vector<uint32> ownHpAtPartnerDeath; // own HP% when a teammate died
         uint32 partnerHpSum = 0, partnerHpN = 0;
         uint64 lastCastMs = 0;
-        // between OnSpellPrepare and OnSpellCast of the same spell
+        // interrupt: snapshot taken in CanPrepare (before an instant Kick's effects run), consumed in OnSpellCast
         uint32 pendIntSpell = 0;
+        ObjectGuid pendIntCaster; // bot or its pet
         bool pendIntCasting = false;
+        uint64 pendIntMs = 0;
+        // dispel: between OnSpellPrepare and OnSpellCast of the same spell
         uint32 pendDispelSpell = 0;
         uint64 pendDispelMs = 0;
         // PvP-relevant spells known at match start (first ranks)
@@ -1042,18 +1045,50 @@ class BotTacticsTelemetrySpell : public AllSpellScript
 {
 public:
     BotTacticsTelemetrySpell()
-        : AllSpellScript("BotTacticsTelemetrySpell", {ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST})
+        : AllSpellScript("BotTacticsTelemetrySpell",
+                         {ALLSPELLHOOK_CAN_PREPARE, ALLSPELLHOOK_ON_PREPARE, ALLSPELLHOOK_ON_CAST})
     {
     }
 
-    // Before effects: was the interrupt's target casting; which dispel is in flight.
+    // Start of Spell::prepare, before anything runs. For instant spells OnSpellPrepare fires only after the
+    // cast (and its interrupt effect) already happened, so "was the target casting" must be read here.
+    // Observation only: always allows the cast.
+    bool CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEffect const* /*triggeredByAura*/) override
+    {
+        if (!g_live.load(std::memory_order_relaxed) || !spell)
+            return true;
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (!info || spell->IsTriggered() || !info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
+            return true;
+        Unit* caster = spell->GetCaster() ? spell->GetCaster()->ToUnit() : nullptr;
+        if (!caster)
+            return true;
+        int slot = SlotOf(caster);
+        if (slot < 0)
+            return true;
+        Unit* t = spell->m_targets.GetUnitTarget();
+        if (!t && targets)
+            t = targets->GetUnitTarget();
+        bool casting = t && t != caster && t->IsNonMeleeSpellCast(false, false, true);
+        LaneRec& L = g_lanes[slot / MAX_BOTS];
+        std::lock_guard<std::mutex> lk(L.mx);
+        if (!L.active)
+            return true;
+        BotRec& b = L.bots[slot % MAX_BOTS];
+        b.pendIntSpell = info->Id;
+        b.pendIntCaster = caster->GetGUID();
+        b.pendIntCasting = casting;
+        b.pendIntMs = NowMs();
+        return true;
+    }
+
+    // Which dispel is in flight.
     void OnSpellPrepare(Spell* spell, Unit* caster, SpellInfo const* info) override
     {
         if (!g_live.load(std::memory_order_relaxed) || !spell || !caster || !info)
             return;
-        bool interrupt = info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST);
         bool dispel = IsDispelSpell(info);
-        if (!interrupt && !dispel)
+        if (!dispel)
             return;
         int slot = SlotOf(caster);
         if (slot < 0)
@@ -1063,12 +1098,6 @@ public:
         if (!L.active)
             return;
         BotRec& b = L.bots[slot % MAX_BOTS];
-        if (interrupt)
-        {
-            Unit* t = spell->m_targets.GetUnitTarget();
-            b.pendIntSpell = info->Id;
-            b.pendIntCasting = t && t->IsNonMeleeSpellCast(false, false, true);
-        }
         if (dispel)
         {
             b.pendDispelSpell = info->Id;
@@ -1117,9 +1146,13 @@ public:
         if (info->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
         {
             ++b.intCasts;
-            if (b.pendIntSpell == info->Id && b.pendIntCasting)
+            // consume the CanPrepare snapshot of this very cast (same caster + spell, recent)
+            if (b.pendIntSpell == info->Id && b.pendIntCaster == caster->GetGUID() && b.pendIntCasting &&
+                now - b.pendIntMs < 5000)
                 ++b.intLanded;
             b.pendIntSpell = 0;
+            b.pendIntCaster.Clear();
+            b.pendIntCasting = false;
         }
         if (IsDispelSpell(info))
             ++b.dispelCasts;
