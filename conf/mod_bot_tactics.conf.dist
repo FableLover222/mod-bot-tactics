@@ -153,14 +153,21 @@ BotTactics.Gate.X = -9090.0
 BotTactics.Gate.Y = 395.0
 BotTactics.Gate.Z = 93.0
 
-#    BotTactics.Gate.RingMin / RingMax / RingMaxDz / RingAreas
-#        The crowd stands on up to 48 points RingMin-RingMax yd around the spot. A point is rejected if its
-#        ground is more than RingMaxDz yd above/below the spot or its area is not in RingAreas (comma
-#        separated area ids; empty = any area with the "allow duels" flag).
-BotTactics.Gate.RingMin = 5
-BotTactics.Gate.RingMax = 20
-BotTactics.Gate.RingMaxDz = 3.0
+#    BotTactics.Gate.RingMin / RingMax / RingMaxDz / RingAreas / RingPoints / SlotSpacing
+#        The crowd stands on up to RingPoints (16-200) validated points RingMin-RingMax yd around the spot
+#        (spread evenly over the ring area); duel slots are pairs of those points DuelGap yd apart. A point is
+#        rejected if its ground is more than RingMaxDz yd above/below the spot or its area is not in RingAreas
+#        (comma separated area ids; empty = any area with the "allow duels" flag) - this keeps the ring out of
+#        the city (1519) and the gate approach (1617). A new pair takes a slot whose centre is at least
+#        SlotSpacing yd from every other running duel (else the farthest one). Before 2026-11: 5-20 yd, 48
+#        points, no spacing (bots crowded at the gate). The log line "[GateDuels] ring: N validated points ..."
+#        shows the result; lower RingMax / raise RingMaxDz if too many points get rejected.
+BotTactics.Gate.RingMin = 12
+BotTactics.Gate.RingMax = 40
+BotTactics.Gate.RingMaxDz = 4.0
 BotTactics.Gate.RingAreas = "12"
+BotTactics.Gate.RingPoints = 72
+BotTactics.Gate.SlotSpacing = 16
 
 #    BotTactics.Gate.Crowd / Pairs
 #        Bots at the spot (duelists + spectators, 2-100) and duel pairs (at most Crowd / 2).
@@ -210,12 +217,13 @@ BotTactics.Gate.MaxFails = 2
 #    BotTactics.Gate.Leash / LeashDuel
 #        Yards from the spot before a bot is released and replaced (dueling bots and bots within 30 s
 #        after a duel get LeashDuel). Drifting idle bots are walked back to the ring first, then teleported.
-BotTactics.Gate.Leash = 40
-BotTactics.Gate.LeashDuel = 80
+#        Raised to at least RingMax + 15 (Leash) and Leash + 20 (LeashDuel).
+BotTactics.Gate.Leash = 60
+BotTactics.Gate.LeashDuel = 90
 
 #    BotTactics.Gate.RootSpectators / SpectatorStay
 #        How idle crowd bots are kept in place: root (1/0) and/or the playerbots "stay" strategy (1/0).
-#        Duelists are never held. Both are undone when a bot is released, on .gate off and on disable.
+#        Duelists are never held by these (only DuelPrep roots them until the duel starts). Both are undone when a bot is released, on .gate off and on disable.
 BotTactics.Gate.RootSpectators = 1
 BotTactics.Gate.SpectatorStay = 1
 
@@ -243,7 +251,7 @@ BotTactics.Gate.PlayerDuelTimeoutSecs = 300
 #        percent per tick) by an idle crowd bot of his level (+-LevelBand) that walks up to him. At most
 #        one challenge per CooldownSecs (also after any duel of his); the bot withdraws after WaitSecs.
 BotTactics.Gate.Challenge.Enable = 1
-BotTactics.Gate.Challenge.Range = 35
+BotTactics.Gate.Challenge.Range = 50
 BotTactics.Gate.Challenge.IdleSecs = 20
 BotTactics.Gate.Challenge.Chance = 10
 BotTactics.Gate.Challenge.CooldownSecs = 150
@@ -270,6 +278,77 @@ BotTactics.Gate.ReleaseCooldownSecs = 300
 #        when the pair splits or the bot is released. 0 = follow BotTactics.Pvp.Enable.
 BotTactics.Gate.UseBtPvp = 1
 
+#    BotTactics.Gate.GivePvpTrinket
+#        1 = every bot joining the gate crowd gets the best PvP medallion it can use (item_template rows with
+#        on-use spell 42292, usable by its race / class / level, highest item level first; looked up once)
+#        in a trinket slot, unless it already wears one. It goes into the empty trinket slot, else replaces the
+#        weaker trinket (moved to the bags, destroyed only if the bags are full). Bots below the lowest
+#        medallion level are skipped. "bt pvp" (bt break cc) uses it to break stuns / fears.
+BotTactics.Gate.GivePvpTrinket = 1
+
+#    BotTactics.Gate.Prep.Enable / PlayerDuels / Root / AcceptDelayMinMs / AcceptDelayMaxMs / MaxSecs
+#        Duel preparation (src/DuelPrep.cpp). Enable = 1: before a duel a bot dismounts, leaves vehicle /
+#        travel form, stands up (stops eating), is rooted in place (Root = 1, lifted the moment the duel
+#        starts) and casts its BotTactics.Gate.Prep.<Class> list, one cast per 250 ms tick, respecting GCD.
+#        - Gate bot-vs-bot: both bots prep on their slot (AI paused) and the challenge is only cast when both
+#          are done or after MaxSecs (1-20); "late:" entries are cast during the 3 s countdown.
+#        - A real player challenges a bot (PlayerDuels = 1: any playerbot, inside or outside the gate crowd):
+#          the bot's AI is paused, it preps and accepts itself after AcceptDelayMin-MaxMs (sooner, but not
+#          before Min, when its list is done), "late:" entries during the countdown. Below 90% health it
+#          declines like stock playerbots (unless the challenger is its master).
+#        - Gate challenger mode (a bot challenges a player): prep while the player decides.
+BotTactics.Gate.Prep.Enable = 1
+BotTactics.Gate.Prep.PlayerDuels = 1
+BotTactics.Gate.Prep.Root = 1
+BotTactics.Gate.Prep.AcceptDelayMinMs = 2000
+BotTactics.Gate.Prep.AcceptDelayMaxMs = 4000
+BotTactics.Gate.Prep.MaxSecs = 6
+
+#    BotTactics.Gate.Prep.<Class>
+#        Comma separated entries, tried in order. An entry is "spell a|spell b|..." (lowercase spell names as
+#        playerbots knows them; the first castable alternative is cast; the entry is skipped when any of its
+#        alternatives is already active on the bot) with optional parts:
+#          prefix late:    only during the countdown (shields with short duration, stealth)
+#          prefix nopet:   only when no pet is out (summons, call / revive pet)
+#          prefix mh:      only when the main hand weapon has no temporary enchant (shaman imbues)
+#          prefix action:  run a playerbots action instead of a spell (e.g. action:apply poison)
+#          suffix @1/2/3:  only for bots whose main talent tree is 1st / 2nd / 3rd (e.g. @3 or @1/2)
+#        Unknown / uncastable spells are skipped silently; a failing cast is retried once.
+BotTactics.Gate.Prep.Warrior = "battle stance@1/2, defensive stance@3, battle shout|commanding shout"
+BotTactics.Gate.Prep.Paladin = "devotion aura@1/2, retribution aura|devotion aura@3, blessing of kings|blessing of might|blessing of wisdom, seal of light|seal of wisdom|seal of righteousness@1, seal of vengeance|seal of righteousness@2, seal of command|seal of vengeance|seal of righteousness@3, late:sacred shield, late:divine plea@2/3"
+BotTactics.Gate.Prep.Hunter = "nopet:call pet|revive pet, aspect of the dragonhawk|aspect of the hawk|aspect of the monkey"
+BotTactics.Gate.Prep.Rogue = "action:apply poison, late:stealth"
+BotTactics.Gate.Prep.Priest = "power word: fortitude|prayer of fortitude, inner fire, shadowform@3, late:power word: shield"
+BotTactics.Gate.Prep.DeathKnight = "blood presence@1, frost presence@2, unholy presence@3, horn of winter, bone shield"
+BotTactics.Gate.Prep.Shaman = "lightning shield|water shield@1/2, water shield|lightning shield@3, mh:flametongue weapon|rockbiter weapon@1, mh:windfury weapon|flametongue weapon|rockbiter weapon@2, mh:earthliving weapon|flametongue weapon@3"
+BotTactics.Gate.Prep.Mage = "molten armor|mage armor|frost armor@1/2, ice armor|molten armor|frost armor@3, arcane intellect|arcane brilliance, late:ice barrier|mana shield"
+BotTactics.Gate.Prep.Warlock = "fel armor|demon armor|demon skin, nopet:summon felguard|summon felhunter|summon succubus|summon voidwalker|summon imp, soul link"
+BotTactics.Gate.Prep.Druid = "mark of the wild|gift of the wild, thorns, moonkin form@1, cat form@2, late:prowl@2"
+
+#    BotTactics.Gate.AntiStealth.Enable / Secs / <Class>
+#        When the duel starts and the opponent is stealthed / invisible and not detected by the bot (a rogue
+#        or druid opening from stealth), the bot runs its AntiStealth.<Class> list for up to Secs (3-120)
+#        seconds, ending 8 s after the opponent shows up. Same entry syntax as Prep.<Class>, plus:
+#          (no prefix)     keep it up: re-cast whenever it is missing (shields)
+#          prefix hit:     once, when the opener landed (opponent visible within 10 yd and attacking the bot or
+#                          the bot lost health) - spells needing a target are cast on the opponent
+#          prefix once:    at most once per duel
+#          prefix snared:  only while snared / rooted
+#        Spells aimed at a location (Flare) are cast at the bot's own position. Stunned bots cannot cast:
+#        breaking the stun with the PvP medallion is up to "bt pvp" (bt break cc, BotTactics.Pvp.TrinketPct;
+#        forced on for gate duelists by BotTactics.Gate.UseBtPvp).
+BotTactics.Gate.AntiStealth.Enable = 1
+BotTactics.Gate.AntiStealth.Secs = 30
+BotTactics.Gate.AntiStealth.Warrior = "hit:intimidating shout"
+BotTactics.Gate.AntiStealth.Paladin = "sacred shield, hit:divine protection, snared:hand of freedom"
+BotTactics.Gate.AntiStealth.Hunter = "flare, hit:deterrence|disengage"
+BotTactics.Gate.AntiStealth.Rogue = "hit:evasion"
+BotTactics.Gate.AntiStealth.Priest = "power word: shield, hit:psychic scream"
+BotTactics.Gate.AntiStealth.DeathKnight = "bone shield, hit:icebound fortitude"
+BotTactics.Gate.AntiStealth.Shaman = "lightning shield|water shield, hit:frost shock"
+BotTactics.Gate.AntiStealth.Mage = "ice barrier|mana shield, hit:frost nova, hit:blink"
+BotTactics.Gate.AntiStealth.Warlock = "hit:death coil|howl of terror"
+BotTactics.Gate.AntiStealth.Druid = "hit:barkskin"
 #    BotTactics.Gate.Ladder.Persist / StartRating / K
 #        Per-character wins / losses / streak and Elo rating (bots, and real players vs gate bots), kept
 #        in memory and written asynchronously to characters.mod_bot_tactics_gate_ladder (loaded once at
@@ -313,7 +392,8 @@ BotTactics.Pvp.StunIntoBreakBelowPct.Warlock = 0
 BotTactics.Pvp.StunIntoBreakBelowPct.Druid = 0
 
 #    BotTactics.Debug
-#        1 = log bt pvp decisions ([BT] lines in Server.log). Verbose.
+#        1 = log bt pvp decisions ([BT] lines in Server.log) and duel prep: one [DuelPrep] line per prep cast,
+#        anti-stealth action, accept, trinket equip and session end. Verbose.
 BotTactics.Debug = 0
 #
 #    BotTactics.Arena.TargetMode

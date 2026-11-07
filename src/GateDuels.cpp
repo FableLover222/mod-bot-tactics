@@ -28,6 +28,7 @@
  */
 
 #include "BotTactics.h"
+#include "DuelPrep.h"
 
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -89,13 +90,16 @@ namespace
         uint32 mapId = 0;
         float x = -9090.0f, y = 395.0f, z = 93.0f;
         std::unordered_set<uint32> ringAreas{12};
-        float ringMin = 5.0f, ringMax = 20.0f, maxDz = 3.0f;
+        float ringMin = 12.0f, ringMax = 40.0f, maxDz = 4.0f;
+        uint32 ringPoints = 72;
+        float slotSpacing = 16.0f; // min yards between the centres of two duels running at the same time
+        bool givePvpTrinket = true;
         uint32 crowd = 30, pairs = 8, levelBand = 3, minLevel = 10;
         float duelGap = 7.0f;
         uint32 restMinMs = 10000, restMaxMs = 30000, swapChance = 50;
         bool heal = true;
         uint32 acceptDelayMs = 1000, requestTimeoutMs = 15000, duelTimeoutMs = 120000, stallMs = 30000, maxFails = 2;
-        float leash = 40.0f, leashDuel = 80.0f;
+        float leash = 60.0f, leashDuel = 90.0f;
         bool rootSpectators = true, spectatorStay = true;
         bool emotes = true;
         uint32 emoteChance = 5;
@@ -103,7 +107,7 @@ namespace
         uint32 playerAcceptWaitMs = 30000, playerDuelTimeoutMs = 300000;
         bool playerAutoAccept = true;
         bool challengePlayer = true;
-        float challengeRange = 35.0f;
+        float challengeRange = 50.0f;
         uint32 challengeIdleMs = 20000, challengeChance = 10, challengeCooldownMs = 150000, challengeWaitMs = 60000;
         float activeRange = 400.0f;
         std::unordered_set<uint32> activeZones{12, 1519};
@@ -172,12 +176,14 @@ namespace
         Req,   // challenge cast, waiting for the duel to start
         On,    // countdown / duel running
         Rest,  // after the duel
+        Prep,  // on the slot, rooted, self-buffing (DuelPrep) before the challenge is cast
     };
 
     char const* PStName(PSt s)
     {
         switch (s)
         {
+            case PSt::Prep: return "preparing";
             case PSt::Setup: return "setup";
             case PSt::Req: return "challenged";
             case PSt::On: return "dueling";
@@ -545,10 +551,11 @@ namespace
             sz = h;
         g.spotZ = sz;
         uint32 rejH = 0, rejA = 0;
-        for (uint32 n = 0; n < 300 && g.ring.size() < 48; ++n)
+        for (uint32 n = 0; n < cfg.ringPoints * 10 && g.ring.size() < cfg.ringPoints; ++n)
         {
             float a = frand(0.0f, 2.0f * PI_F);
-            float r = frand(cfg.ringMin, cfg.ringMax);
+            // uniform over the annulus area (sqrt), so the outer part of a wide ring is not thinned out
+            float r = std::sqrt(frand(cfg.ringMin * cfg.ringMin, cfg.ringMax * cfg.ringMax));
             float px = cfg.x + r * std::cos(a);
             float py = cfg.y + r * std::sin(a);
             float pz = map->GetHeight(px, py, sz + 5.0f, true, 30.0f);
@@ -576,9 +583,10 @@ namespace
             }
         }
         BuildSlots();
-        GLog("ring: {} validated points (rejected height {}, area {}){}, spot z={:.2f} area={}, {} duel slots", valid,
+        GLog("ring: {} validated points of {} wanted, radius {:.0f}-{:.0f} yd (rejected height {}, area {}){}, spot "
+            "z={:.2f} area={}, {} duel slots, slot spacing {:.0f} yd", valid, cfg.ringPoints, cfg.ringMin, cfg.ringMax,
             rejH, rejA, valid < 8 ? " -> using 16 unchecked fallback points" : "", sz,
-            map->GetAreaId(PHASEMASK_NORMAL, cfg.x, cfg.y, sz), uint32(g.slots.size()));
+            map->GetAreaId(PHASEMASK_NORMAL, cfg.x, cfg.y, sz), uint32(g.slots.size()), cfg.slotSpacing);
     }
 
     Position RingPoint()
@@ -663,6 +671,7 @@ namespace
     // Undo everything we changed on the bot (it stays where it is; the playerbots AI takes over again).
     void Release(Member& m)
     {
+        DuelPrep::End(m.guid, "released from the gate crowd");
         Player* p = FindP(m.guid);
         if (p)
         {
@@ -694,6 +703,8 @@ namespace
         g.pairs.erase(it);
         Player* a = FindP(pr.a);
         Player* b = FindP(pr.b);
+        DuelPrep::End(pr.a, "pair split");
+        DuelPrep::End(pr.b, "pair split");
         // a request or duel of this pair still pending: end it, nobody tracks it any more
         if (DuelWith(a, b))
             a->DuelComplete(DUEL_INTERRUPTED);
@@ -775,6 +786,7 @@ namespace
         ChalState& st = g.chal[m.pdReal.GetRawValue()];
         st.nextT = std::max(st.nextT, g.now + cfg.challengeCooldownMs);
         st.since = 0;
+        DuelPrep::End(m.guid, "player duel over");
         m.reserved = false;
         m.pdStarted = false;
         m.restUntil = g.now + urand(cfg.playerRestMinMs, std::max(cfg.playerRestMinMs, cfg.playerRestMaxMs));
@@ -834,6 +846,8 @@ namespace
     bool Join(Player* p)
     {
         DismountIfNeeded(p);
+        if (cfg.givePvpTrinket)
+            DuelPrep::EnsurePvpTrinket(p); // "bt break cc" uses it (Pvp/BtPvp.cpp FindPvpTrinket)
         float d = DistSpot(p);
         bool tele = false;
         if (d > cfg.ringMax + 2.0f || !AreaAllowsDuels(p->GetAreaId()))
@@ -1255,10 +1269,50 @@ namespace
         return it == g_ladder.end() ? cfg.startRating : it->second.rating;
     }
 
+    Position SlotCentre(int32 slot)
+    {
+        auto const& s = g.slots[slot];
+        Position const& p1 = g.ring[s.first];
+        Position const& p2 = g.ring[s.second];
+        return Position((p1.GetPositionX() + p2.GetPositionX()) / 2.0f, (p1.GetPositionY() + p2.GetPositionY()) / 2.0f,
+                        p1.GetPositionZ(), 0.0f);
+    }
+
+    // A random duel slot whose centre is at least SlotSpacing yd from every other pair's slot (so duels do not
+    // run into each other); if none qualifies, the slot farthest from the others.
+    int32 PickSlot(uint32 pairId)
+    {
+        std::vector<Position> used;
+        for (auto const& [id, other] : g.pairs)
+            if (id != pairId && other.slot >= 0 && uint32(other.slot) < g.slots.size() && other.st != PSt::Rest)
+                used.push_back(SlotCentre(other.slot));
+        uint32 n = uint32(g.slots.size());
+        int32 best = int32(urand(0, n - 1));
+        float bestD = -1.0f;
+        for (uint32 tries = 0; tries < std::min<uint32>(n, 40); ++tries)
+        {
+            int32 cand = int32(urand(0, n - 1));
+            Position c = SlotCentre(cand);
+            float d = 1e9f;
+            for (Position const& u : used)
+                d = std::min(d, c.GetExactDist2d(u));
+            if (d >= cfg.slotSpacing)
+                return cand;
+            if (d > bestD)
+            {
+                bestD = d;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
     void PairFailed(Pair& pr, std::string const& why)
     {
         ++pr.reqTries;
         uint32 id = pr.id;
+        DuelPrep::End(pr.a, "challenge failed");
+        DuelPrep::End(pr.b, "challenge failed");
         if (pr.reqTries < 2)
         {
             // retry once from a fresh slot
@@ -1339,7 +1393,7 @@ namespace
         {
             if (!g.slots.empty())
             {
-                pr.slot = int32(urand(0, uint32(g.slots.size()) - 1));
+                pr.slot = PickSlot(pr.id);
                 pr.flipped = urand(0, 1) == 1;
             }
             pr.walkT = 0;
@@ -1412,6 +1466,60 @@ namespace
                 Dissolve(pr.id);
             return;
         }
+        if (!DuelPrep::Enabled())
+        {
+            StartChallenge(pr, ma, mb, a, b);
+            return;
+        }
+        // both on their slot: dismount, face each other, prep (DuelPrep roots them and freezes their AI, so
+        // nobody mounts up / wanders off / starts eating), the challenge only follows when both are ready
+        DismountIfNeeded(a);
+        DismountIfNeeded(b);
+        Hold(ma, a, false);
+        Hold(mb, b, false);
+        if (cfg.heal)
+        {
+            TopUp(a, false);
+            TopUp(b, false);
+        }
+        a->SetFacingToObject(b);
+        b->SetFacingToObject(a);
+        DuelPrep::Begin(a, b, DuelPrep::Kind::Gate);
+        DuelPrep::Begin(b, a, DuelPrep::Kind::Gate);
+        pr.st = PSt::Prep;
+        pr.t = g.now;
+    }
+
+    void StepPrep(Pair& pr, Member& ma, Member& mb, Player* a, Player* b)
+    {
+        if (a->IsInCombat() || b->IsInCombat() || a->duel || b->duel)
+        {
+            BLog("prep {} / {} aborted ({})", ma.name, mb.name,
+                 a->duel || b->duel ? "one of them got another duel" : "combat");
+            Dissolve(pr.id);
+            return;
+        }
+        bool ready = DuelPrep::EarlyDone(a->GetGUID()) && DuelPrep::EarlyDone(b->GetGUID());
+        if (!ready && g.now - pr.t < DuelPrep::MaxPrepMs())
+            return;
+        float gap = a->GetExactDist2d(b);
+        if (gap > 9.5f || gap < 2.0f)
+        {
+            // not where they should be (knocked / pulled away): walk to a fresh slot
+            BLog("prep {} / {}: gap {:.1f} yd, back to the slots", ma.name, mb.name, gap);
+            DuelPrep::End(pr.a, "bad gap");
+            DuelPrep::End(pr.b, "bad gap");
+            pr.st = PSt::Setup;
+            pr.t = g.now;
+            pr.readyT = g.now;
+            pr.slot = -1;
+            pr.walkT = 0;
+            if (++pr.slotTries >= 3)
+                Dissolve(pr.id);
+            return;
+        }
+        // the prep sessions stay: they keep both rooted / dismounted through the countdown and cast the
+        // "late:" entries (PW:Shield, Stealth ...) then; the root is lifted when the duel starts
         StartChallenge(pr, ma, mb, a, b);
     }
 
@@ -1570,6 +1678,7 @@ namespace
             switch (pr.st)
             {
                 case PSt::Setup: StepSetup(pr, *ma, *mb, a, b); break;
+                case PSt::Prep: StepPrep(pr, *ma, *mb, a, b); break;
                 case PSt::Req: StepReq(pr, a, b); break;
                 case PSt::On: StepOn(pr, a, b); break;
                 case PSt::Rest: StepRest(pr); break;
@@ -1692,6 +1801,8 @@ namespace
                 if (b->duel && b->duel->State == DUEL_STATE_CHALLENGED)
                     b->DuelComplete(DUEL_INTERRUPTED);
                 m.pdCast = g.now;
+                // prep while the player decides (buffs now, "late:" ones in the countdown)
+                DuelPrep::Begin(b, rp, DuelPrep::Kind::BotChallenger);
                 b->CastSpell(rp, SPELL_DUEL, true);
                 if (DuelWith(b, rp))
                 {
@@ -1702,6 +1813,7 @@ namespace
                 else
                 {
                     ++g.stats.cFail;
+                    DuelPrep::End(m.guid, "no request");
                     Unreserve(m, "challenge of the player created no request");
                 }
                 continue;
@@ -1725,7 +1837,9 @@ namespace
                 }
                 if (inDuel && b->duel->State == DUEL_STATE_CHALLENGED)
                 {
-                    if (!m.pdByBot && cfg.playerAutoAccept && !m.pdAccepted && g.now - m.pdT >= cfg.acceptDelayMs)
+                    // DuelPrep holds the accept back while the bot buffs (then accepts itself)
+                    if (!m.pdByBot && cfg.playerAutoAccept && !m.pdAccepted && g.now - m.pdT >= cfg.acceptDelayMs &&
+                        !DuelPrep::HoldsAccept(m.guid))
                     {
                         ObjectGuid flag = b->GetGuidValue(PLAYER_DUEL_ARBITER);
                         if (!flag.IsEmpty() && b->GetSession())
@@ -2006,9 +2120,12 @@ namespace
         cfg.y = sConfigMgr->GetOption<float>("BotTactics.Gate.Y", 395.0f);
         cfg.z = sConfigMgr->GetOption<float>("BotTactics.Gate.Z", 93.0f);
         cfg.ringAreas = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Gate.RingAreas", "12"));
-        cfg.ringMin = sConfigMgr->GetOption<float>("BotTactics.Gate.RingMin", 5.0f);
-        cfg.ringMax = std::max(cfg.ringMin + 2.0f, sConfigMgr->GetOption<float>("BotTactics.Gate.RingMax", 20.0f));
-        cfg.maxDz = sConfigMgr->GetOption<float>("BotTactics.Gate.RingMaxDz", 3.0f);
+        cfg.ringMin = std::max(0.0f, sConfigMgr->GetOption<float>("BotTactics.Gate.RingMin", 12.0f));
+        cfg.ringMax = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.RingMax", 40.0f), cfg.ringMin + 2.0f, 120.0f);
+        cfg.maxDz = sConfigMgr->GetOption<float>("BotTactics.Gate.RingMaxDz", 4.0f);
+        cfg.ringPoints = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.RingPoints", 72), 16, 200);
+        cfg.slotSpacing = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.SlotSpacing", 16.0f), 0.0f, 60.0f);
+        cfg.givePvpTrinket = sConfigMgr->GetOption<bool>("BotTactics.Gate.GivePvpTrinket", true);
         cfg.crowd = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Crowd", 30), 2, 100);
         cfg.pairs = std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Pairs", 8), cfg.crowd / 2);
         cfg.levelBand = sConfigMgr->GetOption<uint32>("BotTactics.Gate.LevelBand", 3);
@@ -2024,8 +2141,9 @@ namespace
             std::max<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.DuelTimeoutSecs", 120), 20) * 1000;
         cfg.stallMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.StallSecs", 30) * 1000;
         cfg.maxFails = std::max<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.MaxFails", 2), 1);
-        cfg.leash = sConfigMgr->GetOption<float>("BotTactics.Gate.Leash", 40.0f);
-        cfg.leashDuel = sConfigMgr->GetOption<float>("BotTactics.Gate.LeashDuel", 80.0f);
+        // the leashes must stay outside the ring (or the ring's own points would count as "wandered off")
+        cfg.leash = std::max(sConfigMgr->GetOption<float>("BotTactics.Gate.Leash", 60.0f), cfg.ringMax + 15.0f);
+        cfg.leashDuel = std::max(sConfigMgr->GetOption<float>("BotTactics.Gate.LeashDuel", 90.0f), cfg.leash + 20.0f);
         cfg.rootSpectators = sConfigMgr->GetOption<bool>("BotTactics.Gate.RootSpectators", true);
         cfg.spectatorStay = sConfigMgr->GetOption<bool>("BotTactics.Gate.SpectatorStay", true);
         cfg.emotes = sConfigMgr->GetOption<bool>("BotTactics.Gate.Emotes", true);
@@ -2036,7 +2154,7 @@ namespace
         cfg.playerAutoAccept = sConfigMgr->GetOption<bool>("BotTactics.Gate.PlayerAutoAccept", true);
         cfg.playerDuelTimeoutMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.PlayerDuelTimeoutSecs", 300) * 1000;
         cfg.challengePlayer = sConfigMgr->GetOption<bool>("BotTactics.Gate.Challenge.Enable", true);
-        cfg.challengeRange = sConfigMgr->GetOption<float>("BotTactics.Gate.Challenge.Range", 35.0f);
+        cfg.challengeRange = sConfigMgr->GetOption<float>("BotTactics.Gate.Challenge.Range", 50.0f);
         cfg.challengeIdleMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Challenge.IdleSecs", 20) * 1000;
         cfg.challengeChance =
             std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Challenge.Chance", 10), 100);
@@ -2065,21 +2183,23 @@ namespace
         g.cfgLoaded = true;
         if (reload && (old.mapId != cfg.mapId || old.x != cfg.x || old.y != cfg.y || old.z != cfg.z ||
                        old.ringMin != cfg.ringMin || old.ringMax != cfg.ringMax || old.ringAreas != cfg.ringAreas ||
-                       old.duelGap != cfg.duelGap || old.maxDz != cfg.maxDz))
+                       old.duelGap != cfg.duelGap || old.maxDz != cfg.maxDz || old.ringPoints != cfg.ringPoints))
         {
             ReleaseAll("spot changed by config reload");
             g.ring.clear();
             g.slots.clear();
         }
-        GLog("config: enable={} spot={:.1f},{:.1f},{:.1f} (map {}) crowd={} pairs={} band={} duelTimeout={}s "
-            "challenger={} btPvp={} ladder={} tick={}ms",
-            cfg.enable, cfg.x, cfg.y, cfg.z, cfg.mapId, cfg.crowd, cfg.pairs, cfg.levelBand, cfg.duelTimeoutMs / 1000,
-            cfg.challengePlayer, cfg.useBtPvp, cfg.ladderPersist, cfg.tickMs);
+        GLog("config: enable={} spot={:.1f},{:.1f},{:.1f} (map {}) ring={:.0f}-{:.0f}yd x{} slotSpacing={:.0f} "
+            "leash={:.0f}/{:.0f} crowd={} pairs={} band={} duelTimeout={}s challenger={} btPvp={} pvpTrinket={} "
+            "ladder={} tick={}ms",
+            cfg.enable, cfg.x, cfg.y, cfg.z, cfg.mapId, cfg.ringMin, cfg.ringMax, cfg.ringPoints, cfg.slotSpacing,
+            cfg.leash, cfg.leashDuel, cfg.crowd, cfg.pairs, cfg.levelBand, cfg.duelTimeoutMs / 1000,
+            cfg.challengePlayer, cfg.useBtPvp, cfg.givePvpTrinket, cfg.ladderPersist, cfg.tickMs);
     }
 
     std::string StatLine()
     {
-        uint32 n[4] = {0, 0, 0, 0};
+        uint32 n[5] = {0, 0, 0, 0, 0};
         for (auto const& [id, pr] : g.pairs)
             ++n[uint32(pr.st)];
         uint32 reserved = 0;
@@ -2092,11 +2212,11 @@ namespace
             drops += (drops.empty() ? "" : ",") + k + "=" + std::to_string(v);
         uint32 rate = s.challenges ? (s.started * 100 + s.challenges / 2) / s.challenges : 0;
         return Acore::StringFormat(
-            "crowd={}/{} pairs={} ({} {}, {} {}, {} {}, {} {}) withPlayer={} | challenges={} requests={} noRequest={} "
+            "crowd={}/{} pairs={} ({} {}, {} {}, {} {}, {} {}, {} {}) withPlayer={} | challenges={} requests={} noRequest={} "
             "forcedAccepts={} started={} ({}%) ended={} fled={} declined={} reqTimeouts={} duelTimeouts={} stalls={} "
             "retries={} swaps={} joined={} announces={} | drops[{}]",
             uint32(g.crowd.size()), cfg.crowd, uint32(g.pairs.size()), n[2], PStName(PSt::On), n[1], PStName(PSt::Req),
-            n[0], PStName(PSt::Setup), n[3], PStName(PSt::Rest), reserved, s.challenges, s.requests, s.noRequest,
+            n[0], PStName(PSt::Setup), n[4], PStName(PSt::Prep), n[3], PStName(PSt::Rest), reserved, s.challenges, s.requests, s.noRequest,
             s.forcedAccepts, s.started, rate, s.ended, s.fled, s.declined, s.reqTimeouts, s.duelTimeouts, s.stalls,
             s.retries, s.swaps, s.joined, s.announces, drops);
     }
