@@ -111,7 +111,10 @@
 #include <mutex>
 #include <cctype>
 #include <cmath>
+#include <ctime>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -156,6 +159,7 @@ namespace
         bool useBtPvp = true;
         std::unordered_set<uint32> zoneBlacklist;
         bool debug = false;
+        std::string eventFile;  // JSON lines for BotChat (engage / outcome of player hunts); "" = off
         // notoriety
         bool notoEnable = true;
         uint32 notoMaxTier = 8;
@@ -287,6 +291,7 @@ namespace
         c.useBtPvp = sConfigMgr->GetOption<bool>("BotTactics.Warband.UseBtPvp", true);
         c.zoneBlacklist = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Warband.ZoneBlacklist", ""));
         c.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
+        c.eventFile = sConfigMgr->GetOption<std::string>("BotTactics.Warband.EventFile", "");
         c.notoEnable = sConfigMgr->GetOption<bool>("BotTactics.Warband.Notoriety.Enable", true);
         c.notoMaxTier = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxTier", 8));
         c.levelPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.LevelPerTier", 1);
@@ -360,6 +365,7 @@ namespace
                  "deathTierLoss={}",
                  cfg.notoEnable, cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus, cfg.ilvlPerTier,
                  cfg.deathTierLoss);
+        LOG_INFO("module", "[Warband] event file: {}", cfg.eventFile.empty() ? "off" : cfg.eventFile);
         LOG_INFO("module",
                  "[Warband] team config: enable={} focusEval={}ms execute={}% healerFocus={}% margin={} healerCc={} "
                  "(bots {}, focus<={}%) peel={} opener={}({}ms) boost={} retreat={} (dead {}, focus>{}%, band<{}% vs "
@@ -449,6 +455,10 @@ namespace
         // outcome: set when an engaged player hunt is decided (defeat / win); FastTick dissolves the band
         std::string finish;
         bool preyGroupWiped = false;
+        // event file (BotChat): engage line written once per hunt; focus names seen during the fight
+        bool engageEventSent = false;
+        std::string firstFocusName;
+        std::vector<std::string> focusNames;
         // health
         uint64 wipedSinceMs = 0;
         uint64 leaderDeadSinceMs = 0;
@@ -631,13 +641,15 @@ namespace
     }
 
     // The player got away alive from an engaged band.
-    void NotorietySurvived(Player* t, uint32 bandId, std::string const& why)
+    void NotorietySurvived(Player* t, uint32 bandId, std::string const& why, int32* oldOut = nullptr, int32* newOut = nullptr)
     {
         if (!cfg.notoEnable || !t)
             return;
         NotorietyEntry& e = NotoEntry(t->GetGUID());
         uint32 old = std::min(e.tier, cfg.notoMaxTier);
         e.tier = std::min(old + 1, cfg.notoMaxTier);
+        if (oldOut) *oldOut = int32(old);
+        if (newOut) *newOut = int32(std::min(old + 1, cfg.notoMaxTier));
         ++e.survived;
         SaveNotoriety(t->GetGUID().GetCounter(), e);
         if (IsRealPlayer(t))
@@ -650,13 +662,16 @@ namespace
     }
 
     // The player was killed by the band.
-    void NotorietyKilled(ObjectGuid g, uint32 bandId, bool groupWiped = false)
+    void NotorietyKilled(ObjectGuid g, uint32 bandId, bool groupWiped = false, int32* oldOut = nullptr,
+                         int32* newOut = nullptr)
     {
         if (!cfg.notoEnable || g.IsEmpty())
             return;
         NotorietyEntry& e = NotoEntry(g);
         uint32 old = std::min(e.tier, cfg.notoMaxTier);
         e.tier = old > cfg.deathTierLoss ? old - cfg.deathTierLoss : 0;
+        if (oldOut) *oldOut = int32(old);
+        if (newOut) *newOut = int32(e.tier);
         ++e.deaths;
         SaveNotoriety(g.GetCounter(), e);
         Player* t = ObjectAccessor::FindPlayer(g);
@@ -671,6 +686,102 @@ namespace
             name = g.ToString();
         LOG_INFO("module", "[Warband] notoriety {} killed by band #{}: tier {} -> {} (survived {}, deaths {})", name,
                  bandId, old, e.tier, e.survived, e.deaths);
+    }
+
+    // ------------------------------------------------------------------------------------------------ BotChat event file
+    // BotTactics.Warband.EventFile: one JSON object per line (engage / outcome of player hunts) for BotChat.lua, path
+    // relative to the worldserver working directory. Written from the world thread only (OnUpdate / commands).
+    // Kept tiny: the file starts over once it passes 256 KB (the Lua reader resets when the file shrinks).
+    std::string JsonEsc(std::string const& s)
+    {
+        std::string o;
+        o.reserve(s.size() + 2);
+        for (char ch : s)
+        {
+            if (ch == '"' || ch == '\\')
+            {
+                o += '\\';
+                o += ch;
+            }
+            else if (uint8(ch) < 0x20)
+                o += ' ';
+            else
+                o += ch;
+        }
+        return o;
+    }
+
+    char const* ClassNameOf(uint8 c)
+    {
+        static char const* const names[] = {"?",       "Warrior", "Paladin", "Hunter", "Rogue", "Priest",
+                                            "Death Knight", "Shaman", "Mage",  "Warlock", "?",     "Druid"};
+        return c < 12 ? names[c] : "?";
+    }
+
+    void WriteBandEvent(std::string const& line)
+    {
+        if (cfg.eventFile.empty())
+            return;
+        static bool warned = false;
+        std::error_code ec;
+        uintmax_t size = std::filesystem::file_size(cfg.eventFile, ec);
+        bool const restart = !ec && size > 256 * 1024;
+        std::ofstream f(cfg.eventFile, restart ? (std::ios::out | std::ios::trunc) : (std::ios::out | std::ios::app));
+        if (!f)
+        {
+            if (!warned)
+                LOG_ERROR("module", "[Warband] cannot write the event file {}", cfg.eventFile);
+            warned = true;
+            return;
+        }
+        f << line << '\n';
+    }
+
+    struct BandSummary
+    {
+        uint32 size = 0;
+        uint32 alive = 0;
+        uint32 lvlMin = 0;
+        uint32 lvlMax = 0;
+        std::string classes;  // "2 Hunters, Priest, Rogue"
+    };
+
+    BandSummary SummarizeBand(Band const& b)
+    {
+        BandSummary s;
+        std::map<std::string, uint32> cls;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+            {
+                ++s.size;
+                if (p->IsAlive())
+                    ++s.alive;
+                uint32 l = p->GetLevel();
+                s.lvlMin = s.lvlMin ? std::min(s.lvlMin, l) : l;
+                s.lvlMax = std::max(s.lvlMax, l);
+                ++cls[ClassNameOf(p->getClass())];
+            }
+        for (auto const& [n, c] : cls)
+            s.classes += (s.classes.empty() ? "" : ", ") + (c > 1 ? std::to_string(c) + " " + n + "s" : n);
+        return s;
+    }
+
+    std::string JoinNames(std::vector<std::string> const& v)
+    {
+        std::string s;
+        for (std::string const& n : v)
+            s += (s.empty() ? "" : ", ") + n;
+        return s;
+    }
+
+    std::string BandEventHead(char const* type, Band const& b, Player* prey, BandSummary const& s)
+    {
+        return Acore::StringFormat(
+            "{{\"t\":{},\"type\":\"{}\",\"band\":{},\"team\":\"{}\",\"target\":\"{}\",\"targetLevel\":{},\"zone\":\"{}\","
+            "\"size\":{},\"alive\":{},\"lvlMin\":{},\"lvlMax\":{},\"classes\":\"{}\"",
+            uint64(std::time(nullptr)), type, b.id, b.team == TEAM_ALLIANCE ? "Alliance" : "Horde",
+            JsonEsc(prey ? prey->GetName() : ""), prey ? uint32(prey->GetLevel()) : 0u,
+            JsonEsc(prey ? ZoneName(prey->GetZoneId()) : ""), s.size, s.alive, s.lvlMin, s.lvlMax, JsonEsc(s.classes));
     }
 
     // ------------------------------------------------------------------------------------------------ checks
@@ -1535,6 +1646,18 @@ namespace
     {
         if (b.state != BandState::Hunting)
             return;
+        // BotChat event (decided player hunts only): band summary and focus names before they are cleared
+        bool const wantEvent = !cfg.eventFile.empty() && judge && !b.targetPlayer.IsEmpty() && (b.engaged || success);
+        BandSummary evSum;
+        std::string evFocus, evFocusList;
+        if (wantEvent)
+        {
+            evSum = SummarizeBand(b);
+            if (Player* fp = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus))
+                evFocus = fp->GetName();
+            evFocusList = JoinNames(b.focusNames);
+        }
+        int32 tierOld = -1, tierNew = -1;
         // Team plan off (map threads stop seeing a focus within the next bot update).
         BtTeam::Withdraw(b.id);
         b.focus = ObjectGuid::Empty;
@@ -1561,15 +1684,39 @@ namespace
             if (judge && cfg.notoEnable)
             {
                 if (success)
-                    NotorietyKilled(b.targetPlayer, b.id, b.preyGroupWiped);
+                    NotorietyKilled(b.targetPlayer, b.id, b.preyGroupWiped, &tierOld, &tierNew);
                 else if (b.engaged)
                 {
                     Player* t = ObjectAccessor::FindPlayer(b.targetPlayer);
                     if (t && t->IsInWorld() && t->IsAlive() && !t->HasPlayerFlag(PLAYER_FLAGS_GHOST))
-                        NotorietySurvived(t, b.id, reason);
+                        NotorietySurvived(t, b.id, reason, &tierOld, &tierNew);
                 }
             }
+            // "loss" = the band killed the prey, "win" = the prey is alive after an engaged fight
+            Player* prey = ObjectAccessor::FindPlayer(b.targetPlayer);
+            if (wantEvent && prey && prey->IsInWorld() &&
+                (success || (prey->IsAlive() && !prey->HasPlayerFlag(PLAYER_FLAGS_GHOST))))
+            {
+                std::vector<std::string> dead;
+                if (!prey->IsAlive())
+                    dead.push_back(prey->GetName());
+                if (Group* g = prey->GetGroup())
+                    for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                        if (Player* m = ref->GetSource())
+                            if (m != prey && m->IsInWorld() && m->GetMapId() == prey->GetMapId() && !m->IsAlive() &&
+                                m->GetExactDist(prey) <= 2.0f * cfg.team.preyRadius)
+                                dead.push_back(m->GetName());
+                WriteBandEvent(BandEventHead(success ? "loss" : "win", b, prey, evSum) +
+                               Acore::StringFormat(",\"reason\":\"{}\",\"focus\":\"{}\",\"focusList\":\"{}\",\"dead\":\"{}\","
+                                                   "\"wiped\":{},\"tierOld\":{},\"tierNew\":{},\"levelBonus\":{}}}",
+                                                   JsonEsc(reason), JsonEsc(evFocus), JsonEsc(evFocusList),
+                                                   JsonEsc(JoinNames(dead)), b.preyGroupWiped && success ? "true" : "false",
+                                                   tierOld, tierNew, tierNew >= 0 ? TierLevelBonus(uint32(tierNew)) : 0u));
+            }
         }
+        b.engageEventSent = false;
+        b.firstFocusName.clear();
+        b.focusNames.clear();
         if (success)
             ++g_killsTotal;
         // A decided player hunt (the band engaged and won, retreated, wiped or ran out of time): the band is done
@@ -2143,6 +2290,14 @@ namespace
                  pick ? Acore::StringFormat(" [{:.0f}%{}{}]", pick->GetHealthPct(), tags.empty() ? "" : ", ", tags)
                       : std::string(" - nobody qualifies, members fight their attackers"));
         b.focus = newFocus;
+        if (pick)
+        {
+            if (b.firstFocusName.empty())
+                b.firstFocusName = pick->GetName();
+            if (b.focusNames.empty() || b.focusNames.back() != pick->GetName())
+                if (b.focusNames.size() < 6)
+                    b.focusNames.push_back(pick->GetName());
+        }
     }
 
     // Members allowed to CC 'target' (stable: the previous controllers get a 15 yd head start), healers excluded.
@@ -2947,6 +3102,17 @@ namespace
         {
             b.engaged = true;
             Dbg(Acore::StringFormat("#{} engages {} ({:.0f} yd)", b.id, tp->GetName(), dist));
+        }
+
+        // BotChat: one "engage" line per player hunt, once the band has picked its first focus (or after 3 s)
+        if (b.engaged && !b.engageEventSent && !b.targetPlayer.IsEmpty() && !cfg.eventFile.empty() &&
+            (!b.firstFocusName.empty() || !cfg.team.enable || (b.engagedAtMs && g_now - b.engagedAtMs >= 3000)))
+        {
+            b.engageEventSent = true;
+            WriteBandEvent(BandEventHead("engage", b, tp, SummarizeBand(b)) +
+                           Acore::StringFormat(",\"focus\":\"{}\",\"tier\":{},\"levelBonus\":{}}}",
+                                               JsonEsc(b.firstFocusName), GetTier(b.targetPlayer),
+                                               TierLevelBonus(GetTier(b.targetPlayer))));
         }
 
         if (!b.engaged)

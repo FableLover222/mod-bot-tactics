@@ -604,6 +604,14 @@ BotTactics.Warband.EngageYards = 40
 #        The player gets a gold message with the new tier and the next band's level bonus.
 #        0 = old behaviour (the band rests BandRestMin and roams on).
 BotTactics.Warband.DissolveOnOutcome = 1
+#    BotTactics.Warband.EventFile
+#        Path (relative to the worldserver working directory) of a JSON-lines file that gets one line when a
+#        band engages a player ("engage": band size, levels, classes, first focus, notoriety tier) and one when
+#        the hunt is decided ("win" = the player survived, "loss" = the band killed him: reason, dead players of
+#        his group, focus targets, notoriety old -> new). Read by BotChat.lua for party chat reactions. The file
+#        starts over at 256 KB. Empty = off (default).
+#    Example: BotTactics.Warband.EventFile = "botchat_llm/warband_events.jsonl"
+BotTactics.Warband.EventFile = ""
 
 #    BotTactics.Warband.FlagTarget / WarnTarget
 #        FlagTarget: when a band commits, the target and his group nearby get the PvP flag (the normal
