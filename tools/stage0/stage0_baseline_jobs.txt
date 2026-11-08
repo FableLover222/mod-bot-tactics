@@ -1,0 +1,5 @@
+﻿# Stage 0 baseline (fight recorder on): hunter+disc vs hpal+arms, 32 with sides swapped, then legacy brain on either side
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 0 na lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 16 1 0 na lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 4 na lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 8 na lanes=8

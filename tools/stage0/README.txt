@@ -1,0 +1,1 @@
+﻿Stage 0 tools (copies; the live copies are in E:\WoW\scripts and E:\WoW\build\replay). replay_lib.cs = replay loader + anomaly detectors + scenario checks (C# 5, Add-Type); replay_anomalies.ps1 = report; scenarios.ps1 = run/evaluate .bench scenario; viewer.html = 2D replay viewer.

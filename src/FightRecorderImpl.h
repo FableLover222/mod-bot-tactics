@@ -448,8 +448,10 @@ namespace FrImpl
                 frInt(o, "cr", s->GetCastTimeRemaining());
             }
         }
-        if (u->GetVictim())
-            frInt(o, "aa", 1);
+        // auto attack on AND the victim in melee range (GetVictim alone stays set at any distance)
+        if (Unit* v = u->GetVictim())
+            if (u->IsWithinMeleeRange(v))
+                frInt(o, "aa", 1);
         if (u->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
             frInt(o, "as", 1);
 
@@ -962,7 +964,9 @@ public:
     void OnSpellCast(Spell* spell, Unit* caster, SpellInfo const* info, bool /*skipCheck*/) override
     {
         using namespace FrImpl; // names are fr-prefixed (shares a TU with PvpTelemetry.cpp)
-        if (!frg_activeLanes.load(std::memory_order_relaxed) || !spell || !caster || !info || spell->IsTriggered())
+        // auto-repeat shots (Auto Shot, wand) are cast with triggered flags: keep them
+        if (!frg_activeLanes.load(std::memory_order_relaxed) || !spell || !caster || !info ||
+            (spell->IsTriggered() && !info->IsAutoRepeatRangedSpell()))
             return;
         int gi = frIndexOf(caster);
         if (gi < 0)

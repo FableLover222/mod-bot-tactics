@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arena Replay Viewer</title>
+<style>
+:root {
+  --bg: #14161a; --panel: #1d2026; --line: #2c313a; --text: #d9dde4; --mute: #8a93a3;
+  --a: #4ea3ff; --b: #ff5d5d; --obs: #3a3f48; --hp: #3ccf6e; --hplow: #e0a030; --cast: #f2d14b; --cc: #c88cff;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.35 system-ui, Segoe UI, sans-serif; }
+header { display: flex; gap: 12px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+header h1 { font-size: 15px; margin: 0 8px 0 0; }
+#meta { color: var(--mute); }
+main { display: grid; grid-template-columns: 1fr 360px; gap: 0; height: calc(100vh - 128px); }
+#stageWrap { position: relative; }
+canvas#stage { width: 100%; height: 100%; display: block; }
+#drop { position: absolute; inset: 20px; border: 2px dashed var(--line); border-radius: 10px; display: flex; align-items: center; justify-content: center; color: var(--mute); text-align: center; padding: 20px; }
+aside { border-left: 1px solid var(--line); overflow: auto; background: var(--panel); }
+aside h2 { font-size: 12px; text-transform: uppercase; color: var(--mute); margin: 10px 10px 4px; letter-spacing: .05em; }
+.unit { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.unit .n { font-weight: 600; }
+.unit .k { color: var(--mute); }
+.A { color: var(--a); } .B { color: var(--b); }
+#events { font-family: Consolas, monospace; font-size: 12px; padding: 0 10px 10px; }
+#events div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#events .now { color: var(--cast); }
+footer { border-top: 1px solid var(--line); padding: 6px 12px; }
+#controls { display: flex; gap: 10px; align-items: center; }
+#scrub { flex: 1; }
+canvas#marks { width: 100%; height: 26px; display: block; cursor: pointer; }
+button, select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 10px; }
+#time { font-family: Consolas, monospace; min-width: 120px; }
+#tip { color: var(--mute); font-size: 12px; min-height: 16px; }
+.legend span { margin-right: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Arena Replay Viewer</h1>
+  <input type="file" id="file" accept=".jsonl,.json" multiple>
+  <span id="meta">Load a replay (.jsonl) and optionally its .anomalies.json (both at once, or drag and drop).</span>
+</header>
+<main>
+  <div id="stageWrap"><canvas id="stage"></canvas><div id="drop">Drop &lt;match&gt;.jsonl here<br>(plus &lt;match&gt;.anomalies.json for anomaly markers)<br><br>Replays: E:\WoW\Server\AC-bench\logs\replays</div></div>
+  <aside>
+    <h2>Units</h2><div id="units"></div>
+    <h2>Events (+-3 s)</h2><div id="events"></div>
+  </aside>
+</main>
+<footer>
+  <div id="controls">
+    <button id="play">Play</button>
+    <select id="speed"><option>0.25</option><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select>
+    <span id="time">0.0 s</span>
+    <input type="range" id="scrub" min="0" max="1000" value="0" step="1">
+    <button id="prevA" title="previous anomaly">&lt; anomaly</button><button id="nextA" title="next anomaly">anomaly &gt;</button>
+  </div>
+  <canvas id="marks"></canvas>
+  <div id="tip"></div>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const S = { hdr: null, units: [], byId: {}, ticks: [], frames: new Map(), events: [], anoms: [], end: null, t: 0, tMax: 0, playing: false, speed: 1, go: null };
+const ANOM_COLORS = { idle_in_melee: '#ffb020', backpedal_from_free_melee: '#ff6a00', ranged_idle: '#e8e04a', overlap_hard_cc: '#c88cff',
+  hard_cc_no_effect: '#9b7bd6', cast_into_ready_interrupt: '#ff4fa3', healer_out_of_los: '#3fd0d0', team_split_target: '#7fbf3f',
+  wasted_cc_break: '#ff3b3b', standing_in_melee_as_caster: '#f08a5d' };
+
+function readFiles(files) {
+  const list = [...files];
+  const rep = list.find(f => f.name.endsWith('.jsonl'));
+  const an = list.find(f => f.name.endsWith('.anomalies.json'));
+  if (rep) rep.text().then(txt => { load(txt, rep.name); if (an) an.text().then(t2 => loadAnoms(t2)); });
+  else if (an) an.text().then(t2 => loadAnoms(t2));
+}
+$('file').addEventListener('change', e => readFiles(e.target.files));
+['dragover', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop') readFiles(e.dataTransfer.files); }));
+
+function load(txt, name) {
+  Object.assign(S, { hdr: null, units: [], byId: {}, ticks: [], frames: new Map(), events: [], anoms: [], end: null, t: 0, go: null });
+  for (const line of txt.split('\n')) {
+    if (line.length < 2) continue;
+    let d; try { d = JSON.parse(line); } catch { continue; }
+    if (d.hdr) { S.hdr = d; for (const u of d.units) addUnit(u); continue; }
+    if (d.end) { S.end = d; continue; }
+    if (d.e) { S.events.push(d); if (d.e === 'mk' && d.n === 'go' && S.go === null) S.go = d.t;
+      if (d.e === 'pet' && !S.byId[d.u]) { const ow = S.byId[d.u.slice(0, -1)]; addUnit({ id: d.u, name: d.name, spec: 'pet', side: ow ? ow.side : '?', pet: 1 }); } continue; }
+    if (!d.u) continue;
+    let f = S.frames.get(d.t); if (!f) { f = {}; S.frames.set(d.t, f); S.ticks.push(d.t); }
+    f[d.u] = d;
+  }
+  S.ticks.sort((a, b) => a - b);
+  // carry decision fields forward (only written when they change)
+  const lastAct = {};
+  for (const t of S.ticks) for (const [id, s] of Object.entries(S.frames.get(t))) {
+    if (s.act) lastAct[id] = { act: s.act, trg: s.trg, t }; else if (lastAct[id]) { s._act = lastAct[id]; }
+    if (s.act) s._act = { act: s.act, trg: s.trg, t };
+  }
+  S.tMax = S.ticks.length ? S.ticks[S.ticks.length - 1] : 0;
+  $('scrub').max = S.tMax;
+  $('drop').style.display = 'none';
+  const h = S.hdr || {};
+  $('meta').textContent = `${name} | ${h.comp ? h.comp.A + ' vs ' + h.comp.B : ''} | map ${h.mapKey || h.map} | ${h.scenario ? 'scenario ' + h.scenario + ' | ' : ''}result ${S.end ? S.end.result + ' in ' + (S.end.dur / 1000).toFixed(1) + ' s' : '?'}`;
+  fitView();
+  setT(S.go !== null ? S.go : 0);
+}
+function loadAnoms(txt) { try { const d = JSON.parse(txt); S.anoms = d.anomalies || []; drawMarks(); render(); } catch (e) { alert('bad anomalies file'); } }
+function addUnit(u) { const x = { id: u.id, name: u.name, spec: u.spec, side: u.side, pet: !!u.pet, healer: !!u.healer }; S.units.push(x); S.byId[u.id] = x; }
+
+// ---- view transform
+const V = { cx: 0, cy: 0, scale: 8, rot: 0 };
+function fitView() {
+  const h = S.hdr || {};
+  if (h.center) { V.cx = h.center[0]; V.cy = h.center[1]; }
+  // rotate so the A->B axis points up
+  V.rot = h.axis ? Math.atan2(h.axis[1], h.axis[0]) - Math.PI / 2 : 0;
+  resize();
+}
+function resize() {
+  const c = $('stage'), r = c.getBoundingClientRect();
+  c.width = r.width * devicePixelRatio; c.height = r.height * devicePixelRatio;
+  V.scale = Math.min(c.width, c.height) / 100;
+  const m = $('marks'); m.width = m.getBoundingClientRect().width * devicePixelRatio; m.height = 26 * devicePixelRatio;
+  drawMarks(); render();
+}
+window.addEventListener('resize', resize);
+function W2S(x, y) {
+  const c = $('stage');
+  const dx = x - V.cx, dy = y - V.cy;
+  const cr = Math.cos(-V.rot), sr = Math.sin(-V.rot);
+  const rx = dx * cr - dy * sr, ry = dx * sr + dy * cr;
+  // math axes (x right, y up) -> canvas (y down); WoW x = north, y = west keeps the map's handedness
+  return [c.width / 2 + rx * V.scale, c.height / 2 - ry * V.scale];
+}
+
+// ---- time
+function frameAt(t) {
+  const a = S.ticks; if (!a.length) return [null, null, 0];
+  let lo = 0, hi = a.length - 1, i = 0;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m] <= t) { i = m; lo = m + 1; } else hi = m - 1; }
+  const t0 = a[i], t1 = a[Math.min(i + 1, a.length - 1)];
+  return [S.frames.get(t0), S.frames.get(t1), t1 > t0 ? (t - t0) / (t1 - t0) : 0];
+}
+function setT(t) { S.t = Math.max(0, Math.min(S.tMax, t)); $('scrub').value = S.t; render(); }
+$('scrub').addEventListener('input', e => setT(+e.target.value));
+$('play').addEventListener('click', () => { S.playing = !S.playing; $('play').textContent = S.playing ? 'Pause' : 'Play'; last = performance.now(); });
+$('speed').addEventListener('change', e => S.speed = +e.target.value);
+document.addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); $('play').click(); } if (e.code === 'ArrowRight') setT(S.t + 1000); if (e.code === 'ArrowLeft') setT(S.t - 1000); });
+let last = performance.now();
+function loop(now) { if (S.playing) { setT(S.t + (now - last) * S.speed); if (S.t >= S.tMax) { S.playing = false; $('play').textContent = 'Play'; } } last = now; requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+$('prevA').addEventListener('click', () => { const a = S.anoms.filter(x => x.t < S.t - 50).pop(); if (a) jumpAnom(a); });
+$('nextA').addEventListener('click', () => { const a = S.anoms.find(x => x.t > S.t + 50); if (a) jumpAnom(a); });
+function jumpAnom(a) { setT(a.t); $('tip').textContent = `${(a.t / 1000).toFixed(1)} s  ${a.d}  ${a.u}  ${a.dur ? a.dur + ' ms' : ''}  ${a.ctx}`; }
+
+// ---- timeline markers
+function drawMarks() {
+  const c = $('marks'), g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  if (!S.tMax) return;
+  const X = t => t / S.tMax * c.width;
+  g.fillStyle = '#2c313a'; g.fillRect(0, c.height / 2 - 1, c.width, 2);
+  for (const e of S.events) {
+    if (e.e === 'die') { g.fillStyle = '#ffffff'; g.fillRect(X(e.t) - 1, 0, 3, c.height); }
+    else if (e.e === 'mk') { g.fillStyle = '#888'; g.fillRect(X(e.t), 0, 1, c.height); }
+    else if (e.e === 'aa' && e.hard) { g.fillStyle = sideCol(e.u, 0.6); g.fillRect(X(e.t), c.height * 0.75, 2, c.height * 0.25); }
+    else if (e.e === 'ia' && e.ld) { g.fillStyle = '#f2d14b'; g.fillRect(X(e.t), c.height * 0.75, 2, c.height * 0.25); }
+  }
+  for (const a of S.anoms) {
+    g.fillStyle = ANOM_COLORS[a.d] || '#fff';
+    const w = Math.max(3, (a.dur || 0) / S.tMax * c.width);
+    g.fillRect(X(a.t), 2, w, c.height * 0.45);
+  }
+}
+$('marks').addEventListener('click', e => {
+  const r = e.target.getBoundingClientRect(); const t = (e.clientX - r.left) / r.width * S.tMax;
+  let best = null, bd = 1e9; for (const a of S.anoms) { const d = Math.abs(a.t - t); if (d < bd) { bd = d; best = a; } }
+  if (best && bd < S.tMax * 0.01) jumpAnom(best); else setT(t);
+});
+$('marks').addEventListener('mousemove', e => {
+  const r = e.target.getBoundingClientRect(); const t = (e.clientX - r.left) / r.width * S.tMax;
+  const near = S.anoms.filter(a => Math.abs(a.t - t) < S.tMax * 0.01);
+  $('tip').textContent = near.length ? near.map(a => `${(a.t / 1000).toFixed(1)}s ${a.d} ${a.u}: ${a.ctx}`).join(' | ') : (t / 1000).toFixed(1) + ' s';
+});
+
+function sideCol(id, alpha) { const u = S.byId[id]; const c = u && u.side === 'B' ? [255, 93, 93] : [78, 163, 255]; return `rgba(${c},${alpha})`; }
+const MECH = { stun: 'STUN', poly: 'POLY', fear: 'FEAR', horror: 'HORROR', sap: 'SAP', incap: 'INCAP', sleep: 'SLEEP', disorient: 'DISOR', charm: 'MC', banish: 'BANISH' };
+
+// ---- render
+function render() {
+  const c = $('stage'), g = c.getContext('2d');
+  g.fillStyle = getComputedStyle(document.body).getPropertyValue('--bg'); g.fillRect(0, 0, c.width, c.height);
+  $('time').textContent = (S.t / 1000).toFixed(1) + ' s' + (S.go !== null ? ` (go+${((S.t - S.go) / 1000).toFixed(1)})` : '');
+  if (!S.hdr) return;
+  const dpr = devicePixelRatio;
+  // grid + obstacles
+  const cell = (S.hdr.cell || 2) * V.scale;
+  g.fillStyle = '#3a3f48';
+  for (const o of S.hdr.obstacles || []) { const [x, y] = W2S(o[0], o[1]); g.fillRect(x - cell / 2, y - cell / 2, cell, cell); }
+  g.strokeStyle = '#23272e'; g.lineWidth = 1;
+  for (let r = 10; r <= 50; r += 10) { const [x, y] = W2S(V.cx, V.cy); g.beginPath(); g.arc(x, y, r * V.scale, 0, 7); g.stroke(); }
+  const [f0, f1, k] = frameAt(S.t);
+  if (!f0) return;
+  const pos = {};
+  for (const [id, s] of Object.entries(f0)) {
+    if (s.dd) { pos[id] = null; continue; }
+    const n = f1 && f1[id] && !f1[id].dd ? f1[id] : s;
+    const x = s.x + (n.x - s.x) * k, y = s.y + (n.y - s.y) * k;
+    pos[id] = W2S(x, y);
+  }
+  // target lines
+  for (const [id, s] of Object.entries(f0)) {
+    if (!pos[id] || !s.tg || !pos[s.tg]) continue;
+    const [x1, y1] = pos[id], [x2, y2] = pos[s.tg];
+    g.strokeStyle = sideCol(id, s.los === 0 ? 0.25 : 0.55); g.setLineDash(s.los === 0 ? [4 * dpr, 4 * dpr] : []);
+    g.lineWidth = 1.5 * dpr; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  }
+  g.setLineDash([]);
+  // units
+  g.textAlign = 'center';
+  for (const [id, s] of Object.entries(f0)) {
+    const u = S.byId[id] || { side: '?', name: id }; const p = pos[id];
+    if (!p) {
+      const ls = lastAlive(id); if (!ls) continue; const [x, y] = W2S(ls.x, ls.y);
+      g.fillStyle = '#666'; g.font = `${11 * dpr}px system-ui`; g.fillText('x ' + (u.name || id), x, y); continue;
+    }
+    const [x, y] = p; const r = (u.pet ? 4 : 7) * dpr;
+    g.fillStyle = sideCol(id, 1); g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    if (s.cc) { g.strokeStyle = '#c88cff'; g.lineWidth = 3 * dpr; g.beginPath(); g.arc(x, y, r + 3 * dpr, 0, 7); g.stroke(); }
+    else if (s.rt) { g.strokeStyle = '#7fd0ff'; g.lineWidth = 2 * dpr; g.beginPath(); g.arc(x, y, r + 3 * dpr, 0, 7); g.stroke(); }
+    // facing tick (orientation is a world angle; rotate with the view)
+    const a = s.o - V.rot; const fx = Math.cos(a), fy = -Math.sin(a);
+    g.strokeStyle = '#fff'; g.lineWidth = 2 * dpr; g.beginPath(); g.moveTo(x, y); g.lineTo(x + fx * (r + 7 * dpr), y + fy * (r + 7 * dpr)); g.stroke();
+    // movement arrow
+    if (s.mv) { g.fillStyle = s.mv === 'B' ? '#ff6a00' : '#9aa'; g.font = `${10 * dpr}px system-ui`; g.fillText(s.mv === 'B' ? 'BACK' : s.mv === 'S' ? 'strafe' : '', x, y + r + 24 * dpr); }
+    // name + hp bar
+    g.font = `${11 * dpr}px system-ui`; g.fillStyle = '#d9dde4';
+    if (!u.pet) g.fillText(`${id} ${u.name || ''}`, x, y - r - 16 * dpr);
+    const bw = (u.pet ? 22 : 40) * dpr, bh = 4 * dpr, bx = x - bw / 2, by = y - r - 12 * dpr;
+    g.fillStyle = '#000'; g.fillRect(bx, by, bw, bh);
+    g.fillStyle = s.hp < 35 ? '#e04040' : s.hp < 60 ? '#e0a030' : '#3ccf6e'; g.fillRect(bx, by, bw * s.hp / 100, bh);
+    // cast / cc text
+    let line = y + r + 12 * dpr;
+    g.font = `${10 * dpr}px system-ui`;
+    if (s.cs || s.ch) { g.fillStyle = '#f2d14b'; g.fillText(`${s.ch ? 'chan' : 'cast'} ${s.cs || s.ch} ${(s.cr / 1000).toFixed(1)}s`, x, line); line += 11 * dpr; }
+    if (s.cc) { g.fillStyle = '#c88cff'; g.fillText(`${MECH[s.cc] || s.cc} ${(s.ccr / 1000).toFixed(1)}s`, x, line); line += 11 * dpr; }
+    if (s.aa) { g.fillStyle = '#bbb'; g.fillText(s.as ? 'melee+shot' : 'melee', x, y - r - 28 * dpr); } else if (s.as) { g.fillStyle = '#bbb'; g.fillText('auto shot', x, y - r - 28 * dpr); }
+  }
+  // anomaly highlight
+  for (const a of S.anoms) if (S.t >= a.t && S.t <= a.t + Math.max(a.dur || 0, 600) && pos[a.u]) {
+    const [x, y] = pos[a.u]; g.strokeStyle = ANOM_COLORS[a.d] || '#fff'; g.lineWidth = 2 * dpr; g.setLineDash([3 * dpr, 3 * dpr]);
+    g.beginPath(); g.arc(x, y, 20 * dpr, 0, 7); g.stroke(); g.setLineDash([]);
+    g.fillStyle = ANOM_COLORS[a.d] || '#fff'; g.font = `${10 * dpr}px system-ui`; g.fillText(a.d, x, y + 34 * dpr);
+  }
+  renderSide(f0);
+}
+function lastAlive(id) { for (let i = S.ticks.length - 1; i >= 0; --i) { if (S.ticks[i] > S.t) continue; const s = S.frames.get(S.ticks[i])[id]; if (s && !s.dd) return s; } return null; }
+function renderSide(f) {
+  let h = '';
+  for (const u of S.units) {
+    const s = f[u.id]; if (!s) continue;
+    const act = s._act ? `${esc(s._act.act)} &lt;- ${esc(s._act.trg)} <span class="k">(${((S.t - s._act.t) / 1000).toFixed(1)}s ago)</span>` : '';
+    h += `<div class="unit"><span class="n ${u.side}">${u.id} ${esc(u.name || '')}</span> <span class="k">${esc(u.spec)}${u.healer ? ' healer' : ''}</span><br>` +
+      (s.dd ? 'dead' : `hp ${s.hp}% pw ${s.pw}% tg ${s.tg || '-'} ${s.d !== undefined ? s.d + 'yd' : ''} ${s.los === 0 ? 'NO LOS' : ''} ${s.lh === 0 ? '| healer no LOS' : ''}` +
+      `${s.cc ? ' | ' + s.cc + ' ' + s.ccr + 'ms' : ''}${s.rt ? ' | root' : ''}${s.sil ? ' | silence' : ''}${s.sr ? ' | speed ' + s.sr + '%' : ''}${s.im ? ' | immune ' + s.im : ''}` +
+      `${s.df ? ' | def ' + s.df.join(',') : ''}${s.ir !== undefined ? ' | int ' + (s.ir === 0 ? 'READY' : (s.ir / 1000).toFixed(1) + 's') : ''}` +
+      `${s.mv ? ' | move ' + s.mv : ''}${s.mf ? ' (' + s.mf + ')' : ''}<br>${act}`) + '</div>';
+  }
+  $('units').innerHTML = h;
+  const lo = S.t - 3000, hi = S.t + 3000;
+  $('events').innerHTML = S.events.filter(e => e.t >= lo && e.t <= hi).slice(0, 80).map(e =>
+    `<div class="${Math.abs(e.t - S.t) < 300 ? 'now' : ''}">${(e.t / 1000).toFixed(1)} ${e.e} ${e.u || ''}${e.sp ? ' ' + e.sp : ''}${e.tg ? ' > ' + e.tg : ''}${e.by ? ' by ' + e.by : ''}${e.m ? ' ' + e.m : ''}${e.n ? ' ' + e.n : ''}${e.ld ? ' LANDED' : ''}${e.self === 0 && e.e === 'cx' ? ' INTERRUPTED' : ''}</div>`).join('');
+}
+function esc(s) { return String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]); }
+resize();
+</script>
+</body>
+</html>
