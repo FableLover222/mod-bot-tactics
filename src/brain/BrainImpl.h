@@ -146,6 +146,9 @@ namespace BrainImpl
         uint32 killSince = 0;
         uint32 updMs = 0;
         uint32 lastSeen = 0;
+        // CC announced by a teammate (e.g. Psychic Scream in ~0.5 s): damage dealers stop hitting it now
+        ObjectGuid ccPending;
+        uint32 ccPendingMs = 0;
     };
 
     std::mutex g_stLock;
@@ -717,6 +720,9 @@ namespace BrainImpl
             bot->Attack(t, true);
             Act(c, "melee attack");
         }
+        // an off-target shot (Silencing Shot on the healer) moved the selection: back to the melee target
+        if (bot->GetTarget() != t->GetGUID())
+            bot->SetSelection(t->GetGUID());
         if (!bot->HasInArc(float(M_PI) * 0.8f, t) && !MovingNow(bot))
             Face(bot, t);
     }
@@ -793,11 +799,12 @@ namespace BrainImpl
         Player* k = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
         if (k && std::find(c.enemies.begin(), c.enemies.end(), k) == c.enemies.end())
             k = nullptr;
-        if (k && !InBreakableCc(k) && !DamageImmune(k))
+        auto pending = [&](Player* e) { return c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500; };
+        if (k && !InBreakableCc(k) && !DamageImmune(k) && !pending(k))
             return k;
         Player* alt = nullptr;
         for (Player* e : c.enemies)
-            if (e != k && !InBreakableCc(e) && !DamageImmune(e))
+            if (e != k && !InBreakableCc(e) && !DamageImmune(e) && !pending(e))
                 if (!alt || Dist(c.bot, e) < Dist(c.bot, alt))
                     alt = e;
         return alt;
@@ -968,8 +975,20 @@ namespace BrainImpl
 
         if (!tgt)
         {
-            AutoShot(c, nullptr);
+            // only an immune enemy left (Divine Shield / Ice Block): stay armed on it so the first shot goes out
+            // the moment it drops (our priest Mass Dispels it); no pet, no damage spells
+            Player* imm = nullptr;
+            for (Player* e : c.enemies)
+                if (DamageImmune(e) && !InBreakableCc(e))
+                    imm = e;
+            AutoShot(c, imm);
             PetAttack(c, nullptr);
+            if (imm && Dist(bot, imm) <= 33.0f && Los(bot, imm))
+            {
+                if (MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                return;
+            }
             // approach the enemy team / stay with the healer
             Player* any = nullptr;
             for (Player* e : c.enemies)
@@ -1146,8 +1165,22 @@ namespace BrainImpl
         if (onMe && Dist(bot, onMe) <= 7.0f && !FearImmune(onMe) && !InBreakableCc(onMe) &&
             BtPvp::DrAllows(onMe, Rank(c, P_SCREAM)) && (Hp(bot) < 85.0f || c.now - s.stSince > 1500))
         {
-            if (Cast(c, bot, P_SCREAM, "psychic scream peel"))
-                return;
+            // announce the fear so the hunter stops shooting the target (in-flight shots break it), then fear
+            // ~0.5 s later; at low HP fear at once
+            uint32 sid = Rank(c, P_SCREAM);
+            if (sid && Ready(c, sid))
+            {
+                bool announced = c.co->ccPending == onMe->GetGUID() && c.now - c.co->ccPendingMs < 1500;
+                if (!announced)
+                {
+                    c.co->ccPending = onMe->GetGUID();
+                    c.co->ccPendingMs = c.now;
+                    Act(c, "announce scream");
+                }
+                if ((announced && c.now - c.co->ccPendingMs >= 500) || Hp(bot) < 45.0f)
+                    if (Cast(c, bot, P_SCREAM, "psychic scream peel"))
+                        return;
+            }
         }
         if (onMe && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) && IsMeleeP(onMe) &&
             onMe->getClass() == CLASS_WARRIOR && Cast(c, bot, P_FEARWARD, "fear ward self"))
@@ -1202,6 +1235,16 @@ namespace BrainImpl
             }
             default:
             {
+                // walk into Mass Dispel range of a bubbled enemy
+                Player* bubbled = nullptr;
+                for (Player* e : c.enemies)
+                    if ((e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK)) && (Dist(bot, e) >= 27.0f || !Los(bot, e)))
+                        bubbled = e;
+                if (bubbled && lh > 45.0f && !OnCd(bot, Rank(c, P_MASSDISPEL)))
+                {
+                    MoveTo(c, bubbled->GetPositionX(), bubbled->GetPositionY(), bubbled->GetPositionZ(), "to mass dispel range");
+                    break;
+                }
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
                 Player* closeMelee = MeleeOn(c, bot, 12.0f);
                 float x, y, z;
@@ -1239,9 +1282,19 @@ namespace BrainImpl
         // Mass Dispel a Divine Shield / Ice Block (the only answer to it) when we are not about to be interrupted
         if (lh > 45.0f && CastSafe(c, 1700))
             for (Player* e : c.enemies)
-                if ((e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK)) && Dist(bot, e) < 28.0f &&
-                    CastAt(c, e, P_MASSDISPEL, "mass dispel immunity"))
-                    return;
+                if (e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK))
+                {
+                    if (Dist(bot, e) < 28.0f && Los(bot, e))
+                    {
+                        if (CastAt(c, e, P_MASSDISPEL, "mass dispel immunity"))
+                            return;
+                    }
+                    else if (!onMe && !OnCd(bot, Rank(c, P_MASSDISPEL)))
+                    {
+                        MoveTo(c, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), "to mass dispel range");
+                        return;
+                    }
+                }
 
         // utility when healthy -------------------------------------------------------------------------------
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
