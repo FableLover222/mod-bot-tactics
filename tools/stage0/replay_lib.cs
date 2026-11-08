@@ -96,10 +96,10 @@ namespace Replay
     public class UnitInfo
     {
         public string Id, Name, Spec, Side;
-        public bool Healer, Pet, Legacy;
+        public bool Healer, Pet, Legacy, Brain;
         public string Cls { get { int c = Spec.IndexOf(':'); return c < 0 ? Spec : Spec.Substring(0, c); } }
         public int Tab { get { int c = Spec.IndexOf(':'); int t; return c >= 0 && int.TryParse(Spec.Substring(c + 1, 1), out t) ? t : -1; } }
-        public string Key { get { return Spec + (Legacy ? "/legacy" : ""); } }
+        public string Key { get { return Spec + (Legacy ? "/legacy" : "") + (Brain ? "/brain" : ""); } }
 
         public bool IsMelee
         {
@@ -312,6 +312,8 @@ namespace Replay
             u.Id = Sx(d, "id"); u.Name = Sx(d, "name"); u.Spec = Sx(d, "spec"); u.Side = Sx(d, "side");
             u.Healer = I(d, "healer", 0) == 1; u.Pet = I(d, "pet", 0) == 1;
             u.Legacy = PvpMask > 0 && (PvpMask & (u.Side == "A" ? 4 : 8)) != 0;
+            // Stage 1 brain (mask 16 = A, 32 = B) drives only MM hunters and Disc priests
+            u.Brain = PvpMask > 0 && (PvpMask & (u.Side == "A" ? 16 : 32)) != 0 && (u.Spec == "hunter:1" || u.Spec == "priest:0");
             Units.Add(u);
             ById[u.Id] = u;
         }

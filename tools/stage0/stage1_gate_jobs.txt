@@ -1,0 +1,5 @@
+# Stage 1 gate: brain hunter+disc (mask 16 = A, 32 = B) vs current AI hpal+arms, sides swapped, 128 matches
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 na lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 na lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 na lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 na lanes=8

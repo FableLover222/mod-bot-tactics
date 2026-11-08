@@ -12,6 +12,7 @@
 #include "PvpLoadout.h"
 #include "Pvp/BtPvp.h"
 #include "Pvp/BtTeam.h"
+#include "brain/Brain.h"
 
 #include "Chat.h"
 #include "CommandScript.h"
@@ -312,6 +313,7 @@ public:
     {
         LoadSettings();
         PvpLoadout::LoadConfig();
+        Brain::LoadConfig();
     }
 
     void OnUpdate(uint32 diff) override
@@ -323,6 +325,8 @@ public:
             PvpLoadout::LoadConfig();
             PlayerbotFactory::beforeRespecHook = &PvpLoadout::BeforeRespec;
             ArenaKillTargetValue::targetModeHook = &ArenaTargetModeHook;
+            Brain::LoadConfig();
+            Brain::Install();
             RegisterClass<WarriorAiObjectContext>();
             RegisterClass<PaladinAiObjectContext>();
             RegisterClass<DruidAiObjectContext>();
@@ -493,3 +497,6 @@ void AddSC_bot_tactics_module()
     new BotTacticsPvpLoadoutPlayer();
     new BotTacticsPvpLoadoutBg();
 }
+
+// Stage 1 PvP brain (header-only implementation, compiled in this translation unit).
+#include "brain/BrainImpl.h"
