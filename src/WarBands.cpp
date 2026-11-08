@@ -98,6 +98,7 @@
 #include "StringFormat.h"
 #include "World.h"
 
+#include "AiFactory.h"
 #include "AiObjectContext.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -140,7 +141,27 @@ namespace
         uint32 sweepMs = 5000;
         uint32 bandSize = 5;
         uint32 minHuntSize = 5;          // members alive needed to start a hunt (MIN_BAND..bandSize)
+        uint32 minEngageSize = 4;        // members alive needed to go on with a hunt (MIN_BAND..minHuntSize)
         uint32 recruitTimeoutSec = 180;  // an under-strength band that cannot refill within this dissolves
+        // formation mode: hunter = one band per real player, formed for him out of his sight (ping-pong);
+        // zone = legacy (bands of both factions form in real players' zones, roam and pick their prey)
+        bool hunterFormation = true;
+        bool alliedBands = false;        // zone mode: also form bands of the real player's own faction
+        uint32 maxHuntBandsPerPlayer = 1;
+        float gatherMinYards = 250.0f;   // hunter band gathering point: this far from the prey ...
+        float gatherMaxYards = 450.0f;   // ... up to this far
+        float hideMinYards = 150.0f;     // a spot out of the prey's LoS counts as hidden from this distance on
+        float pullYards = 1500.0f;       // recruits: idle bots within this of the prey (out of his sight)
+        bool lockMembers = true;         // members: no group / rpg / quest / grind strategies, stray mob aggro dropped
+        float recallYards = 150.0f;      // a member this far from its leader is teleported back when nobody sees it
+        bool composition = true;         // role composition by the prey's notoriety tier
+        uint32 doubleHealerPct = 50;     // tier 8: chance of a 2-healer band
+        // after the hunt (hunter bands): roam elsewhere in the zone (ambient world PvP vs enemy bots) or dissolve
+        uint32 roamPct = 50;
+        uint32 roamMinMin = 5;
+        uint32 roamMaxMin = 15;
+        float roamYards = 700.0f;        // roam spot: at least this far from every real player
+        bool roamAmbientPvp = true;
         uint32 minLevel = 10;
         uint32 levelRange = 3;
         float gatherRadius = 200.0f;
@@ -154,7 +175,7 @@ namespace
         float huntRadius = 300.0f;
         uint32 huntEvalSec = 20;
         uint32 huntChancePct = 35;
-        uint32 bandVsBandPct = 30;
+        uint32 bandVsBandPct = 0;
         uint32 maxLevelGap = 3;
         uint32 maxLevelGapBelow = 5;
         uint32 targetCooldownMin = 20;
@@ -271,8 +292,36 @@ namespace
         c.bandSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.BandSize", 5), MIN_BAND, 5);
         c.minHuntSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.MinHuntSize", c.bandSize),
                                            MIN_BAND, c.bandSize);
+        c.minEngageSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.MinEngageSize", 4),
+                                             MIN_BAND, c.minHuntSize);
         c.recruitTimeoutSec =
             std::max<uint32>(10, sConfigMgr->GetOption<uint32>("BotTactics.Warband.RecruitTimeoutSec", 180));
+        {
+            std::string fm = sConfigMgr->GetOption<std::string>("BotTactics.Warband.Formation", "hunter");
+            std::transform(fm.begin(), fm.end(), fm.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+            c.hunterFormation = fm != "zone";
+            if (fm != "zone" && fm != "hunter")
+                LOG_ERROR("module", "[Warband] BotTactics.Warband.Formation = '{}' unknown, using hunter", fm);
+        }
+        c.alliedBands = sConfigMgr->GetOption<bool>("BotTactics.Warband.AlliedBands", false);
+        c.maxHuntBandsPerPlayer =
+            std::max<uint32>(1, sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxHuntBandsPerPlayer", 1));
+        c.gatherMinYards = std::max(50.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.GatherMinYards", 250.0f));
+        c.gatherMaxYards =
+            std::max(c.gatherMinYards + 20.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.GatherMaxYards", 450.0f));
+        c.hideMinYards = sConfigMgr->GetOption<float>("BotTactics.Warband.HideMinYards", 150.0f);
+        c.pullYards = std::max(200.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.PullYards", 1500.0f));
+        c.lockMembers = sConfigMgr->GetOption<bool>("BotTactics.Warband.LockMembers", true);
+        c.recallYards = std::max(40.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.RecallYards", 150.0f));
+        c.composition = sConfigMgr->GetOption<bool>("BotTactics.Warband.Composition.Enable", true);
+        c.doubleHealerPct =
+            std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Composition.DoubleHealerPct", 50));
+        c.roamPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.AfterHunt.RoamPct", 50));
+        c.roamMinMin = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("BotTactics.Warband.AfterHunt.RoamMinMinutes", 5));
+        c.roamMaxMin =
+            std::max(c.roamMinMin, sConfigMgr->GetOption<uint32>("BotTactics.Warband.AfterHunt.RoamMaxMinutes", 15));
+        c.roamYards = std::max(300.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.AfterHunt.RoamYards", 700.0f));
+        c.roamAmbientPvp = sConfigMgr->GetOption<bool>("BotTactics.Warband.AfterHunt.AmbientPvp", true);
         c.minLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MinLevel", 10);
         c.levelRange = sConfigMgr->GetOption<uint32>("BotTactics.Warband.LevelRange", 3);
         c.gatherRadius = sConfigMgr->GetOption<float>("BotTactics.Warband.GatherRadius", 200.0f);
@@ -286,7 +335,7 @@ namespace
         c.huntRadius = sConfigMgr->GetOption<float>("BotTactics.Warband.HuntRadius", 300.0f);
         c.huntEvalSec = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("BotTactics.Warband.HuntEvalSec", 20));
         c.huntChancePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.HuntChancePct", 35));
-        c.bandVsBandPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.BandVsBandPct", 30));
+        c.bandVsBandPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.BandVsBandPct", 0));
         c.maxLevelGap = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxLevelGap", 3);
         c.maxLevelGapBelow = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxLevelGapBelow", 5);
         c.targetCooldownMin = sConfigMgr->GetOption<uint32>("BotTactics.Warband.TargetCooldownMin", 20);
@@ -365,6 +414,14 @@ namespace
                  cfg.enable, cfg.bandSize, cfg.minHuntSize, cfg.recruitTimeoutSec, cfg.levelRange, cfg.formIntervalSec, cfg.formChancePct, cfg.maxBots,
                  cfg.maxBandsPerZone, cfg.lifetimeMin, cfg.lifetimeMax, cfg.huntRadius, cfg.huntChancePct,
                  cfg.bandVsBandPct, cfg.flagTarget);
+        LOG_INFO("module",
+                 "[Warband] formation: {} (allied bands {}, {} hunting band(s) per player, gather {:.0f}-{:.0f} yd, hide "
+                 ">= {:.0f} yd, pull {:.0f} yd) minEngage={} lockMembers={} (recall {:.0f} yd) composition={} (2 healers "
+                 "at tier 8: {}%) after hunt: roam {}% for {}-{} min >= {:.0f} yd from players (ambient pvp {})",
+                 cfg.hunterFormation ? "hunter" : "zone", cfg.alliedBands, cfg.maxHuntBandsPerPlayer, cfg.gatherMinYards,
+                 cfg.gatherMaxYards, cfg.hideMinYards, cfg.pullYards, cfg.minEngageSize, cfg.lockMembers, cfg.recallYards,
+                 cfg.composition, cfg.doubleHealerPct, cfg.roamPct, cfg.roamMinMin, cfg.roamMaxMin, cfg.roamYards,
+                 cfg.roamAmbientPvp);
         LOG_INFO("module", "[Warband] safe hub: enable={} radius={} yd cache={}ms grace={}ms defend={}ms",
                  cfg.safeHubEnable, cfg.safeHubRadius, cfg.safeHubCacheMs, cfg.safeHubGraceMs, cfg.safeHubDefendMs);
         LOG_INFO("module",
@@ -470,6 +527,19 @@ namespace
         uint64 wipedSinceMs = 0;
         uint64 leaderDeadSinceMs = 0;
         uint64 noPlayerSinceMs = 0;
+        // hunter formation: the real player this band was formed for, his tier at formation, gathering point
+        ObjectGuid forPlayer;
+        uint32 tier = 0;
+        bool hasGather = false;
+        float gx = 0.0f, gy = 0.0f, gz = 0.0f;
+        // after the hunt: afterHunt = FastTick decides (roam or dissolve); postHunt = roaming elsewhere until roamUntilMs
+        bool afterHunt = false;
+        bool postHunt = false;
+        bool relocating = false;  // postHunt: still walking out of the players' sight
+        float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+        uint64 roamUntilMs = 0;
+        uint64 relocateSinceMs = 0;
+        std::string afterWhy;
     };
 
     struct RealPlayerInfo
@@ -485,6 +555,7 @@ namespace
     uint32 g_nextBandId = 1;
     uint64 g_now = 0;
     std::unordered_map<uint64, uint64> g_zoneNextForm;      // (map << 32 | zone) -> due time
+    std::unordered_map<uint64, uint64> g_playerNextForm;    // hunter formation: player raw guid -> due time
     std::unordered_map<uint64, uint64> g_playerCooldown;    // player raw guid -> no hunt before
     std::unordered_map<uint64, uint64> g_playerDiedToBand;  // player raw guid -> time of death
     std::unordered_set<uint64> g_memberSet;                 // raw guids of all band members
@@ -569,10 +640,13 @@ namespace
     // (playerbots world PvP, through ai::pvp::safehub::SetTargetVeto) for TargetCooldownMin. Read on map threads.
     std::mutex g_vetoLock;
     std::unordered_map<uint64, std::pair<uint64, uint64>> g_veto;  // bot raw guid -> (player raw guid, until game ms)
+    std::unordered_set<uint64> g_ambientSet;  // members of bands roaming after their hunt: bots only, no real player
     uint64 GameMsNow() { return uint64(GameTime::GetGameTimeMS().count()); }
     bool TargetVetoHook(Player* bot, Player* target)
     {
         std::lock_guard<std::mutex> lock(g_vetoLock);
+        if (!g_ambientSet.empty() && g_ambientSet.count(bot->GetGUID().GetRawValue()) && !GET_PLAYERBOT_AI(target))
+            return true;
         auto it = g_veto.find(bot->GetGUID().GetRawValue());
         return it != g_veto.end() && it->second.first == target->GetGUID().GetRawValue() &&
                it->second.second > GameMsNow();
@@ -615,9 +689,18 @@ namespace
     void RebuildMemberSet()
     {
         g_memberSet.clear();
+        std::unordered_set<uint64> ambient;
         for (auto const& [id, b] : g_bands)
             for (ObjectGuid const& g : b.members)
+            {
                 g_memberSet.insert(g.GetRawValue());
+                if (b.postHunt && !b.relocating && b.state != BandState::Hunting)
+                    ambient.insert(g.GetRawValue());
+            }
+        {
+            std::lock_guard<std::mutex> lock(g_vetoLock);
+            g_ambientSet.swap(ambient);
+        }
         std::lock_guard<std::mutex> lock(g_activeLock);  // copy for map threads (PlayerbotAI::forceActiveHook)
         g_activeSet = g_memberSet;
     }
@@ -908,11 +991,63 @@ namespace
 
     bool IsHealer(Player* p) { return PlayerbotAI::IsHeal(p, true); }
 
-    bool IsTankish(Player* p)
+    // Band roles by class + talent tree (AiFactory::GetPlayerSpecTab: the tree with the most points of the ACTIVE
+    // talent group; PvpLoadout builds the PvP group from the same tree, so the role is the same before and after the
+    // PvP switch). Plate classes count as tanks only in a tank tree (live: Ret / Unholy / Arms were logged "tank").
+    // Feral druids are cat DPS in PvP (the PvP premade of the feral tree is a cat build).
+    enum class Role : uint8
     {
-        uint8 c = p->getClass();
-        return PlayerbotAI::IsTank(p, true) || c == CLASS_WARRIOR || c == CLASS_PALADIN || c == CLASS_DEATH_KNIGHT;
+        Healer,
+        Tank,
+        Melee,
+        Caster,
+        Hunter
+    };
+    constexpr uint8 RoleBit(Role r) { return uint8(1u << uint8(r)); }
+    constexpr uint8 R_HEAL = RoleBit(Role::Healer), R_TANK = RoleBit(Role::Tank), R_MELEE = RoleBit(Role::Melee),
+                    R_CASTER = RoleBit(Role::Caster), R_HUNTER = RoleBit(Role::Hunter);
+
+    Role RoleOf(Player* p)
+    {
+        uint8 const tab = AiFactory::GetPlayerSpecTab(p);
+        switch (p->getClass())
+        {
+            case CLASS_WARRIOR: return tab == 2 ? Role::Tank : Role::Melee;
+            case CLASS_PALADIN: return tab == 0 ? Role::Healer : tab == 1 ? Role::Tank : Role::Melee;
+            case CLASS_HUNTER: return Role::Hunter;
+            case CLASS_ROGUE: return Role::Melee;
+            case CLASS_PRIEST: return tab == 2 ? Role::Caster : Role::Healer;
+            case CLASS_DEATH_KNIGHT: return tab == 0 ? Role::Tank : Role::Melee;
+            case CLASS_SHAMAN: return tab == 0 ? Role::Caster : tab == 1 ? Role::Melee : Role::Healer;
+            case CLASS_MAGE:
+            case CLASS_WARLOCK: return Role::Caster;
+            case CLASS_DRUID: return tab == 0 ? Role::Caster : tab == 1 ? Role::Melee : Role::Healer;
+        }
+        return Role::Melee;
     }
+
+    // Specs of the S / A tiers of the 3v3 tier list (guides/arena-3v3-comp-tierlist.txt): Arms, Ret, Holy Paladin,
+    // MM, Sub, Disc, Shadow, Unholy, all three shaman trees, Frost Mage, Affliction / Destruction, all three druid trees.
+    bool StrongSpec(Player* p)
+    {
+        uint8 const tab = AiFactory::GetPlayerSpecTab(p);
+        switch (p->getClass())
+        {
+            case CLASS_WARRIOR: return tab == 0;
+            case CLASS_PALADIN: return tab == 0 || tab == 2;
+            case CLASS_HUNTER: return tab == 1;
+            case CLASS_ROGUE: return tab == 2;
+            case CLASS_PRIEST: return tab == 0 || tab == 2;
+            case CLASS_DEATH_KNIGHT: return tab == 2;
+            case CLASS_SHAMAN: return true;
+            case CLASS_MAGE: return tab == 2;
+            case CLASS_WARLOCK: return tab == 0 || tab == 2;
+            case CLASS_DRUID: return true;
+        }
+        return false;
+    }
+
+    bool IsTankish(Player* p) { return RoleOf(p) == Role::Tank; }
 
     float BandAvgLevel(Band const& b)
     {
@@ -977,12 +1112,37 @@ namespace
             if (ai->HasStrategy("bg", BOT_STATE_NON_COMBAT))
                 ai->ChangeStrategy("-bg", BOT_STATE_NON_COMBAT);
         }
-        if (isLeader && b.state == BandState::Hunting && ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+        // A hunter band waiting at its gathering point / closing in does not grind (the leader would walk off).
+        bool const holdGrind = b.state == BandState::Hunting ||
+                               (!b.forPlayer.IsEmpty() && !b.postHunt && b.state != BandState::Resting);
+        if (isLeader && holdGrind && ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
             ai->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);  // don't stop for mobs on the way
+        // Locked to the band (Warband.LockMembers). Live 2026-11-08 members left their bands on their own:
+        //  - "group" strategy: "leave far away" (random trigger) leaves a bot-led group for good when the bot is a
+        //    SOLO grouper (20% of random bots), when its level differs from the leader's by more than 4 (empowered
+        //    leader at 77, refill recruits at 70-74), or at 2 x RpgDistance from it; the leader's "invite nearby"
+        //    pulls strangers into the band's group;
+        //  - members' own rpg / quest / grind / travel walk them away from the leader they should follow.
+        // ResetStrategies() on release restores all of them.
+        if (cfg.lockMembers)
+        {
+            static char const* const memberOff[] = {"new rpg", "rpg", "quest", "grind", "travel", "explore"};
+            if (ai->HasStrategy("group", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("-group", BOT_STATE_NON_COMBAT);
+            if (!isLeader)
+                for (char const* s : memberOff)
+                    if (ai->HasStrategy(s, BOT_STATE_NON_COMBAT))
+                        ai->ChangeStrategy(std::string("-") + s, BOT_STATE_NON_COMBAT);
+        }
         // No lone aggression inside a band: stock "pvp" makes each bot charge any enemy player it sees (live: a
         // stealthed rogue ran ahead and died alone). The coordinator engages for the whole band; members still
         // defend themselves through normal combat. ResetStrategies() on release restores it.
-        if (ai->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
+        // Exception: a band roaming after its hunt fights enemy BOTS on its own (ambient world PvP; real players are
+        // vetoed for its members by TargetVetoHook).
+        bool const ambient = cfg.roamAmbientPvp && b.postHunt && !b.relocating && b.state != BandState::Hunting;
+        if (ambient && !ai->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
+            ai->ChangeStrategy("+pvp", BOT_STATE_NON_COMBAT);
+        else if (!ambient && ai->HasStrategy("pvp", BOT_STATE_NON_COMBAT))
             ai->ChangeStrategy("-pvp", BOT_STATE_NON_COMBAT);
         // Offensive cooldowns: the class "boost" strategies fire on a player "current target" (set on engage).
         // Default on for most bots; make sure (warrior / DK have no "boost" strategy).
@@ -1278,18 +1438,256 @@ namespace
     }
 
     // ------------------------------------------------------------------------------------------------ formation
-    char const* RoleName(Player* p) { return IsHealer(p) ? "healer" : IsTankish(p) ? "tank" : "dps"; }
-
-    // "Name lvl role" for the logs.
-    std::string MemberDesc(Player* p)
+    char const* RoleName(Player* p)
     {
-        return Acore::StringFormat("{} {} {}", p->GetName(), p->GetLevel(), RoleName(p));
+        switch (RoleOf(p))
+        {
+            case Role::Healer: return "healer";
+            case Role::Tank: return "tank";
+            case Role::Melee: return "melee";
+            case Role::Caster: return "caster";
+            case Role::Hunter: return "hunter";
+        }
+        return "?";
     }
 
-    // Refill: add up to `want` idle random bots of the band's team near the leader (same map, within GatherRadius,
-    // level within LevelRange of the band's formation level), a healer first if it has none, never a 3rd healer.
-    // Adds them to the group and sets their AI, but does NOT touch b.members (the caller may be iterating it):
-    // returns the recruits for the caller to append.
+    // "Name lvl Class role[*]" for the logs (* = a strong spec of the tier list).
+    std::string MemberDesc(Player* p)
+    {
+        return Acore::StringFormat("{} {} {} {}{}", p->GetName(), p->GetLevel(), ClassNameOf(p->getClass()), RoleName(p),
+                                   StrongSpec(p) ? "*" : "");
+    }
+
+    // ---- sight: the client sees nothing beyond the map's visibility range; nearer, terrain (vmap LoS) hides.
+    bool SeenBy(Player* r, uint32 mapId, float x, float y, float z)
+    {
+        if (!r || !r->IsInWorld() || r->GetMapId() != mapId)
+            return false;
+        float const d = r->GetExactDist(x, y, z);
+        if (d >= r->GetMap()->GetVisibilityRange() + 10.0f)
+            return false;
+        if (d < cfg.hideMinYards)
+            return true;
+        return r->GetMap()->isInLineOfSight(r->GetPositionX(), r->GetPositionY(), r->GetPositionZ() + 2.0f, x, y,
+                                            z + 2.0f, r->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP,
+                                            VMAP::ModelIgnoreFlags::Nothing);
+    }
+
+    // Not on any real player's screen (snapshot of the last sweep).
+    bool HiddenFromReals(uint32 mapId, float x, float y, float z)
+    {
+        for (RealPlayerInfo const& rp : g_realPlayers)
+            if (rp.mapId == mapId && SeenBy(ObjectAccessor::FindPlayer(rp.guid), mapId, x, y, z))
+                return false;
+        return true;
+    }
+
+    bool HiddenFromReals(Player* p)
+    {
+        return HiddenFromReals(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ());
+    }
+
+    float NearestRealYards(uint32 mapId, float x, float y, float z)
+    {
+        float best = 1e9f;
+        for (RealPlayerInfo const& rp : g_realPlayers)
+            if (rp.mapId == mapId)
+                if (Player* r = ObjectAccessor::FindPlayer(rp.guid); r && r->IsInWorld() && r->GetMapId() == mapId)
+                    best = std::min(best, r->GetExactDist(x, y, z));
+        return best;
+    }
+
+    // A spot on the ground of `from`'s zone, minD..maxD from it (direction baseAng +- spread), not in water, not in a
+    // city / sanctuary / blacklisted area, out of every real player's sight and at least minRealYards from each.
+    // Spots `from` has no LoS to (behind terrain) are preferred; a spot hidden by distance alone is the fallback.
+    bool FindSpot(Player* from, float minD, float maxD, float baseAng, float spread, float minRealYards, float& ox,
+                  float& oy, float& oz)
+    {
+        Map* map = from->GetMap();
+        if (!map)
+            return false;
+        uint32 const phase = from->GetPhaseMask(), zone = from->GetZoneId(), mapId = from->GetMapId();
+        bool haveFallback = false;
+        for (uint32 i = 0; i < 40; ++i)
+        {
+            float const ang = baseAng + frand(-spread, spread);
+            float const d = frand(minD, maxD);
+            float const x = from->GetPositionX() + std::cos(ang) * d;
+            float const y = from->GetPositionY() + std::sin(ang) * d;
+            if (!Acore::IsValidMapCoord(x, y))
+                continue;
+            float const z = map->GetHeight(phase, x, y, from->GetPositionZ() + 100.0f, true, 300.0f);
+            if (z <= INVALID_HEIGHT + 1.0f)
+                continue;
+            if (map->IsInWater(phase, x, y, z, 2.0f) || map->GetZoneId(phase, x, y, z) != zone)
+                continue;
+            uint32 const area = map->GetAreaId(phase, x, y, z);
+            if (AreaFlagsForbid(area) || cfg.zoneBlacklist.count(area))
+                continue;
+            if (minRealYards > 0.0f && NearestRealYards(mapId, x, y, z) < minRealYards)
+                continue;
+            if (!HiddenFromReals(mapId, x, y, z))
+                continue;
+            bool const behindTerrain =
+                !map->isInLineOfSight(from->GetPositionX(), from->GetPositionY(), from->GetPositionZ() + 2.0f, x, y,
+                                      z + 2.0f, phase, LINEOFSIGHT_CHECK_VMAP, VMAP::ModelIgnoreFlags::Nothing);
+            if (behindTerrain || !haveFallback)
+            {
+                ox = x;
+                oy = y;
+                oz = z;
+                haveFallback = true;
+            }
+            if (behindTerrain)
+                return true;
+        }
+        return haveFallback;
+    }
+
+    // Teleport a band member to (x, y, z) + a few yards (ground height of the offset spot).
+    void PlaceAt(Player* p, float x, float y, float z, float o)
+    {
+        float px = x + frand(-4.0f, 4.0f), py = y + frand(-4.0f, 4.0f), pz = z;
+        float gz = p->GetMap()->GetHeight(p->GetPhaseMask(), px, py, z + 10.0f, true, 30.0f);
+        if (gz > INVALID_HEIGHT + 1.0f && std::fabs(gz - z) < 8.0f)
+            pz = gz;
+        else
+        {
+            px = x;
+            py = y;
+        }
+        p->NearTeleportTo(px, py, pz + 0.5f, o);
+    }
+
+    // ---- composition by the prey's notoriety tier (BotTactics.Warband.Composition.*)
+    struct Slot
+    {
+        uint8 roles;
+        bool strong;  // a strong spec preferred (tiers 6..8)
+    };
+
+    // Tier 0-2: no slots (random, caps only). 3-5: healer + 2 melee (one may be the tank) + 2 ranged (casters, or
+    // casters / hunters). 6-8: healer + 2 strong melee + 2 strong casters / hunters, no tank; tier 8 sometimes
+    // (DoubleHealerPct) 2 healers + 3 DPS.
+    std::vector<Slot> CompositionPlan(uint32 tier, uint32 size)
+    {
+        std::vector<Slot> plan;
+        if (!cfg.composition || tier <= 2)
+            return plan;
+        uint8 const ranged = R_CASTER | R_HUNTER;
+        if (tier <= 5)
+        {
+            uint8 const r = urand(0, 1) ? uint8(R_CASTER) : ranged;
+            plan = {{R_HEAL, false}, {uint8(R_MELEE | R_TANK), false}, {R_MELEE, false}, {r, false}, {r, false}};
+        }
+        else if (tier >= 8 && urand(1, 100) <= cfg.doubleHealerPct)
+            plan = {{R_HEAL, true}, {R_HEAL, true}, {R_MELEE, true}, {ranged, true}, {uint8(R_MELEE | ranged), true}};
+        else
+            plan = {{R_HEAL, true}, {R_MELEE, true}, {R_MELEE, true}, {ranged, true}, {ranged, true}};
+        if (plan.size() > size)
+            plan.resize(size);
+        return plan;
+    }
+
+    // Up to `want` of `cand` (in order of preference) for a band that already has `existing`: plan slots first
+    // (strong specs first where asked), then whatever is left - a healer if there is none, DPS, a 2nd healer, and a
+    // tank only as the last resort. Never more than 1 tank or 2 healers.
+    std::vector<Player*> PickComposition(std::vector<Player*> const& cand, std::vector<Player*> const& existing,
+                                         uint32 want, uint32 tier)
+    {
+        std::vector<Player*> picks;
+        std::vector<Slot> plan = CompositionPlan(tier, cfg.bandSize);
+        std::vector<bool> filled(plan.size(), false);
+        std::unordered_map<Player*, Role> roles;
+        auto roleOf = [&roles](Player* p)
+        {
+            auto it = roles.find(p);
+            return it != roles.end() ? it->second : (roles[p] = RoleOf(p));
+        };
+        uint32 tanks = 0, healers = 0;
+        auto count = [&](Player* p)
+        {
+            Role r = roleOf(p);
+            tanks += r == Role::Tank ? 1 : 0;
+            healers += r == Role::Healer ? 1 : 0;
+        };
+        auto slotFor = [&](Player* p, bool strongOnly) -> int
+        {
+            for (size_t i = 0; i < plan.size(); ++i)
+                if (!filled[i] && (plan[i].roles & RoleBit(roleOf(p))) && (!strongOnly || !plan[i].strong || StrongSpec(p)))
+                    return int(i);
+            return -1;
+        };
+        for (Player* e : existing)
+        {
+            count(e);
+            int i = slotFor(e, true);
+            if (i < 0)
+                i = slotFor(e, false);
+            if (i >= 0)
+                filled[i] = true;
+        }
+        std::unordered_set<Player*> used;
+        auto capOk = [&](Player* c)
+        {
+            Role r = roleOf(c);
+            return !(r == Role::Tank && tanks >= 1) && !(r == Role::Healer && healers >= 2);
+        };
+        auto take = [&](Player* c)
+        {
+            picks.push_back(c);
+            used.insert(c);
+            count(c);
+        };
+        for (bool strict : {true, false})
+            for (size_t i = 0; i < plan.size() && picks.size() < want; ++i)
+            {
+                if (filled[i])
+                    continue;
+                for (Player* c : cand)
+                    if (!used.count(c) && (plan[i].roles & RoleBit(roleOf(c))) && (!strict || !plan[i].strong || StrongSpec(c)) &&
+                        capOk(c))
+                    {
+                        take(c);
+                        filled[i] = true;
+                        break;
+                    }
+            }
+        auto isDps = [&](Player* c)
+        {
+            Role r = roleOf(c);
+            return r == Role::Melee || r == Role::Caster || r == Role::Hunter;
+        };
+        if (!healers)
+            for (Player* c : cand)
+                if (picks.size() < want && !used.count(c) && roleOf(c) == Role::Healer)
+                {
+                    take(c);
+                    break;
+                }
+        bool const preferStrong = tier >= 6 && cfg.composition;
+        for (bool strong : {true, false})
+        {
+            if (strong && !preferStrong)
+                continue;
+            for (Player* c : cand)
+                if (picks.size() < want && !used.count(c) && isDps(c) && (!strong || StrongSpec(c)))
+                    take(c);
+        }
+        for (Player* c : cand)
+            if (picks.size() < want && !used.count(c) && roleOf(c) == Role::Healer && capOk(c))
+                take(c);
+        for (Player* c : cand)
+            if (picks.size() < want && !used.count(c) && roleOf(c) == Role::Tank && capOk(c))
+                take(c);
+        return picks;
+    }
+
+    // Refill: add up to `want` idle random bots of the band's team (level within LevelRange of the band's formation
+    // level), picked by the composition of its tier. Zone bands: near the leader (GatherRadius). Hunter bands: within
+    // PullYards of their prey, taken only where no real player sees them and teleported to the leader while he is
+    // out of sight too. Adds them to the group and sets their AI, but does NOT touch b.members (the caller may be
+    // iterating it): returns the recruits for the caller to append.
     std::vector<Player*> Recruit(Band& b, Player* leader, Group* grp, uint32 want)
     {
         std::vector<Player*> added;
@@ -1301,51 +1699,49 @@ namespace
         uint32 minLvl = base > cfg.levelRange ? base - cfg.levelRange : 1;
         uint32 maxLvl = base + cfg.levelRange;
 
+        bool const hunter = !b.forPlayer.IsEmpty();
+        Player* prey = hunter ? ObjectAccessor::FindPlayer(b.forPlayer) : nullptr;
+        if (prey && (!prey->IsInWorld() || prey->GetMapId() != leader->GetMapId()))
+            prey = nullptr;
+        bool const leaderHidden = hunter && HiddenFromReals(leader);
+        Player* center = hunter && prey && leaderHidden ? prey : leader;
+        float const radius = center == prey ? cfg.pullYards : cfg.gatherRadius;
+
         std::vector<Player*> cand;
         for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
         {
             if (!p || p == leader || p->GetMapId() != leader->GetMapId() || p->GetTeamId() != b.team)
                 continue;
-            if (p->GetLevel() < minLvl || p->GetLevel() > maxLvl || p->GetExactDist2d(leader) > cfg.gatherRadius)
+            if (p->GetLevel() < minLvl || p->GetLevel() > maxLvl || p->GetExactDist2d(center) > radius)
                 continue;
-            if (IsIdleCandidate(p))
-                cand.push_back(p);
+            if (!IsIdleCandidate(p))
+                continue;
+            if (center == prey && !HiddenFromReals(p))  // would vanish in front of a player
+                continue;
+            cand.push_back(p);
         }
         if (cand.empty())
             return added;
         std::sort(cand.begin(), cand.end(),
                   [leader](Player* x, Player* y) { return leader->GetExactDist2d(x) < leader->GetExactDist2d(y); });
 
-        uint32 healers = 0;
+        std::vector<Player*> existing;
         for (ObjectGuid const& g : b.members)
             if (Player* m = ObjectAccessor::FindPlayer(g))
-                healers += IsHealer(m) ? 1 : 0;
+                existing.push_back(m);
 
-        auto add = [&](Player* c)
+        for (Player* c : PickComposition(cand, existing, want, b.tier))
         {
             if (grp->IsFull() || !grp->AddMember(c))
-                return false;
+                continue;
             ApplyMemberAI(b, c, leader, true);
-            if (cfg.gatherTeleportYards > 0.0f && c->GetExactDist(leader) > cfg.gatherTeleportYards)
+            if (center == prey)
+                PlaceAt(c, leader->GetPositionX(), leader->GetPositionY(), leader->GetPositionZ(), leader->GetOrientation());
+            else if (cfg.gatherTeleportYards > 0.0f && c->GetExactDist(leader) > cfg.gatherTeleportYards)
                 c->NearTeleportTo(leader->GetPositionX() + frand(-3.0f, 3.0f), leader->GetPositionY() + frand(-3.0f, 3.0f),
                                   leader->GetPositionZ() + 0.5f, leader->GetOrientation());
-            healers += IsHealer(c) ? 1 : 0;
             added.push_back(c);
-            return true;
-        };
-        auto taken = [&](Player* c) { return std::find(added.begin(), added.end(), c) != added.end(); };
-        // 1. a healer when the band has none
-        if (!healers)
-            for (Player* c : cand)
-                if (added.size() < want && IsHealer(c) && add(c))
-                    break;
-        // 2. non-healers, then 3. a 2nd healer only when nothing else is around
-        for (Player* c : cand)
-            if (added.size() < want && !taken(c) && !IsHealer(c))
-                add(c);
-        for (Player* c : cand)
-            if (added.size() < want && !taken(c) && IsHealer(c) && healers < 2)
-                add(c);
+        }
         return added;
     }
 
@@ -1413,31 +1809,8 @@ namespace
         std::sort(bestNeigh.begin(), bestNeigh.end(),
                   [leader](Player* a, Player* b) { return leader->GetExactDist2d(a) < leader->GetExactDist2d(b); });
 
-        std::vector<Player*> picked;
-        bool haveHealer = IsHealer(leader), haveTank = IsTankish(leader);
-        auto take = [&](auto pred)
-        {
-            for (Player* c : bestNeigh)
-                if (picked.size() + 1 < want && pred(c) && std::find(picked.begin(), picked.end(), c) == picked.end())
-                {
-                    picked.push_back(c);
-                    return true;
-                }
-            return false;
-        };
-        if (!haveHealer)
-            haveHealer = take([](Player* c) { return IsHealer(c); });
-        if (!haveTank)
-            haveTank = take([](Player* c) { return IsTankish(c) && !IsHealer(c); });
-        // Fill, but avoid a second healer while non-healers are available.
-        while (picked.size() + 1 < want && take([&](Player* c) { return !haveHealer || !IsHealer(c); }))
-        {
-        }
-        // Last resort: anyone, but never more than 2 healers (live: a band formed with 3 healers).
-        auto healers = [&]() { return uint32(IsHealer(leader)) + uint32(std::count_if(picked.begin(), picked.end(), [](Player* c) { return IsHealer(c); })); };
-        while (picked.size() + 1 < want && take([&](Player* c) { return !IsHealer(c) || healers() < 2; }))
-        {
-        }
+        // Composition: zone bands have no prey, so tier 0 (random, at most 1 tank and 2 healers, a healer first).
+        std::vector<Player*> picked = PickComposition(bestNeigh, {leader}, want - 1, 0);
         if (picked.size() + 1 < MIN_BAND)
             return false;
 
@@ -1583,10 +1956,190 @@ namespace
                     if (rp->team != team)
                         refs.push_back(rp);
                 if (refs.empty())
+                {
+                    if (!cfg.alliedBands)  // a band of the player's own faction: no prey here, no visible purpose
+                        continue;
                     refs = players;
+                }
                 RealPlayerInfo const* ref = refs[urand(0, uint32(refs.size() - 1))];
                 TryFormInZone(ref->mapId, ref->zoneId, team, ref->level);
             }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ hunter formation
+    bool PlayerHuntable(Player* t);
+    bool InSafeHub(Player* t);
+
+    uint32 HuntersFor(ObjectGuid g)
+    {
+        uint32 n = 0;
+        for (auto const& [id, b] : g_bands)
+            if ((b.forPlayer == g && !b.postHunt) || (b.state == BandState::Hunting && b.targetPlayer == g))
+                ++n;
+        return n;
+    }
+
+    // Hunter formation (Warband.Formation = hunter): a band of the prey's enemy faction, level-matched to him, put
+    // together from idle random bots within PullYards of him that no real player sees, by the composition of his
+    // notoriety tier, and teleported to a gathering point GatherMinYards..GatherMaxYards from him that no real player
+    // sees (behind terrain preferred). It then hunts him (EvaluateHunt) once together. Formation needs BandSize bots.
+    bool FormHunterBand(Player* prey, std::string const& why, std::string* fail = nullptr)
+    {
+        auto failed = [&](std::string const& msg)
+        {
+            if (fail)
+                *fail = msg;
+            Dbg(Acore::StringFormat("no band for {}: {}", prey->GetName(), msg));
+            return false;
+        };
+        uint32 room = cfg.maxBots > TotalMembers() ? cfg.maxBots - TotalMembers() : 0;
+        if (room < cfg.bandSize)
+            return failed(Acore::StringFormat("MaxBots ({}/{})", TotalMembers(), cfg.maxBots));
+        TeamId const team = prey->GetTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE;
+        float gx, gy, gz;
+        if (!FindSpot(prey, cfg.gatherMinYards, cfg.gatherMaxYards, frand(0.0f, 6.2831853f), 3.14159265f, 0.0f,
+                      gx, gy, gz))
+            return failed("no hidden gathering point");
+        uint32 const lvl = prey->GetLevel();
+        uint32 const minLvl = std::max<uint32>(cfg.minLevel, lvl > cfg.levelRange ? lvl - cfg.levelRange : 1);
+        uint32 const maxLvl = lvl + cfg.levelRange;
+        std::vector<Player*> cand;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || p->GetMapId() != prey->GetMapId() || p->GetTeamId() != team)
+                continue;
+            if (p->GetLevel() < minLvl || p->GetLevel() > maxLvl || p->GetExactDist2d(prey) > cfg.pullYards)
+                continue;
+            if (!IsIdleCandidate(p) || !HiddenFromReals(p))
+                continue;
+            cand.push_back(p);
+        }
+        if (cand.size() < cfg.bandSize)
+            return failed(Acore::StringFormat("{} idle hidden {} bots lvl {}-{} within {:.0f} yd", uint32(cand.size()),
+                                              TeamName(team), minLvl, maxLvl, cfg.pullYards));
+        std::sort(cand.begin(), cand.end(),
+                  [gx, gy](Player* a, Player* b) { return a->GetExactDist2d(gx, gy) < b->GetExactDist2d(gx, gy); });
+        uint32 const tier = GetTier(prey->GetGUID());
+        std::vector<Player*> picks = PickComposition(cand, {}, cfg.bandSize, tier);
+        if (picks.size() < cfg.bandSize)
+            return failed(Acore::StringFormat("composition found {} of {}", uint32(picks.size()), cfg.bandSize));
+
+        // Leader: a DPS (the healer stays in the middle of the band).
+        auto li = std::find_if(picks.begin(), picks.end(), [](Player* p) { return RoleOf(p) != Role::Healer; });
+        Player* leader = li != picks.end() ? *li : picks.front();
+        Group* grp = new Group();
+        if (!grp->Create(leader))
+        {
+            delete grp;
+            return failed("group create failed");
+        }
+        sGroupMgr->AddGroup(grp);
+
+        Band b;
+        b.id = g_nextBandId++;
+        b.team = team;
+        b.mapId = prey->GetMapId();
+        b.zoneId = prey->GetZoneId();
+        b.leader = leader->GetGUID();
+        b.forPlayer = prey->GetGUID();
+        b.tier = tier;
+        b.hasGather = true;
+        b.gx = gx;
+        b.gy = gy;
+        b.gz = gz;
+        b.members.push_back(leader->GetGUID());
+        for (Player* m : picks)
+            if (m != leader && grp->AddMember(m))
+                b.members.push_back(m->GetGUID());
+        if (b.members.size() < cfg.bandSize)
+        {
+            grp->Disband();
+            return failed("group add failed");
+        }
+        b.state = BandState::Gathering;
+        b.bornMs = g_now;
+        b.dieAtMs = g_now + uint64(urand(cfg.lifetimeMin, cfg.lifetimeMax)) * MINUTE * IN_MILLISECONDS;
+        b.nextEvalMs = 0;
+        b.baseLevel = uint8(lvl);
+        b.gatherStartMs = g_now;
+
+        float const o = std::atan2(prey->GetPositionY() - gy, prey->GetPositionX() - gx);
+        std::string names;
+        uint32 lo = 255, hi = 0;
+        for (ObjectGuid const& g : b.members)
+        {
+            Player* p = ObjectAccessor::FindPlayer(g);
+            if (!p)
+                continue;
+            ApplyMemberAI(b, p, leader, true);
+            PlaceAt(p, gx, gy, gz, o);
+            lo = std::min<uint32>(lo, p->GetLevel());
+            hi = std::max<uint32>(hi, p->GetLevel());
+            names += (names.empty() ? "" : ", ") + MemberDesc(p);
+        }
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+            ai->rpgInfo.ChangeToIdle();
+        bool const behind = !prey->GetMap()->isInLineOfSight(prey->GetPositionX(), prey->GetPositionY(),
+                                                              prey->GetPositionZ() + 2.0f, gx, gy, gz + 2.0f,
+                                                              prey->GetPhaseMask(), LINEOFSIGHT_CHECK_VMAP,
+                                                              VMAP::ModelIgnoreFlags::Nothing);
+        LOG_INFO("module",
+                 "[Warband] #{} {} formed for {} (lvl {}, notoriety {}) in {} ({}), {} members lvl {}-{}, gathering {:.0f} yd "
+                 "from him ({}), leader {}: {}",
+                 b.id, TeamName(team), prey->GetName(), lvl, tier, ZoneName(b.zoneId), why, uint32(b.members.size()), lo,
+                 hi, prey->GetExactDist(gx, gy, gz), behind ? "behind terrain" : "out of view range", leader->GetName(),
+                 names);
+        ++g_formedTotal;
+        g_bands[b.id] = std::move(b);
+        RebuildMemberSet();
+        return true;
+    }
+
+    // Ping-pong: every real player in the open world gets a band of the enemy faction once his hunt cooldown
+    // (TargetCooldownMin, set at the end of every hunt) has run out; the band of his previous hunt (roaming
+    // elsewhere) is released first. At most MaxHuntBandsPerPlayer bands hunt / wait for him at a time.
+    void HunterFormationPass()
+    {
+        for (auto it = g_playerNextForm.begin(); it != g_playerNextForm.end();)
+            it = std::any_of(g_realPlayers.begin(), g_realPlayers.end(),
+                             [&it](RealPlayerInfo const& rp) { return rp.guid.GetRawValue() == it->first; })
+                     ? std::next(it)
+                     : g_playerNextForm.erase(it);
+        for (RealPlayerInfo const& rp : g_realPlayers)
+        {
+            uint64 const raw = rp.guid.GetRawValue();
+            uint64 const intervalMs = uint64(cfg.formIntervalSec) * IN_MILLISECONDS;
+            auto nf = g_playerNextForm.find(raw);
+            if (nf == g_playerNextForm.end())
+            {
+                g_playerNextForm[raw] = g_now + uint64(intervalMs * frand(0.5f, 1.5f));
+                continue;
+            }
+            if (g_now < nf->second)
+                continue;
+            Player* t = ObjectAccessor::FindPlayer(rp.guid);
+            if (!t || t->GetLevel() < cfg.minLevel || !PlayerHuntable(t) || InSafeHub(t))
+                continue;  // checked again on the next sweep
+            if (HuntersFor(rp.guid) >= cfg.maxHuntBandsPerPlayer)
+                continue;
+            auto cd = g_playerCooldown.find(raw);
+            if (cd != g_playerCooldown.end() && cd->second > g_now)
+                continue;
+            auto died = g_playerDiedToBand.find(raw);
+            if (died != g_playerDiedToBand.end() && g_now - died->second < RECENT_DEATH_MS)
+                continue;
+            nf->second = g_now + uint64(intervalMs * frand(0.5f, 1.5f));
+            if (urand(1, 100) > cfg.formChancePct)
+                continue;
+            // The previous band of this player (roaming elsewhere since its hunt) is released now.
+            std::vector<uint32> old;
+            for (auto const& [id, b] : g_bands)
+                if (b.forPlayer == rp.guid && b.postHunt)
+                    old.push_back(id);
+            for (uint32 id : old)
+                Dissolve(id, "released: a new band forms for its prey", false);
+            FormHunterBand(t, "hunt cooldown over");
         }
     }
 
@@ -1645,6 +2198,13 @@ namespace
     // "spotted you" warning; outcome, cooldown and dissolve as for any engaged hunt.
     void CommitPlayer(Band& b, Player* leader, Player* t, bool forced, std::string const& reactive = "")
     {
+        // A band roaming after its hunt that gets into a new fight is a hunting band again.
+        bool const wasAmbient = b.postHunt;
+        b.afterHunt = false;
+        b.postHunt = false;
+        b.relocating = false;
+        if (wasAmbient)
+            RebuildMemberSet();
         if (!reactive.empty())
         {
             b.state = BandState::Hunting;
@@ -1740,6 +2300,7 @@ namespace
     {
         auto start = [](Band& x, uint32 otherId)
         {
+            x.afterHunt = false;
             x.state = BandState::Hunting;
             x.targetPlayer = ObjectGuid::Empty;
             x.targetBand = otherId;
@@ -1883,6 +2444,13 @@ namespace
                     ai->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
             }
         LOG_INFO("module", "[Warband] #{} {} hunt over: {}", b.id, TeamName(b.team), reason);
+        // Hunter band: whatever ended the hunt (outcome or not), FastTick decides next - roam elsewhere or dissolve.
+        // (The "called off" path of HuntTick clears this again: that band refills and goes on.)
+        if (!b.forPlayer.IsEmpty())
+        {
+            b.afterHunt = true;
+            b.afterWhy = reason;
+        }
         if (Band* o = FindBand(otherBand))
             if (o->targetBand == b.id)
                 EndHunt(*o, success ? "lost the band fight" : reason, false);
@@ -1911,6 +2479,21 @@ namespace
             return;
         }
         float avg = BandAvgLevel(b);
+
+        // Hunter band: only its own prey, as soon as he is huntable and out of a safe hub (no chance roll, no range
+        // or level gate: it was formed for him, near him).
+        if (!b.forPlayer.IsEmpty())
+        {
+            if (b.postHunt)
+                return;
+            b.nextEvalMs = g_now + 2 * IN_MILLISECONDS;
+            Player* t = ObjectAccessor::FindPlayer(b.forPlayer);
+            if (!t || t->GetMapId() != leader->GetMapId() || !PlayerHuntable(t) || InSafeHub(t) ||
+                PlayerTargetedByBand(b.forPlayer, b.id))
+                return;
+            CommitPlayer(b, leader, t, false);
+            return;
+        }
 
         // (a) enemy real player
         Player* best = nullptr;
@@ -1959,8 +2542,8 @@ namespace
             return;
         }
 
-        // (b) enemy band
-        if (urand(1, 100) > cfg.bandVsBandPct)
+        // (b) enemy band (BandVsBandPct, default 0: fights no player ever sees)
+        if (!cfg.bandVsBandPct || urand(1, 100) > cfg.bandVsBandPct)
             return;
         Band* bestBand = nullptr;
         bestDist = cfg.huntRadius;
@@ -3019,6 +3602,134 @@ namespace
                  TeamName(b.team), wasEngaged ? "breaks off from" : "will not engage", tp->GetName(), dist);
     }
 
+    // Members fighting a mob that attacks no band member (they pulled it on the way, or "dps assist" picked it) stop:
+    // a band on its way to the prey does not fight the scenery. Mobs attacking the band are fought as usual.
+    void DropStrayAggro(Band& b, Player* leader)
+    {
+        Unit* leaderVictim = leader->GetVictim();
+        for (ObjectGuid const& g : b.members)
+        {
+            Player* p = ObjectAccessor::FindPlayer(g);
+            if (!p || p == leader || !p->IsAlive() || !p->IsInCombat())
+                continue;
+            Unit* v = p->GetVictim();
+            if (!v || v->GetTypeId() != TYPEID_UNIT || v->GetCharmerOrOwnerPlayerOrPlayerItself() || v == leaderVictim)
+                continue;
+            Unit* vv = v->GetVictim();
+            Player* vp = vv ? vv->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (vp && std::find(b.members.begin(), b.members.end(), vp->GetGUID()) != b.members.end())
+                continue;  // it fights us: defend
+            p->AttackStop();
+            p->SetSelection(ObjectGuid::Empty);
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
+                ai->GetAiObjectContext()->GetValue<Unit*>("current target")->Set(nullptr);
+            Dbg(Acore::StringFormat("#{} {} drops {} (a mob nobody of the band fights)", b.id, p->GetName(), v->GetName()));
+        }
+    }
+
+    // After a hunter band's hunt (any end but "called off"): the dead are released, and the survivors either break up
+    // or (AfterHunt.RoamPct) walk out of the players' sight and roam a spot AfterHunt.RoamYards+ away from every real
+    // player in the zone for RoamMinMinutes..RoamMaxMinutes, fighting enemy bots (ambient world PvP), then dissolve.
+    void AfterHunt(uint32 id)
+    {
+        Band* bp = FindBand(id);
+        if (!bp)
+            return;
+        Band& b = *bp;
+        std::string why = !b.finish.empty() ? b.finish : b.afterWhy;
+        b.finish.clear();
+        b.afterHunt = false;
+        Player* leader = ObjectAccessor::FindPlayer(b.leader);
+        if (!leader || !leader->IsInWorld() || !leader->IsAlive())
+            return Dissolve(id, why + "; the band breaks up (leader dead)", false);
+        std::vector<ObjectGuid> alive, dead;
+        for (ObjectGuid const& g : b.members)
+        {
+            Player* p = ObjectAccessor::FindPlayer(g);
+            (p && p->IsInWorld() && p->IsAlive() && p->GetMapId() == leader->GetMapId() ? alive : dead).push_back(g);
+        }
+        if (alive.size() < MIN_BAND || urand(1, 100) > cfg.roamPct)
+            return Dissolve(id, Acore::StringFormat("{}; the band breaks up ({} alive)", why, uint32(alive.size())), false);
+
+        Player* prey = ObjectAccessor::FindPlayer(b.forPlayer);
+        Player* from = prey && prey->IsInWorld() && prey->GetMapId() == leader->GetMapId() ? prey : leader;
+        float ang = from == leader ? frand(0.0f, 6.2831853f)
+                                   : std::atan2(leader->GetPositionY() - prey->GetPositionY(),
+                                                leader->GetPositionX() - prey->GetPositionX());
+        float x, y, z;
+        if (!FindSpot(from, cfg.roamYards, cfg.roamYards + 500.0f, ang, 1.6f, cfg.roamYards, x, y, z) &&
+            !FindSpot(from, cfg.roamYards, cfg.roamYards + 800.0f, ang, 3.14159265f, cfg.roamYards, x, y, z))
+            return Dissolve(id, why + "; the band breaks up (no roaming spot out of sight)", false);
+
+        Group* grp = leader->GetGroup();
+        for (ObjectGuid const& g : dead)
+        {
+            Player* p = ObjectAccessor::FindPlayer(g);
+            if (grp && p && p->GetGroup() == grp)
+                grp->RemoveMember(g);
+            ReleaseMember(b, g, p);
+        }
+        b.members = alive;
+        b.postHunt = true;
+        b.relocating = true;
+        b.relocateSinceMs = g_now;
+        b.rx = x;
+        b.ry = y;
+        b.rz = z;
+        b.roamUntilMs = g_now + uint64(urand(cfg.roamMinMin, cfg.roamMaxMin)) * MINUTE * IN_MILLISECONDS;
+        b.dieAtMs = b.roamUntilMs;
+        b.state = BandState::Roaming;
+        b.engaged = false;
+        b.retreatUntilMs = 0;
+        RebuildMemberSet();
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+        {
+            ai->rpgInfo.ChangeToGoGrind(WorldPosition(leader->GetMapId(), x, y, z));
+            if (ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);
+        }
+        LOG_INFO("module", "[Warband] #{} {} after the hunt ({}): {} survivor(s) leave for a spot {:.0f} yd away, roam {} min",
+                 b.id, TeamName(b.team), why, uint32(alive.size()), leader->GetExactDist(x, y, z),
+                 uint32((b.roamUntilMs - g_now) / MINUTE / IN_MILLISECONDS));
+    }
+
+    // Sweep, roaming band after its hunt: walk off until no real player sees any member, then teleport to the spot.
+    void PostHuntTick(Band& b, Player* leader)
+    {
+        if (!b.relocating)
+            return;
+        bool hidden = true;
+        std::vector<Player*> alive;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g); p && p->IsInWorld() && p->IsAlive())
+            {
+                alive.push_back(p);
+                if (p->GetMapId() != leader->GetMapId() || p->IsBeingTeleported() || !HiddenFromReals(p))
+                    hidden = false;
+            }
+        if (!hidden || alive.empty())
+        {
+            if (leader->IsAlive() && !leader->IsInCombat())
+                if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+                    ai->rpgInfo.ChangeToGoGrind(WorldPosition(leader->GetMapId(), b.rx, b.ry, b.rz));
+            return;
+        }
+        for (Player* p : alive)
+            if (!p->IsInCombat() || p == leader || !p->GetVictim() || !p->GetVictim()->IsPlayer())
+                PlaceAt(p, b.rx, b.ry, b.rz, leader->GetOrientation());
+        b.relocating = false;
+        RebuildMemberSet();
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+        {
+            ai->rpgInfo.ChangeToIdle();
+            if (!ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("+grind", BOT_STATE_NON_COMBAT);
+        }
+        LOG_INFO("module", "[Warband] #{} {} out of sight after {} s: relocated to its roaming spot ({} members, {} min left)",
+                 b.id, TeamName(b.team), uint32((g_now - b.relocateSinceMs) / IN_MILLISECONDS), uint32(alive.size()),
+                 uint32(b.roamUntilMs > g_now ? (b.roamUntilMs - g_now) / MINUTE / IN_MILLISECONDS : 0));
+    }
+
     // Hunting bands: steering and engagement (every FAST_TICK_MS).
     void HuntTick(Band& b)
     {
@@ -3167,15 +3878,19 @@ namespace
 
         // Lost members on the way (dead / dropped) and fell below MinHuntSize before engaging: call it off without
         // a verdict, let the band refill, and free the prey for the next hunt (no cooldown, no notoriety change).
-        if (!b.engaged && !b.forced && !b.targetPlayer.IsEmpty() && own.size() < cfg.minHuntSize)
+        // MinEngageSize (default 4, below the formation strength MinHuntSize): a band that lost its 5th on the way goes on.
+        if (!b.engaged && !b.forced && !b.targetPlayer.IsEmpty() && own.size() < cfg.minEngageSize)
         {
             ObjectGuid prey = b.targetPlayer;
             EndHunt(b, Acore::StringFormat("called off: {} alive, needs {} to engage (refilling)", uint32(own.size()),
-                                           cfg.minHuntSize),
+                                           cfg.minEngageSize),
                     false, false);
+            b.afterHunt = false;  // a hunter band refills and hunts him again
             g_playerCooldown.erase(prey.GetRawValue());
             return;
         }
+        if (!b.engaged && cfg.lockMembers)
+            DropStrayAggro(b, leader);
 
         // Notoriety: the band never engages before its members are empowered. The queue normally finishes within a
         // few world ticks of the commit; whatever is still queued is done now (alive, out of combat). Members that
@@ -3336,26 +4051,40 @@ namespace
         b.zoneId = leader->GetZoneId();
 
         if (g_now >= b.dieAtMs && !(b.state == BandState::Hunting && b.engaged))
-            return Dissolve(id, "lifetime over"), false;
+            return Dissolve(id, b.postHunt ? "roamed its time after the hunt" : "lifetime over"), false;
 
-        // Members: drop the ones that left / strayed; re-apply AI tweaks.
+        // Members: drop the ones that left / strayed (recall them first while nobody sees it); re-apply AI tweaks.
         uint32 alive = 0, gathered = 0;
         std::vector<ObjectGuid> keep;
         std::vector<Player*> recruits;
+        bool const fighting = b.state == BandState::Hunting && b.engaged;
+        bool const leaderHidden = cfg.lockMembers && leader->IsAlive() && !leader->IsInFlight() &&
+                                  !leader->IsBeingTeleported() && HiddenFromReals(leader);
         for (ObjectGuid const& g : b.members)
         {
             Player* p = ObjectAccessor::FindPlayer(g);
             if (!p || !p->IsInWorld() || p->GetGroup() != grp)
             {
                 ReleaseMember(b, g, p);
-                Dbg(Acore::StringFormat("#{} lost member {}", b.id, p ? p->GetName() : g.ToString()));
+                LOG_INFO("module", "[Warband] #{} {} lost member {} ({})", b.id, TeamName(b.team),
+                         p ? p->GetName() : g.ToString(), !p || !p->IsInWorld() ? "offline" : "left the group");
                 continue;
             }
-            if (p != leader && (p->GetMapId() != leader->GetMapId() ||
-                                (p->IsAlive() && leader->IsAlive() && p->GetExactDist(leader) > DROP_YARDS)))
+            // Recall (LockMembers): a member far from its leader, out of combat, both out of every real player's sight,
+            // is teleported back (graveyard revives, a member stuck on terrain, a lagging follower).
+            if (p != leader && leaderHidden && !fighting && p->IsAlive() && p->GetMapId() == leader->GetMapId() &&
+                !p->IsInCombat() && !p->IsBeingTeleported() && !p->IsInFlight() &&
+                p->GetExactDist(leader) > cfg.recallYards && HiddenFromReals(p))
+            {
+                LOG_INFO("module", "[Warband] #{} {} recalls {} ({:.0f} yd from leader {}, out of sight)", b.id,
+                         TeamName(b.team), p->GetName(), p->GetExactDist(leader), leader->GetName());
+                PlaceAt(p, leader->GetPositionX(), leader->GetPositionY(), leader->GetPositionZ(), leader->GetOrientation());
+            }
+            else if (p != leader && (p->GetMapId() != leader->GetMapId() ||
+                                     (p->IsAlive() && leader->IsAlive() && p->GetExactDist(leader) > DROP_YARDS)))
             {
                 // Removing would leave fewer than MIN_BAND: try to recruit a replacement first (not mid-hunt).
-                if (grp->GetMembersCount() <= MIN_BAND && b.state != BandState::Hunting)
+                if (grp->GetMembersCount() <= MIN_BAND && b.state != BandState::Hunting && !b.postHunt)
                 {
                     std::vector<Player*> r = Recruit(b, leader, grp, 1);
                     recruits.insert(recruits.end(), r.begin(), r.end());
@@ -3364,9 +4093,11 @@ namespace
                     return Dissolve(id, Acore::StringFormat("member {} strayed, too few left and no recruit nearby",
                                                             p->GetName())),
                            false;
+                LOG_INFO("module", "[Warband] #{} {} drops {} ({}, {:.0f} yd from leader {})", b.id, TeamName(b.team),
+                         p->GetName(), p->GetMapId() != leader->GetMapId() ? "other map" : "too far",
+                         p->GetMapId() == leader->GetMapId() ? p->GetExactDist(leader) : -1.0f, leader->GetName());
                 grp->RemoveMember(g);
                 ReleaseMember(b, g, p);
-                Dbg(Acore::StringFormat("#{} dropped {} (too far from the leader)", b.id, p->GetName()));
                 continue;
             }
             keep.push_back(g);
@@ -3391,7 +4122,7 @@ namespace
         // Refill (BotTactics.Warband.MinHuntSize / RecruitTimeoutSec): a band below BandSize recruits idle bots near
         // its leader while it is not hunting; below MinHuntSize it does not hunt, and it dissolves when it cannot get
         // back to MinHuntSize within RecruitTimeoutSec.
-        if (b.state == BandState::Gathering || b.state == BandState::Roaming)
+        if ((b.state == BandState::Gathering || b.state == BandState::Roaming) && !b.postHunt)
         {
             if (b.members.size() < cfg.bandSize)
                 AdoptRecruits(b, Recruit(b, leader, grp, cfg.bandSize - uint32(b.members.size())), "refill");
@@ -3446,6 +4177,8 @@ namespace
         switch (b.state)
         {
             case BandState::Gathering:
+                if (cfg.lockMembers)
+                    DropStrayAggro(b, leader);
                 if (b.gatherStartMs != g_now && (gathered >= alive || g_now - b.gatherStartMs > GATHER_MAX_MS))
                 {
                     b.state = BandState::Roaming;
@@ -3467,7 +4200,10 @@ namespace
                     b.state = BandState::Roaming;
                 break;
             case BandState::Roaming:
-                EvaluateHunt(b, leader);
+                if (b.postHunt)
+                    PostHuntTick(b, leader);
+                else
+                    EvaluateHunt(b, leader);
                 break;
             case BandState::Hunting:
                 break;
@@ -3493,7 +4229,10 @@ namespace
             if (g_bands.count(id))
                 MaintainBand(id);
 
-        FormationPass();
+        if (cfg.hunterFormation)
+            HunterFormationPass();
+        else
+            FormationPass();
 
         // Expire old bookkeeping.
         PruneVeto();
@@ -3596,8 +4335,12 @@ namespace
                 if (b->state == BandState::Hunting)
                 {
                     HuntTick(*b);
+                    // Hunter band whose hunt ended (any way but "called off"): roam elsewhere or dissolve.
+                    if (Band* d = FindBand(id);
+                        d && !d->forPlayer.IsEmpty() && d->state != BandState::Hunting && (d->afterHunt || !d->finish.empty()))
+                        AfterHunt(id);
                     // Decided player hunt (defeat or win): the band is done, its members go their own way.
-                    if (Band* d = FindBand(id); d && !d->finish.empty() && cfg.dissolveOnOutcome)
+                    else if (Band* d = FindBand(id); d && !d->finish.empty() && cfg.dissolveOnOutcome)
                         Dissolve(id, d->finish, false);
                     else if (d)
                         d->finish.clear();
@@ -3835,6 +4578,7 @@ public:
         if (!PlayerbotAI::forceActiveHook)
         {
             PlayerbotAI::forceActiveHook = &ForceActiveHook;
+            PlayerbotAI::keepLevelHook = &ForceActiveHook;  // level brackets leave band members alone
             ai::pvp::safehub::SetTargetVeto(&TargetVetoHook);
         }
         if (!g_notoLoaded && cfg.notoEnable)
@@ -3941,7 +4685,8 @@ public:
             uint64 left = b.dieAtMs > g_now ? (b.dieAtMs - g_now) / MINUTE / IN_MILLISECONDS : 0;
             handler->SendSysMessage(Acore::StringFormat(
                 "#{} {} | {} | {} alive/{} | lvl {}-{} | {} | target {} | leader {}{} | {} min left", id, TeamName(b.team),
-                ZoneName(b.zoneId), alive, uint32(b.members.size()), lo, hi, StateName(b.state), target,
+                ZoneName(b.zoneId), alive, uint32(b.members.size()), lo, hi, b.postHunt ? (b.relocating ? "leaving after its hunt" : "roaming after its hunt") : StateName(b.state),
+                target == "-" && !b.forPlayer.IsEmpty() ? "for " + NameOf(b.forPlayer) : target,
                 l ? l->GetName() : "?", where, uint32(left)));
         }
 
@@ -4081,6 +4826,21 @@ public:
         if (!LocationAllowed(gm))
         {
             handler->SendSysMessage("Not here: city / sanctuary / instance / battleground / prohibited or blacklisted zone.");
+            return true;
+        }
+        if (cfg.hunterFormation)
+        {
+            std::string fail;
+            if (!FormHunterBand(gm, Acore::StringFormat("forced by {}", gm->GetName()), &fail))
+            {
+                handler->SendSysMessage("No band formed: " + fail + ".");
+                return true;
+            }
+            Band& hb = g_bands.rbegin()->second;
+            handler->SendSysMessage(Acore::StringFormat("Formed band #{} ({} members) for you, gathering {:.0f} yd away; "
+                                                        "it hunts you once together.",
+                                                        hb.id, uint32(hb.members.size()),
+                                                        gm->GetExactDist(hb.gx, hb.gy, hb.gz)));
             return true;
         }
         TeamId team = gm->GetTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE;

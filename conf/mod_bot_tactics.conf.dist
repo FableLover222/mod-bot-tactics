@@ -609,6 +609,75 @@ BotTactics.Warband.GatherRadius = 200
 BotTactics.Warband.MinHuntSize = 5
 BotTactics.Warband.RecruitTimeoutSec = 180
 
+#    BotTactics.Warband.MinEngageSize
+#        A hunt already under way goes on while at least this many members are alive (MIN 3, at most
+#        MinHuntSize); below it, before engaging, it is called off and the band refills. Forming / starting a
+#        hunt still needs MinHuntSize. Default 4: a band that lost its 5th on the way still attacks.
+BotTactics.Warband.MinEngageSize = 4
+
+#    BotTactics.Warband.Formation
+#        hunter (default): one band per real player in the open world, of the enemy faction, formed FOR him
+#            once his hunt cooldown (TargetCooldownMin) has run out (FormIntervalSec +-50% between tries,
+#            FormChancePct each): idle random bots within PullYards of him that no real player sees, level
+#            matched to him (LevelRange), composed by his notoriety tier, teleported to a gathering point
+#            GatherMinYards..GatherMaxYards from him that no real player sees (behind terrain preferred; beyond
+#            the view range otherwise). It hunts him as soon as it is together and he is out of a safe hub.
+#        zone: legacy - bands of both factions form in real players' zones, roam, grind and pick a prey
+#            (HuntRadius, HuntChancePct, BandVsBandPct).
+#    BotTactics.Warband.AlliedBands
+#        zone mode only: also form bands of the real player's own faction (they never defended him; they
+#        only roamed and fought enemy bands). Default 0.
+#    BotTactics.Warband.MaxHuntBandsPerPlayer
+#        Bands hunting / waiting for one player at a time. Default 1.
+#    BotTactics.Warband.GatherMinYards / GatherMaxYards / HideMinYards / PullYards
+#        Gathering point distance from the prey; a spot (or a recruit's position) counts as hidden from a real
+#        player when it is beyond his view range (Visibility.Distance.Continents + 10) or out of his line of
+#        sight (terrain) and at least HideMinYards away. Recruits are taken within PullYards of the prey.
+BotTactics.Warband.Formation = "hunter"
+BotTactics.Warband.AlliedBands = 0
+BotTactics.Warband.MaxHuntBandsPerPlayer = 1
+BotTactics.Warband.GatherMinYards = 250
+BotTactics.Warband.GatherMaxYards = 450
+BotTactics.Warband.HideMinYards = 150
+BotTactics.Warband.PullYards = 1500
+
+#    BotTactics.Warband.LockMembers / RecallYards
+#        Members stay with their band: no "group" strategy (its "leave far away" made SOLO-type bots, bots
+#        more than 4 levels from the leader and bots 2 x RpgDistance away leave a bot-led group; the
+#        leader's "invite nearby" pulled strangers in), no own rpg / quest / grind / travel / explore for
+#        members (they follow the leader), and members drop a mob nobody of the band fights while the band
+#        gathers or closes in. A member more than RecallYards from its leader, out of combat, is teleported
+#        back when neither of them is seen by a real player. Band members are also excluded from the
+#        playerbots level brackets (Playerbots.LevelBrackets.*: they re-levelled empowered members mid-hunt).
+BotTactics.Warband.LockMembers = 1
+BotTactics.Warband.RecallYards = 150
+
+#    BotTactics.Warband.Composition.Enable / DoubleHealerPct
+#        Role composition by the prey's notoriety tier (roles by talent tree; never more than 1 tank or 2
+#        healers in any band):
+#          tier 0-2: random, a healer first;
+#          tier 3-5: 1 healer + 2 melee (one may be the tank) + 2 ranged (casters, or casters / hunters);
+#          tier 6-8: 1 healer + 2 strong melee + 2 strong casters / hunters, no tank unless nothing else is
+#                    around; at tier 8, DoubleHealerPct percent of the bands are 2 healers + 3 DPS.
+#        Strong = the specs of the S / A tiers of the WotLK 3v3 tier list (Arms, Ret, Holy Paladin, MM, Sub,
+#        Disc, Shadow, Unholy, all shaman and druid trees, Frost Mage, Affliction / Destruction). Missing
+#        roles fall back to any spec of the role, then to whatever is around.
+BotTactics.Warband.Composition.Enable = 1
+BotTactics.Warband.Composition.DoubleHealerPct = 50
+
+#    BotTactics.Warband.AfterHunt.RoamPct / RoamMinMinutes / RoamMaxMinutes / RoamYards / AmbientPvp
+#        Hunter bands, after their hunt (whatever the outcome; notoriety changes as before): the dead are
+#        released, then with RoamPct percent chance the survivors (3+) walk out of every real player's
+#        sight and are teleported to a spot RoamYards+ from every real player in the zone, where they roam
+#        RoamMinMinutes..RoamMaxMinutes (with AmbientPvp: fighting enemy-faction BOTS; real players are
+#        never picked by them) and are then released; otherwise the band dissolves at once. A new band for
+#        the same player releases the old one.
+BotTactics.Warband.AfterHunt.RoamPct = 50
+BotTactics.Warband.AfterHunt.RoamMinMinutes = 5
+BotTactics.Warband.AfterHunt.RoamMaxMinutes = 15
+BotTactics.Warband.AfterHunt.RoamYards = 700
+BotTactics.Warband.AfterHunt.AmbientPvp = 1
+
 #    BotTactics.Warband.GatherTeleportYards
 #        Members farther than this from the leader at formation are teleported next to it. 0 = never.
 BotTactics.Warband.GatherTeleportYards = 0
@@ -636,10 +705,11 @@ BotTactics.Warband.LifetimeMax = 60
 #        Every HuntEvalSec (+-50%) a roaming band looks for an enemy real player within HuntRadius yards
 #        of its leader and commits with HuntChancePct percent chance. With no player around it looks for
 #        an enemy band with BandVsBandPct percent chance (then HuntChancePct again).
+#        Zone mode only. BandVsBandPct default 0 (band-vs-band fights no player ever sees).
 BotTactics.Warband.HuntRadius = 300
 BotTactics.Warband.HuntEvalSec = 20
 BotTactics.Warband.HuntChancePct = 35
-BotTactics.Warband.BandVsBandPct = 30
+BotTactics.Warband.BandVsBandPct = 0
 
 #    BotTactics.Warband.MaxLevelGap / MaxLevelGapBelow
 #        A player is hunted only if his level is at most MaxLevelGap above and at most MaxLevelGapBelow
