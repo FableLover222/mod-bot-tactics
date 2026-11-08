@@ -62,7 +62,7 @@
 namespace
 {
     constexpr uint32 MAX_LANES = 16;
-    constexpr uint32 MAX_BOTS = 6; // per lane (3v3)
+    constexpr uint32 MAX_BOTS = 10; // per lane (5v5)
     constexpr uint32 MAX_SLOTS = MAX_LANES * MAX_BOTS;
     constexpr uint32 MAX_EVENTS = 20000; // per bot per match
     constexpr uint32 SAMPLE_MS = 100;

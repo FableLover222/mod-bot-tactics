@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - self-test bench: bot team vs bot team arena skirmishes with metrics.
  *
- *   .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-15] [na|bem|rol|any]
+ *   .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-15] [na|bem|rol|any]
  *                [lanes=N]
  *       team = comma list of class[:tab], one entry per player, e.g. rogue:0,priest:0
  *       lanes=N (1-8, also "lanes N"): N independent team pairs play at the same time
@@ -82,7 +82,7 @@
 
 namespace
 {
-    constexpr uint32 MAX_TEAM = 3;
+    constexpr uint32 MAX_TEAM = 5;
 
     struct ClassDef
     {
@@ -1560,7 +1560,7 @@ namespace
 
     std::string Usage()
     {
-        return "Usage: .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
+        return "Usage: .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
                "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab], "
                "one per player, e.g. rogue:0,priest:0. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2. "
@@ -1618,7 +1618,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     }
     std::string bracket = w[0];
     std::transform(bracket.begin(), bracket.end(), bracket.begin(), [](unsigned char c) { return std::tolower(c); });
-    uint8 arenaType = bracket == "2v2" ? 2 : bracket == "3v3" ? 3 : 0;
+    uint8 arenaType = bracket == "2v2" ? 2 : bracket == "3v3" ? 3 : bracket == "5v5" ? 5 : 0;
     if (!arenaType)
     {
         handler->SendSysMessage("Bracket must be 2v2 or 3v3. " + Usage());
