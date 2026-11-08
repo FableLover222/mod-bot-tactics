@@ -21,6 +21,11 @@
  *     first, never a 3rd one) and gathers again; a straggler is replaced before it is dropped. A band that cannot
  *     get back to MinHuntSize within RecruitTimeoutSec dissolves; a player hunt that drops below MinHuntSize
  *     before engaging is called off without a verdict (the prey gets no cooldown) and the band refills.
+ *   - Player-started fights: any damage between a band member and an enemy player or his group's bots (OnDamage,
+ *     map threads -> ProcessContacts every second) engages the band's hunt on that player at once (approach,
+ *     regroup or empowering hold), or starts an engaged hunt on him for a band that was not hunting him (no
+ *     empowerment, no warning). Kill credit: the player died within 10 s of a band member's damage; any other
+ *     death (mobs, falling, other players) ends the hunt with no outcome.
  *   - Life: dissolved after LifetimeMin..LifetimeMax minutes, when the leader is gone/changed map, after a
  *     3-minute wipe, below 3 members, or 5 minutes without a real player in its zone.
  *   - Notoriety (escalation): every real player has a tier T (0..MaxTier, table mod_bot_tactics_warband_notoriety,
@@ -118,6 +123,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -490,6 +496,73 @@ namespace
             return false;
         std::lock_guard<std::mutex> lock(g_activeLock);
         return g_activeSet.count(bot->GetGUID().GetRawValue()) != 0;
+    }
+
+    // PvP contact between band members and players outside the band (any band state: approaching, gathering,
+    // empowering hold, roaming), recorded on map threads by UnitScript::OnDamage (RecordPvpContact) and drained by
+    // the coordinator every FastTick (ProcessContacts). A contact makes a hunt ENGAGED (or starts an engaged hunt
+    // on the player behind it); the last damage a band member did to each player decides kill credit.
+    struct PvpContact
+    {
+        uint64 member;  // band member raw guid
+        uint64 other;   // the other player (real player or one of his group's bots)
+        bool memberHit; // true: the member dealt the damage
+    };
+    struct BandHit
+    {
+        uint64 member = 0;
+        uint64 atMs = 0;  // GameTime ms
+    };
+    constexpr uint64 CONTACT_THROTTLE_MS = 1000;  // one queued contact per (member, other, direction) per second
+    constexpr uint64 KILL_CREDIT_MS = 10000;      // a death counts for the band if a member hit him within this
+    std::atomic<bool> g_contactWanted{false};
+    std::mutex g_contactLock;  // guards the three below (map threads write, world thread drains)
+    std::vector<PvpContact> g_contacts;
+    std::map<std::tuple<uint64, uint64, bool>, uint64> g_contactSeen;
+    std::unordered_map<uint64, BandHit> g_lastBandHit;  // player raw -> last damage by any band member
+
+    uint64 ContactNowMs() { return uint64(GameTime::GetGameTimeMS().count()); }
+
+    // Map threads.
+    void RecordPvpContact(Unit* attacker, Unit* victim)
+    {
+        if (!g_contactWanted.load(std::memory_order_relaxed) || !attacker || !victim ||
+            victim->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* a = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+        Player* v = victim->ToPlayer();
+        if (!a || !v || a == v || a->GetTeamId() == v->GetTeamId())
+            return;
+        uint64 const ar = a->GetGUID().GetRawValue(), vr = v->GetGUID().GetRawValue();
+        bool aIn, vIn;
+        {
+            std::lock_guard<std::mutex> lock(g_activeLock);
+            aIn = g_activeSet.count(ar) != 0;
+            vIn = g_activeSet.count(vr) != 0;
+        }
+        if (aIn == vIn)  // no band involved, or band vs band (CommitBand handles those)
+            return;
+        uint64 const now = ContactNowMs();
+        uint64 const member = aIn ? ar : vr, other = aIn ? vr : ar;
+        std::lock_guard<std::mutex> lock(g_contactLock);
+        if (aIn)
+            g_lastBandHit[vr] = {ar, now};
+        uint64& seen = g_contactSeen[std::make_tuple(member, other, aIn)];
+        if (seen && now - seen < CONTACT_THROTTLE_MS)
+            return;
+        seen = now;
+        g_contacts.push_back({member, other, aIn});
+    }
+
+    // World thread: did a member of `members` damage `victim` within KILL_CREDIT_MS?
+    bool BandHitRecently(std::vector<ObjectGuid> const& members, ObjectGuid victim)
+    {
+        std::lock_guard<std::mutex> lock(g_contactLock);
+        auto it = g_lastBandHit.find(victim.GetRawValue());
+        if (it == g_lastBandHit.end() || ContactNowMs() - it->second.atMs > KILL_CREDIT_MS)
+            return false;
+        uint64 const m = it->second.member;
+        return std::any_of(members.begin(), members.end(), [m](ObjectGuid const& g) { return g.GetRawValue() == m; });
     }
     // Members of a band whose engaged hunt ended (defeat or win) must not pick that player again on their own
     // (playerbots world PvP, through ai::pvp::safehub::SetTargetVeto) for TargetCooldownMin. Read on map threads.
@@ -1559,8 +1632,48 @@ namespace
         }
     }
 
-    void CommitPlayer(Band& b, Player* leader, Player* t, bool forced)
+    // reactive (non-empty: why): a fight the band did not pick (the player or his group attacked it, or it hit them
+    // first on its own) - an engaged hunt from this moment, no empowerment (the band is already fighting), no
+    // "spotted you" warning; outcome, cooldown and dissolve as for any engaged hunt.
+    void CommitPlayer(Band& b, Player* leader, Player* t, bool forced, std::string const& reactive = "")
     {
+        if (!reactive.empty())
+        {
+            b.state = BandState::Hunting;
+            b.targetPlayer = t->GetGUID();
+            b.targetBand = 0;
+            b.forced = false;
+            b.engaged = true;
+            b.regroupStartMs = 0;
+            b.regrouped = true;
+            b.huntStartMs = g_now;
+            b.lastSteerMs = 0;
+            b.lastFlagMs = g_now;
+            b.hubSinceMs = 0;
+            b.hubHeld = false;
+            b.preyStruckMs = g_now;  // he is fighting us: the safe-hub rule treats it as defending
+            b.empowerHoldMs = 0;
+            // No re-gear in the middle of a fight: drop jobs left from an earlier (approaching) hunt.
+            for (auto it = g_empowerQueue.begin(); it != g_empowerQueue.end();)
+                if (it->bandId == b.id)
+                {
+                    b.empowered.erase(it->guid);
+                    it = g_empowerQueue.erase(it);
+                }
+                else
+                    ++it;
+            g_playerCooldown[t->GetGUID().GetRawValue()] =
+                g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
+            FlagAndWarnTargetGroup(t, "", false);
+            for (ObjectGuid const& g : b.members)
+                if (Player* p = ObjectAccessor::FindPlayer(g))
+                    FlagPlayer(p);
+            ++g_huntsTotal;
+            LOG_INFO("module", "[Warband] #{} {} fights player {} (lvl {}, notoriety {}) in {}, {:.0f} yd: {}", b.id,
+                     TeamName(b.team), t->GetName(), t->GetLevel(), GetTier(t->GetGUID()), ZoneName(t->GetZoneId()),
+                     leader->GetExactDist(t), reactive);
+            return;
+        }
         b.state = BandState::Hunting;
         b.targetPlayer = t->GetGUID();
         b.targetBand = 0;
@@ -1656,6 +1769,16 @@ namespace
             if (Player* fp = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus))
                 evFocus = fp->GetName();
             evFocusList = JoinNames(b.focusNames);
+            // A fight decided before HuntTick wrote its "engage" line (e.g. the player attacked and died / won
+            // within a second or two): write it now, so every win / loss line has its engage line before it.
+            if (!b.engageEventSent)
+            {
+                b.engageEventSent = true;
+                uint32 const tier = GetTier(b.targetPlayer);
+                WriteBandEvent(BandEventHead("engage", b, ObjectAccessor::FindPlayer(b.targetPlayer), evSum) +
+                               Acore::StringFormat(",\"focus\":\"{}\",\"tier\":{},\"levelBonus\":{}}}",
+                                                   JsonEsc(b.firstFocusName), tier, TierLevelBonus(tier)));
+            }
         }
         int32 tierOld = -1, tierNew = -1;
         // Team plan off (map threads stop seeing a focus within the next bot update).
@@ -2905,6 +3028,17 @@ namespace
                 return EndHunt(b, "target gone", false);
             if (!tp->IsAlive())
             {
+                // Kill credit: a member damaged him within KILL_CREDIT_MS (then the fight was on, whatever the
+                // band thought: live 2026-11-08 the player attacked a band that was still approaching, it killed
+                // his party and the hunt ended as "target died" with no notoriety change). Anything else (mobs,
+                // falling, other players) is no outcome at all.
+                if (!BandHitRecently(b.members, tp->GetGUID()))
+                    return EndHunt(b, b.engaged ? "target died (not by the band)" : "target died", false, false);
+                if (!b.engaged)
+                {
+                    b.engaged = true;
+                    LOG_INFO("module", "[Warband] #{} {} engaged by its kill on {}", b.id, TeamName(b.team), tp->GetName());
+                }
                 // Win. A party wipe = every member of his group within PreyRadius is dead too.
                 b.preyGroupWiped = false;
                 if (Group* g = tp->GetGroup())
@@ -2916,8 +3050,7 @@ namespace
                                 m->GetExactDist(tp) <= cfg.team.preyRadius)
                                 b.preyGroupWiped = false;
                 }
-                return EndHunt(b, b.engaged ? (b.preyGroupWiped ? "party wiped" : "target killed") : "target died",
-                               b.engaged);
+                return EndHunt(b, b.preyGroupWiped ? "party wiped" : "target killed", true);
             }
             if (!b.forced && (tp->IsInFlight() || !LocationAllowed(tp)))
                 return EndHunt(b, "target escaped (flight / safe area)", false);
@@ -3362,8 +3495,90 @@ namespace
             it = g_now - it->second > RECENT_DEATH_MS ? g_playerDiedToBand.erase(it) : std::next(it);
     }
 
+    // The real player a contact is about: him, or the real player grouped with that bot (his party's bots).
+    Player* RealPlayerBehind(Player* o)
+    {
+        if (IsRealPlayer(o))
+            return o;
+        Group* g = o->GetGroup();
+        if (!g)
+            return nullptr;
+        Player* best = nullptr;
+        for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+            if (Player* m = ref->GetSource())
+                if (m->IsInWorld() && m->GetMapId() == o->GetMapId() && IsRealPlayer(m) &&
+                    (!best || m->GetGUID() == g->GetLeaderGUID()))
+                    best = m;
+        return best;
+    }
+
+    // Drain the PvP contacts recorded on the map threads (before the hunts tick, so a kill in the same second
+    // already finds its hunt engaged). A band hunting that player becomes engaged at once (approach, regroup,
+    // empowering hold - it does not matter who struck first); a band that was not hunting him (or only
+    // approaching someone else / another band) starts an engaged hunt on him. A band already engaged elsewhere
+    // just defends itself through its normal combat AI.
+    void ProcessContacts()
+    {
+        std::vector<PvpContact> list;
+        {
+            std::lock_guard<std::mutex> lock(g_contactLock);
+            list.swap(g_contacts);
+            uint64 const now = ContactNowMs();
+            if (g_contactSeen.size() > 256 || g_lastBandHit.size() > 256)
+            {
+                for (auto it = g_contactSeen.begin(); it != g_contactSeen.end();)
+                    it = now - it->second > 60000 ? g_contactSeen.erase(it) : std::next(it);
+                for (auto it = g_lastBandHit.begin(); it != g_lastBandHit.end();)
+                    it = now - it->second.atMs > 60000 ? g_lastBandHit.erase(it) : std::next(it);
+            }
+        }
+        for (PvpContact const& c : list)
+        {
+            Band* b = nullptr;
+            for (auto& [id, x] : g_bands)
+                if (std::any_of(x.members.begin(), x.members.end(),
+                                [&c](ObjectGuid const& g) { return g.GetRawValue() == c.member; }))
+                {
+                    b = &x;
+                    break;
+                }
+            if (!b)
+                continue;
+            Player* m = ObjectAccessor::FindPlayer(ObjectGuid(c.member));
+            Player* o = ObjectAccessor::FindPlayer(ObjectGuid(c.other));
+            if (!m || !o || !o->IsInWorld())
+                continue;
+            Player* r = RealPlayerBehind(o);
+            if (!r || r->IsGameMaster() || r->GetTeamId() == b->team)
+                continue;  // bot vs bot world PvP, or a GM: not a band fight
+            std::string const what = c.memberHit ? Acore::StringFormat("{} hit {}", m->GetName(), o->GetName())
+                                                 : Acore::StringFormat("{} attacked {}", o->GetName(), m->GetName());
+            if (b->state == BandState::Hunting && b->targetPlayer == r->GetGUID())
+            {
+                if (!b->engaged)
+                {
+                    b->engaged = true;
+                    LOG_INFO("module", "[Warband] #{} {} engaged by contact with {}'s group before closing in: {}", b->id,
+                             TeamName(b->team), r->GetName(), what);
+                }
+                continue;
+            }
+            if (b->state == BandState::Hunting && b->engaged)
+                continue;
+            if (!b->finish.empty())
+                continue;  // decided, being dissolved
+            Player* leader = ObjectAccessor::FindPlayer(b->leader);
+            if (!leader || !leader->IsInWorld() || leader->GetMapId() != r->GetMapId())
+                continue;
+            if (b->state == BandState::Hunting)
+                EndHunt(*b, Acore::StringFormat("broke off: {} started a fight", r->GetName()), false, false);
+            CommitPlayer(*b, leader, r, false, (c.memberHit ? "it struck first: " : "attacked: ") + what);
+        }
+    }
+
     void FastTick()
     {
+        ProcessContacts();
         std::vector<uint32> ids;
         for (auto const& [id, b] : g_bands)
             if (b.state == BandState::Hunting)
@@ -3574,7 +3789,11 @@ public:
     {
     }
 
-    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override { BtTeam::RecordDamage(attacker, victim, damage); }
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
+    {
+        BtTeam::RecordDamage(attacker, victim, damage);
+        RecordPvpContact(attacker, victim);  // also fully absorbed hits: the fight is on
+    }
 
     // Unit::HealBySpell calls this as (caster, heal target, ...), whatever the parameter names say.
     void ModifyHealReceived(Unit* caster, Unit* target, uint32& heal, SpellInfo const* spellInfo) override
@@ -3613,6 +3832,7 @@ public:
         if (!g_notoLoaded && cfg.notoEnable)
             LoadNotoriety();
         g_safeHubWanted.store(g_enabled && cfg.safeHubEnable && !g_bands.empty(), std::memory_order_relaxed);
+        g_contactWanted.store(g_enabled && !g_bands.empty(), std::memory_order_relaxed);
         if (!g_enabled)
         {
             if (!g_bands.empty())
