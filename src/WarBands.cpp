@@ -194,6 +194,7 @@ namespace
         uint32 levelPerTier = 1;
         uint32 maxLevelBonus = 8;  // hard cap 8 (owner rule: never more than 8 levels above the player)
         uint32 ilvlPerTier = 5;
+        uint32 maxItemLevel = 0;  // empower gear ceiling never above this (0 = off; progression phase cap)
         uint32 deathTierLoss = 1;
         // safe hub (BotTactics.SafeHub.*; also drives playerbots' world-PvP target picks through ai::pvp::safehub)
         bool safeHubEnable = true;
@@ -353,6 +354,7 @@ namespace
         c.levelPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.LevelPerTier", 1);
         c.maxLevelBonus = std::min<uint32>(8, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxLevelBonus", 8));
         c.ilvlPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.IlvlPerTier", 5);
+        c.maxItemLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxItemLevel", 0);
         c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
         c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", true);
         c.safeHubRadius = std::clamp(sConfigMgr->GetOption<float>("BotTactics.SafeHub.Radius", 70.0f), 10.0f, 150.0f);
@@ -426,9 +428,9 @@ namespace
                  cfg.safeHubEnable, cfg.safeHubRadius, cfg.safeHubCacheMs, cfg.safeHubGraceMs, cfg.safeHubDefendMs);
         LOG_INFO("module",
                  "[Warband] notoriety config: enable={} maxTier={} levelPerTier={} maxLevelBonus={} ilvlPerTier={} "
-                 "deathTierLoss={}",
+                 "maxItemLevel={} deathTierLoss={}",
                  cfg.notoEnable, cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus, cfg.ilvlPerTier,
-                 cfg.deathTierLoss);
+                 cfg.maxItemLevel ? std::to_string(cfg.maxItemLevel) : "off", cfg.deathTierLoss);
         LOG_INFO("module", "[Warband] event file: {}", cfg.eventFile.empty() ? "off" : cfg.eventFile);
         LOG_INFO("module",
                  "[Warband] team config: enable={} focusEval={}ms execute={}% healerFocus={}% margin={} healerCc={} "
@@ -1271,8 +1273,13 @@ namespace
         // required-level window), so the gain there comes from the new level; at the cap it is the ceiling.
         uint32 quality = sPlayerbotAIConfig.RandomGearQualityLimit > 0 ? uint32(sPlayerbotAIConfig.RandomGearQualityLimit)
                                                                         : uint32(ITEM_QUALITY_RARE);
-        uint32 baseCap = sPlayerbotAIConfig.RandomGearScoreLimit > 0 ? uint32(sPlayerbotAIConfig.RandomGearScoreLimit) : 0;
+        // Base = the bot's own random-gear ceiling (its Playerbots.RandomGearItemLevelBands band, else
+        // RandomGearScoreLimit), raised per tier, never above BotTactics.Warband.MaxItemLevel (nor
+        // Playerbots.GearMaxItemLevel, which the factory enforces itself).
+        uint32 baseCap = PlayerbotFactory::RandomBotItemLevelCap(p);
         uint32 cap = baseCap ? baseCap + tier * cfg.ilvlPerTier : 0;
+        if (cfg.maxItemLevel && (cap == 0 || cap > cfg.maxItemLevel))
+            cap = cfg.maxItemLevel;
         // Full re-gear (strip + roll, as the "autogear reset" command does) when the level changed or the raised
         // ceiling matters; otherwise only upgrades (incremental: a slot changes when the new item is 1.2x better).
         bool full = raised || p->GetLevel() >= MaxBotLevel();

@@ -784,6 +784,10 @@ BotTactics.Warband.ZoneBlacklist = ""
 #    BotTactics.Warband.Notoriety.MaxLevelBonus - cap of the level bonus, hard limit 8 (default 8)
 #    BotTactics.Warband.Notoriety.IlvlPerTier   - item levels added to the gear ceiling per tier (default 5)
 #    BotTactics.Warband.Notoriety.DeathTierLoss - tiers lost when killed by a band (default 1)
+#    BotTactics.Warband.MaxItemLevel            - empowered gear ceiling never goes above this item level, whatever
+#        the tier (0 = off). The base the tiers add to is the bot's own random-gear ceiling (its
+#        Playerbots.RandomGearItemLevelBands band, else RandomGearScoreLimit). Progression phase Naxx/S5: 213.
+BotTactics.Warband.MaxItemLevel = 0
 BotTactics.Warband.Notoriety.Enable = 1
 BotTactics.Warband.Notoriety.MaxTier = 8
 BotTactics.Warband.Notoriety.LevelPerTier = 1
