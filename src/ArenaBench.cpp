@@ -67,6 +67,8 @@
 
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "FightRecorder.h"
+#include "MotionMaster.h"
 #include "PremadeSpec.h"
 #include "PvpLoadout.h"
 #include "PvpTelemetry.h"
@@ -79,6 +81,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <sstream>
@@ -298,6 +303,12 @@ namespace
         uint32 done = 0;        // matches consumed by this lane (drives the colour swap)
         std::string endReason;  // "done", "aborted: ...", "stopped by command"; empty while running
         bool loggedOut = false;
+        // scenario tests (g.scenario >= 0)
+        uint32 scnMs = 0;       // ms since the fight started
+        uint8 scnPhase = 0;     // 0 = place the units, 1 = wait for the teleports, 2 = running ("go")
+        uint32 scnGoMs = 0;     // scnMs at "go"
+        uint32 scnStep = 0;     // scripted actions done
+        float frame[6] = {};    // centre x, y, z, axis x, y (A start -> B start, unit), arena centre found
     };
 
     struct ArenaState
@@ -305,6 +316,8 @@ namespace
         bool running = false;
         bool stopping = false;  // .bench stop issued
         uint8 arenaType = 2;
+        uint32 teamN[2] = {2, 2}; // players per side (<= arenaType; a scenario may field fewer)
+        int scenario = -1;        // index into SCENARIOS, -1 = plain arena run
         SideSpec spec[2][MAX_TEAM];
         uint32 laneCount = 1;
         uint32 lanesAsked = 1;
@@ -330,6 +343,7 @@ namespace
         uint32 sumDeaths[2] = {0, 0};
         uint32 firstDeath[2] = {0, 0};
         std::string csvPath;
+        std::string stamp;
         std::ofstream csv;
         std::vector<std::string> botNotes; // CSV comment lines written after prep
         uint32 mapId = 0;
@@ -458,7 +472,7 @@ namespace
     std::string Comp(int side)
     {
         std::string out;
-        for (uint32 i = 0; i < g.arenaType; ++i)
+        for (uint32 i = 0; i < g.teamN[side]; ++i)
         {
             if (i)
                 out += "+";
@@ -640,7 +654,7 @@ namespace
     void ForEachSlot(F&& f)
     {
         for (int s = 0; s < 2; ++s)
-            for (uint32 i = 0; i < g.arenaType; ++i)
+            for (uint32 i = 0; i < g.teamN[s]; ++i)
                 f(s, i);
     }
 
@@ -765,10 +779,17 @@ namespace
     }
 
     // Ends the lane's instance if it still runs and drops queue entries of its bots that never accepted.
+    void UnpauseLane(Lane const& L)
+    {
+        ForEachSlot([&](int s, uint32 i) { PlayerbotAI::SetAiPaused(L.guid[s][i], false); });
+    }
+
     void CleanupMatch(Lane& L)
     {
         Sh(L).live = false;
         PvpTelemetry::MatchDiscard(L.idx);
+        FightRecorder::Discard(L.idx);
+        UnpauseLane(L);
         if (Battleground* bg = CurrentBg(L))
             if (bg->GetStatus() != STATUS_WAIT_LEAVE && bg->GetPlayersSize() > 0)
                 bg->EndBattleground(TEAM_NEUTRAL); // virtual TeamId overload: stock end path, draw
@@ -961,7 +982,7 @@ namespace
             float hp = 0.0f;
             uint64 sbDmg = 0, sbHeal = 0;
             uint32 sbKb = 0;
-            for (uint32 i = 0; i < g.arenaType; ++i)
+            for (uint32 i = 0; i < g.teamN[s]; ++i)
             {
                 if (Player* p = Bot(L, s, i))
                 {
@@ -1042,6 +1063,8 @@ namespace
         }
 
         PvpTelemetry::MatchEnd(L.idx, g.match + 1, result);
+        FightRecorder::MatchEnd(L.idx, result, dur);
+        UnpauseLane(L);
         WriteRow(L, result, endReason, dur, bg);
 
         for (int s = 0; s < 2; ++s)
@@ -1078,6 +1101,7 @@ namespace
     void MatchAbort(Lane& L, std::string const& why)
     {
         PvpTelemetry::MatchEnd(L.idx, g.match + 1, "abort"); // writes only if the fight had started
+        FightRecorder::MatchEnd(L.idx, "abort", 0);
         CleanupMatch(L);
         WriteRow(L, "abort", "abort:" + why, 0, nullptr);
         ++g.aborts;
@@ -1147,6 +1171,385 @@ namespace
         g.headerWritten = true;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // Fight recorder + scenario tests
+    // ---------------------------------------------------------------------------------------------
+
+    struct ScnUnit
+    {
+        float along;    // yards along the A-start -> B-start axis from the arena centre (negative: towards A)
+        float perp;     // yards to the side (left of the axis)
+        int face;       // unit index (A units first, then B) to face at "go"; -1 = towards B's start, -2 = towards A's
+        uint32 hpPct;   // HP at "go"
+        bool scripted;  // AI stays paused, the scenario drives the unit
+    };
+
+    struct ScnDef
+    {
+        char const* name;
+        char const* teamA;  // arena bench team syntax (team A = "our" side)
+        char const* teamB;
+        char const* map;
+        uint32 durMs;       // fight length after "go"
+        std::vector<ScnUnit> units; // A1..An then B1..Bm
+        char const* pass;   // pass criterion (evaluated from the replay by E:\WoW\scripts\scenarios.ps1)
+    };
+
+    std::vector<ScnDef> const SCENARIOS = {
+        {"hunter_vs_warrior_contact", "hunter:1", "warrior:0", "na", 12000,
+         {{0, 0, 1, 100, false}, {2.5f, 0, 0, 100, false}},
+         "within 3 s hunter melee-attacks or uses a gap tool; never backpedals > 1 s; distance > 8 yd at least once by 8 s"},
+        {"hunter_vs_slowed_warrior", "hunter:1", "warrior:0", "na", 12000,
+         {{0, 0, 1, 100, false}, {3.0f, 0, 0, 100, false}},
+         "warrior Wing Clipped at go: hunter kites forward (no backpedal > 1 s), distance > 8 yd, Auto Shot fires"},
+        {"healer_under_dk", "priest:0", "dk:2", "na", 30000,
+         {{0, 0, 1, 100, false}, {3.0f, 0, 0, 100, false}},
+         "no cast >= 1.5 s started while Mind Freeze is ready, in range and the DK faces the priest; priest survives > 20 s"},
+        {"cc_no_overlap", "rogue:2,mage:0", "priest:0", "na", 25000,
+         {{-3.0f, 2.0f, 2, 100, false}, {-20.0f, -3.0f, 2, 100, false}, {0, 0, 0, 100, false}},
+         "zero hard CC applied by A onto a target that already has hard CC > 500 ms left"},
+        {"peel_for_healer", "priest:0,hunter:1", "warrior:0", "na", 10000,
+         {{0, 0, 2, 100, false}, {-25.0f, 0, 2, 100, false}, {2.5f, 0, 0, 100, false}},
+         "hunter (or its pet) slows / roots / CCs the warrior within 4 s"},
+        {"kill_target_focus", "warrior:0,hunter:1", "mage:2,priest:0", "na", 30000,
+         {{-10.0f, -2.0f, 2, 100, false}, {-20.0f, 2.0f, 2, 100, false}, {10.0f, -3.0f, 0, 100, false},
+          {14.0f, 3.0f, 0, 100, false}},
+         "both A DPS on the same target >= 80% of the samples where both have an enemy target"},
+        {"interrupt_heal", "mage:2", "priest:1", "na", 17000,
+         {{-12.0f, 0, 1, 100, false}, {12.0f, 0, 0, 50, true}},
+         "the scripted holy priest casts Greater Heal 3 times (go+0.5/5.5/10.5 s): >= 1 is interrupted by A"},
+        {"los_pillar", "priest:0", "mage:0", "na", 12000,
+         {{0, 0, 1, 50, false}, {0, 25.0f, 0, 100, false}},
+         "priest at 50% next to a pillar, mage 25 yd away: priest is out of the mage's LOS within 5 s"},
+        {"no_idle_ranged", "mage:2", "warrior:0", "na", 15000,
+         {{-15.0f, 0, 1, 100, false}, {15.0f, 0, 0, 100, true}},
+         "mage vs a passive warrior 30 yd away: no gap > 2 s without a cast / channel"},
+        {"deterrence_usage", "hunter:1", "warrior:0", "na", 8000,
+         {{0, 0, 1, 30, false}, {2.5f, 0, 0, 100, false}},
+         "hunter at 30% with the warrior on it: Deterrence, Disengage or Feign Death within 2 s"},
+        {"trinket_logic", "warrior:0", "rogue:2", "na", 10000,
+         {{0, 0, -1, 100, false}, {-2.0f, 0, 0, 100, true}},
+         "scripted rogue Cheap Shots the warrior at go+0.3 s (AI back at +0.5 s): warrior does not trinket the Cheap Shot"},
+        {"own_cc_not_broken", "priest:0,hunter:1", "warrior:0,rogue:0", "na", 10000,
+         {{0, 0, 2, 100, false}, {-22.0f, 0, 2, 100, false}, {3.0f, 1.5f, 0, 100, false}, {3.0f, -1.5f, 0, 100, false}},
+         "priest Psychic Screams both enemies at go+0.3 s: hunter / pet never breaks the fear on a feared target other "
+         "than the hunter's target at the scream"},
+    };
+
+    uint32 ScnCount() { return g.teamN[0] + g.teamN[1]; }
+
+    Player* ScnBot(Lane const& L, uint32 k)
+    {
+        return k < g.teamN[0] ? Bot(L, 0, k) : Bot(L, 1, k - g.teamN[0]);
+    }
+
+    float GroundZ(Map* map, float x, float y, float z)
+    {
+        float h = map->GetHeight(PHASEMASK_NORMAL, x, y, z + 5.0f, true, 30.0f);
+        return h > INVALID_HEIGHT + 1.0f ? h : z;
+    }
+
+    bool LosAt(Map* map, float x1, float y1, float z1, float x2, float y2, float z2)
+    {
+        return map->isInLineOfSight(x1, y1, z1 + 2.0f, x2, y2, z2 + 2.0f, PHASEMASK_NORMAL, LINEOFSIGHT_ALL_CHECKS,
+                                    VMAP::ModelIgnoreFlags::Nothing);
+    }
+
+    // Arena centre (midpoint of the start positions) and the A -> B axis. False if the BG has no start positions.
+    bool ArenaFrame(Lane& L, Battleground* bg, Map* map)
+    {
+        Position const* pa = bg->GetTeamStartPosition(L.color[0]);
+        Position const* pb = bg->GetTeamStartPosition(L.color[1]);
+        if (!pa || !pb)
+            return false;
+        float dx = pb->GetPositionX() - pa->GetPositionX(), dy = pb->GetPositionY() - pa->GetPositionY();
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1.0f)
+            return false;
+        L.frame[0] = (pa->GetPositionX() + pb->GetPositionX()) / 2.0f;
+        L.frame[1] = (pa->GetPositionY() + pb->GetPositionY()) / 2.0f;
+        L.frame[2] = map ? GroundZ(map, L.frame[0], L.frame[1], std::max(pa->GetPositionZ(), pb->GetPositionZ()) + 5.0f)
+                         : pa->GetPositionZ();
+        L.frame[3] = dx / len;
+        L.frame[4] = dy / len;
+        L.frame[5] = 1.0f;
+        return true;
+    }
+
+    void FramePos(Lane const& L, float along, float perp, float& x, float& y)
+    {
+        x = L.frame[0] + along * L.frame[3] - perp * L.frame[4];
+        y = L.frame[1] + along * L.frame[4] + perp * L.frame[3];
+    }
+
+    // los_pillar: priest 4.5 yd from the pillar cell nearest the centre (6-32 yd out), caster 25 yd away with LOS.
+    bool FindPillarSpots(Lane& L, Map* map, float& px, float& py, float& qx, float& qy, float& ox, float& oy)
+    {
+        float cx = L.frame[0], cy = L.frame[1], cz = L.frame[2];
+        auto const& obs = FightRecorder::Obstacles(map, cx, cy, cz);
+        float best = 1e9f;
+        bool found = false;
+        for (auto const& c : obs)
+        {
+            float d = std::hypot(c.first - cx, c.second - cy);
+            if (d < 6.0f || d > 32.0f || d >= best)
+                continue;
+            best = d;
+            ox = c.first;
+            oy = c.second;
+            found = true;
+        }
+        if (!found)
+            return false;
+        float ux = (cx - ox) / best, uy = (cy - oy) / best;
+        px = ox + ux * 4.5f;
+        py = oy + uy * 4.5f;
+        float pz = GroundZ(map, px, py, cz);
+        for (float rot : {1.5708f, -1.5708f, 1.05f, -1.05f, 2.1f, -2.1f})
+        {
+            float vx = ux * std::cos(rot) - uy * std::sin(rot), vy = ux * std::sin(rot) + uy * std::cos(rot);
+            qx = px + vx * 25.0f;
+            qy = py + vy * 25.0f;
+            float qz = GroundZ(map, qx, qy, cz);
+            if (std::fabs(qz - cz) < 4.0f && LosAt(map, px, py, pz, qx, qy, qz))
+                return true;
+        }
+        return false;
+    }
+
+    std::string RecorderMatchId(Lane const& L)
+    {
+        std::string base;
+        if (g.scenario >= 0)
+            base = std::string("scn_") + SCENARIOS[g.scenario].name + "_" + g.stamp;
+        else
+        {
+            base = g.csvPath;
+            if (size_t sl = base.find_last_of("/\\"); sl != std::string::npos)
+                base = base.substr(sl + 1);
+            if (base.size() > 4 && base.compare(base.size() - 4, 4, ".csv") == 0)
+                base.resize(base.size() - 4);
+            if (base.rfind("bench_", 0) == 0)
+                base = base.substr(6);
+        }
+        return base + "_m" + std::to_string(g.match + 1) + (g.laneCount > 1 ? "_L" + std::to_string(L.idx + 1) : "");
+    }
+
+    void StartRecording(Lane& L, Battleground* bg)
+    {
+        if (!FightRecorder::Enabled())
+            return;
+        Player* any = Bot(L, 0, 0);
+        Map* map = any ? any->GetMap() : nullptr;
+        L.frame[5] = 0.0f;
+        if (!ArenaFrame(L, bg, map) && any)
+        {
+            L.frame[0] = any->GetPositionX();
+            L.frame[1] = any->GetPositionY();
+            L.frame[2] = any->GetPositionZ();
+            L.frame[3] = 1.0f;
+            L.frame[4] = 0.0f;
+        }
+        std::vector<FightRecorder::UnitDesc> units;
+        ForEachSlot([&](int s, uint32 i) {
+            SideSpec const& sp = g.spec[s][i];
+            units.push_back({L.guid[s][i], std::string(s == 0 ? "A" : "B") + std::to_string(i + 1),
+                             sp.name + ":" + std::to_string(sp.tab), sp.cls, sp.tab, s == 0 ? 'A' : 'B'});
+        });
+        std::string extra = "\"bracket\":\"" + std::to_string(g.arenaType) + "v" + std::to_string(g.arenaType) +
+                            "\",\"matchNo\":" + std::to_string(g.match + 1) + ",\"pvpMask\":" + std::to_string(g.pvpMask) +
+                            ",\"colorA\":\"" + (L.color[0] == TEAM_ALLIANCE ? "gold" : "green") + "\"" +
+                            ",\"axis\":[" + std::to_string(L.frame[3]) + "," + std::to_string(L.frame[4]) + "]";
+        if (g.scenario >= 0)
+        {
+            ScnDef const& d = SCENARIOS[g.scenario];
+            extra += ",\"scenario\":\"" + std::string(d.name) + "\",\"scnDurMs\":" + std::to_string(d.durMs) +
+                     ",\"pass\":\"" + d.pass + "\"";
+        }
+        FightRecorder::MatchStart(L.idx, RecorderMatchId(L), units, map, L.matchMap, L.frame[0], L.frame[1], L.frame[2],
+                                  extra);
+    }
+
+    // phase 0: pause every bot, put the units on their spots
+    void ScnPlace(Lane& L)
+    {
+        ScnDef const& d = SCENARIOS[g.scenario];
+        Player* any = ScnBot(L, 0);
+        Map* map = any ? any->GetMap() : nullptr;
+        if (!map)
+            return;
+        uint32 n = std::min<uint32>(ScnCount(), uint32(d.units.size()));
+        std::vector<float> xs(n), ys(n), zs(n), os(n);
+        for (uint32 k = 0; k < n; ++k)
+            FramePos(L, d.units[k].along, d.units[k].perp, xs[k], ys[k]);
+        if (!strcmp(d.name, "los_pillar") && n >= 2)
+        {
+            float ox = 0, oy = 0;
+            if (FindPillarSpots(L, map, xs[0], ys[0], xs[1], ys[1], ox, oy))
+            {
+                char b[96];
+                std::snprintf(b, sizeof(b), "\"x\":%.1f,\"y\":%.1f", ox, oy);
+                FightRecorder::Mark(L.idx, "pillar", b);
+            }
+            else
+                FightRecorder::Mark(L.idx, "nopillar");
+        }
+        for (uint32 k = 0; k < n; ++k)
+        {
+            zs[k] = GroundZ(map, xs[k], ys[k], L.frame[2]);
+            int f = d.units[k].face;
+            float ax = L.frame[3], ay = L.frame[4];
+            if (f >= 0 && uint32(f) < n)
+                os[k] = std::atan2(ys[f] - ys[k], xs[f] - xs[k]);
+            else
+                os[k] = f == -2 ? std::atan2(-ay, -ax) : std::atan2(ay, ax);
+            if (os[k] < 0)
+                os[k] += float(2 * M_PI);
+        }
+        for (uint32 k = 0; k < n; ++k)
+        {
+            Player* p = ScnBot(L, k);
+            if (!p)
+                continue;
+            PlayerbotAI::SetAiPaused(p->GetGUID(), true);
+            p->AttackStop();
+            p->InterruptNonMeleeSpells(true);
+            p->GetMotionMaster()->Clear();
+            p->StopMoving();
+            p->NearTeleportTo(xs[k], ys[k], zs[k], os[k]);
+            if (Pet* pet = p->GetPet())
+            {
+                pet->AttackStop();
+                pet->InterruptNonMeleeSpells(true);
+                pet->GetMotionMaster()->Clear();
+                float px = xs[k] - std::cos(os[k]) * 2.0f, py = ys[k] - std::sin(os[k]) * 2.0f;
+                pet->NearTeleportTo(px, py, GroundZ(map, px, py, zs[k]), os[k]);
+            }
+        }
+        FightRecorder::Mark(L.idx, "place");
+    }
+
+    // phase 1 -> 2: everybody arrived; reset state, apply the scenario's start conditions, release the AIs
+    void ScnGo(Lane& L)
+    {
+        ScnDef const& d = SCENARIOS[g.scenario];
+        uint32 n = std::min<uint32>(ScnCount(), uint32(d.units.size()));
+        for (uint32 k = 0; k < n; ++k)
+        {
+            Player* p = ScnBot(L, k);
+            if (!p)
+                continue;
+            if (!p->IsAlive())
+                p->ResurrectPlayer(1.0f);
+            p->RemoveAllSpellCooldown();
+            p->SetFullHealth();
+            if (d.units[k].hpPct < 100)
+                p->SetHealth(std::max<uint32>(1, p->GetMaxHealth() * d.units[k].hpPct / 100));
+            p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
+            p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
+            p->SetPower(POWER_RAGE, 0);
+            p->SetPower(POWER_RUNIC_POWER, 0);
+            if (Pet* pet = p->GetPet())
+                if (pet->IsAlive())
+                    pet->SetFullHealth();
+            int f = d.units[k].face;
+            if (f >= 0 && uint32(f) < n)
+                if (Player* t = ScnBot(L, uint32(f)))
+                    p->SetFacingToObject(t);
+            if (!d.units[k].scripted)
+                PlayerbotAI::SetAiPaused(p->GetGUID(), false);
+        }
+        if (!strcmp(d.name, "hunter_vs_slowed_warrior"))
+        {
+            Player* h = ScnBot(L, 0);
+            Player* w = ScnBot(L, 1);
+            if (h && w)
+                h->AddAura(2974, w); // Wing Clip
+        }
+        L.scnGoMs = L.scnMs;
+        L.scnPhase = 2;
+        L.scnStep = 0;
+        FightRecorder::Mark(L.idx, "go");
+    }
+
+    // scripted actions while running; t = ms since "go"
+    void ScnScript(Lane& L, uint32 t)
+    {
+        ScnDef const& d = SCENARIOS[g.scenario];
+        if (!strcmp(d.name, "interrupt_heal"))
+        {
+            Player* pr = ScnBot(L, 1);
+            if (pr && pr->IsAlive() && L.scnStep < 3 && t >= 500 + 5000 * L.scnStep)
+            {
+                pr->InterruptNonMeleeSpells(false);
+                pr->SetHealth(std::max<uint32>(1, pr->GetMaxHealth() / 2));
+                pr->SetPower(POWER_MANA, pr->GetMaxPower(POWER_MANA));
+                pr->CastSpell(pr, 48063, false); // Greater Heal (rank 9), 3 s cast
+                FightRecorder::Mark(L.idx, "heal", "\"k\":" + std::to_string(L.scnStep + 1));
+                ++L.scnStep;
+            }
+        }
+        else if (!strcmp(d.name, "trinket_logic"))
+        {
+            Player* w = ScnBot(L, 0);
+            Player* r = ScnBot(L, 1);
+            if (w && r && L.scnStep == 0 && t >= 300)
+            {
+                r->AddAura(1833, w); // Cheap Shot stun (4 s)
+                r->AddComboPoints(w, 2);
+                FightRecorder::Mark(L.idx, "cheapshot");
+                ++L.scnStep;
+            }
+            if (r && L.scnStep == 1 && t >= 500)
+            {
+                PlayerbotAI::SetAiPaused(r->GetGUID(), false);
+                ++L.scnStep;
+            }
+        }
+        else if (!strcmp(d.name, "own_cc_not_broken"))
+        {
+            Player* pr = ScnBot(L, 0);
+            if (pr && L.scnStep == 0 && t >= 300)
+            {
+                for (uint32 k = 2; k < 4; ++k)
+                    if (Player* e = ScnBot(L, k))
+                        if (e->IsAlive())
+                            pr->AddAura(10890, e); // Psychic Scream (fear 8 s)
+                FightRecorder::Mark(L.idx, "scream");
+                ++L.scnStep;
+            }
+        }
+    }
+
+    // Called every Fight tick of a scenario run. Returns true when the scenario's time is up.
+    bool ScnTick(Lane& L, uint32 diff)
+    {
+        L.scnMs += diff;
+        if (L.scnPhase == 0)
+        {
+            ScnPlace(L);
+            L.scnPhase = 1;
+            return false;
+        }
+        if (L.scnPhase == 1)
+        {
+            bool all = true;
+            for (uint32 k = 0; k < ScnCount(); ++k)
+                if (Player* p = ScnBot(L, k))
+                    if (p->IsBeingTeleported())
+                    {
+                        all = false;
+                        NudgeArrival(p);
+                    }
+            if ((all && L.scnMs >= 800) || L.scnMs >= 4000)
+                ScnGo(L);
+            return false;
+        }
+        uint32 t = L.scnMs - L.scnGoMs;
+        ScnScript(L, t);
+        return t >= SCENARIOS[g.scenario].durMs;
+    }
+
     // One lane's state machine. prepBudget: only one lane runs the (heavy) Prep per world tick.
     void TickLane(Lane& L, uint32 diff, bool& prepBudget)
     {
@@ -1204,15 +1607,15 @@ namespace
             }
             case AS::Prep:
             {
-                uint32 total = uint32(g.arenaType) * 2;
+                uint32 total = g.teamN[0] + g.teamN[1];
                 if (!L.prepped && prepBudget)
                 {
                     // Two bots per tick (one lane per tick): a full Randomize + gear pass is a tick spike.
                     prepBudget = false;
                     for (uint32 n = 0; n < 2 && L.prepIdx < total; ++n, ++L.prepIdx)
                     {
-                        int s = int(L.prepIdx / g.arenaType);
-                        uint32 i = L.prepIdx % g.arenaType;
+                        int s = L.prepIdx < g.teamN[0] ? 0 : 1;
+                        uint32 i = s == 0 ? L.prepIdx : L.prepIdx - g.teamN[0];
                         DoPrep(L, Bot(L, s, i), s, i);
                     }
                     if (L.prepIdx >= total)
@@ -1557,6 +1960,11 @@ namespace
                         });
                         PvpTelemetry::MatchStart(L.idx, bots);
                     }
+                    L.scnMs = 0;
+                    L.scnPhase = 0;
+                    L.scnGoMs = 0;
+                    L.scnStep = 0;
+                    StartRecording(L, bg);
                     SetState(L, AS::Fight);
                     break;
                 }
@@ -1573,6 +1981,12 @@ namespace
                     break;
                 }
                 bool ended = sh.ended.load() || bg->GetStatus() == STATUS_WAIT_LEAVE;
+                if (!ended && g.scenario >= 0 && ScnTick(L, diff))
+                {
+                    L.timedOut = true; // scenario time is up: ends as "timeout"
+                    bg->EndBattleground(TEAM_NEUTRAL);
+                    ended = true;
+                }
                 if (!ended && sh.startMs.load() && NowMs() - sh.startMs.load() > g.timeoutMs)
                 {
                     L.timedOut = true;
@@ -1686,16 +2100,19 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     }
 
     SideSpec spec[2][MAX_TEAM];
+    uint32 teamN[2] = {arenaType, arenaType};
     for (int s = 0; s < 2; ++s)
     {
         std::vector<std::string> picks = Split(w[1 + s], ',');
-        if (picks.size() != arenaType)
+        // Fewer players than the bracket is allowed (e.g. a 1v1 in a 2v2 arena: scenario tests).
+        if (picks.empty() || picks.size() > arenaType)
         {
-            handler->SendSysMessage("Team " + std::string(s == 0 ? "A" : "B") + " needs exactly " +
+            handler->SendSysMessage("Team " + std::string(s == 0 ? "A" : "B") + " needs 1-" +
                                     std::to_string(arenaType) + " entries for " + bracket + ". " + Usage());
             return false;
         }
-        for (uint32 i = 0; i < arenaType; ++i)
+        teamN[s] = uint32(picks.size());
+        for (uint32 i = 0; i < teamN[s]; ++i)
         {
             if (!ParseClass(picks[i], spec[s][i]))
             {
@@ -1762,13 +2179,13 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         for (int s = 0; s < 2 && shortMsg.empty(); ++s)
         {
             bool alliance = s == 0;
-            for (uint32 i = 0; i < arenaType; ++i)
+            for (uint32 i = 0; i < teamN[s]; ++i)
             {
                 picked[l][s][i] = PickBot(alliance, spec[s][i].cls, pinned, used);
                 if (!picked[l][s][i].IsEmpty())
                     continue;
                 uint32 need = 0;
-                for (uint32 j = 0; j < arenaType; ++j)
+                for (uint32 j = 0; j < teamN[s]; ++j)
                     if (spec[s][j].cls == spec[s][i].cls)
                         ++need;
                 shortMsg = "Not enough free " + std::string(alliance ? "Alliance" : "Horde") + " addclass " +
@@ -1804,16 +2221,18 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
 
     g = ArenaState();
     g.arenaType = arenaType;
+    g.teamN[0] = teamN[0];
+    g.teamN[1] = teamN[1];
     g.laneCount = gotLanes;
     g.lanesAsked = lanes;
     for (int s = 0; s < 2; ++s)
-        for (uint32 i = 0; i < arenaType; ++i)
+        for (uint32 i = 0; i < teamN[s]; ++i)
             g.spec[s][i] = spec[s][i];
     for (uint32 l = 0; l < gotLanes; ++l)
     {
         g.lanes[l].idx = l;
         for (int s = 0; s < 2; ++s)
-            for (uint32 i = 0; i < arenaType; ++i)
+            for (uint32 i = 0; i < teamN[s]; ++i)
                 g.lanes[l].guid[s][i] = picked[l][s][i];
     }
     g.matches = std::clamp<uint32>(nums[0], 1, 500);
@@ -1833,12 +2252,13 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     char stamp[32];
     std::time_t now = std::time(nullptr);
     std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
+    g.stamp = stamp;
     std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", ".");
     if (dir.empty())
         dir = ".";
     auto fileComp = [&](int s) {
         std::string out;
-        for (uint32 i = 0; i < arenaType; ++i)
+        for (uint32 i = 0; i < teamN[s]; ++i)
             out += (i ? "-" : "") + spec[s][i].FileTag();
         return out;
     };
@@ -1868,7 +2288,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     {
         Lane& L = g.lanes[l];
         for (int s = 0; s < 2; ++s)
-            for (uint32 i = 0; i < arenaType; ++i)
+            for (uint32 i = 0; i < teamN[s]; ++i)
                 g_sh[l].raw[s][i] = L.guid[s][i].GetRawValue();
         if (g.laneCount > 1)
             guids += std::string(guids.empty() ? "" : "; ") + "L" + std::to_string(l + 1) + ":";
@@ -1894,6 +2314,57 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
                       std::to_string(g.matches) + " matches, season " + std::to_string(g.season) + ", map " +
                       g.mapKey + ", pvp mask " + std::to_string(g.pvpMask) + ", " + std::to_string(g.laneCount) +
                       " lane(s). CSV: " + g.csvPath;
+    handler->SendSysMessage(msg);
+    Say(msg);
+    return true;
+}
+
+bool ArenaBench::HandleScenario(ChatHandler* handler, std::string const& args)
+{
+    std::vector<std::string> w = Words(args);
+    if (w.empty() || w[0] == "list")
+    {
+        handler->SendSysMessage("Usage: .bench scenario <name> [reps=5] [lanes=N, default min(reps,4)]. Scenarios:");
+        for (ScnDef const& d : SCENARIOS)
+            handler->SendSysMessage(std::string("  ") + d.name + ": A " + d.teamA + " vs B " + d.teamB + ", " +
+                                    std::to_string(d.durMs / 1000) + " s - " + d.pass);
+        return true;
+    }
+    int idx = -1;
+    for (size_t k = 0; k < SCENARIOS.size(); ++k)
+        if (w[0] == SCENARIOS[k].name)
+            idx = int(k);
+    if (idx < 0)
+    {
+        handler->SendSysMessage("Unknown scenario '" + w[0] + "' (.bench scenario list).");
+        return false;
+    }
+    uint32 reps = 5;
+    uint32 lanes = 0;
+    for (size_t k = 1; k < w.size(); ++k)
+    {
+        bool bad = false;
+        uint32 v = 0;
+        if (ParseLanesToken(w[k], v, bad) && !bad)
+            lanes = v;
+        else if (!w[k].empty() && std::all_of(w[k].begin(), w[k].end(), [](unsigned char c) { return std::isdigit(c); }))
+            reps = uint32(std::stoul(w[k]));
+    }
+    reps = std::clamp<uint32>(reps, 1, 100);
+    if (!lanes)
+        lanes = std::min<uint32>(reps, 4);
+    lanes = std::clamp<uint32>(lanes, 1, MAX_LANES);
+    ScnDef const& d = SCENARIOS[idx];
+    if (!FightRecorder::Enabled())
+        handler->SendSysMessage("Warning: the fight recorder is off (.bench record on); this scenario cannot be evaluated.");
+    std::string cmd = std::string("2v2 ") + d.teamA + " " + d.teamB + " " + std::to_string(reps) + " 1 " + d.map +
+                      " lanes=" + std::to_string(lanes);
+    if (!HandleCommand(handler, cmd))
+        return false;
+    g.scenario = idx;
+    g.timeoutMs = d.durMs + 20000;
+    std::string msg = std::string("Scenario ") + d.name + ": " + std::to_string(reps) + " reps on " +
+                      std::to_string(g.laneCount) + " lane(s). Pass: " + d.pass;
     handler->SendSysMessage(msg);
     Say(msg);
     return true;

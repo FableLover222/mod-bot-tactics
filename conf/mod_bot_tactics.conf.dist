@@ -70,6 +70,14 @@ BotTactics.Telemetry.DefensiveSpells = ""
 #        Spell ids left out of the NEVER USED list (built in: Turn Evil, Scare Beast).
 BotTactics.Telemetry.IgnoreSpells = ""
 
+#    BotTactics.Recorder.Enable
+#        Fight recorder for arena bench matches (only bench bots, only while an arena bench / scenario runs):
+#        <LogsDir>/replays/<match-id>.jsonl - 200 ms samples per bot and pet (position, facing, HP, target, cast,
+#        movement direction, auto attack / shot, LOS, CC, defensives, interrupt readiness, last playerbots action
+#        + trigger) plus cast / CC aura / death events. Viewer: build/replay/viewer.html, anomalies:
+#        scripts/replay_anomalies.ps1, scenario tests: .bench scenario. Live switch: .bench record on|off|status.
+BotTactics.Recorder.Enable = 1
+
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
 #        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off

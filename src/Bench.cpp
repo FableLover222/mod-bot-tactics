@@ -41,6 +41,7 @@
 #include "ArenaBench.h"
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "FightRecorder.h"
 #include "PremadeSpec.h"
 #include "PvpLoadout.h"
 #include "PvpTelemetry.h"
@@ -862,6 +863,8 @@ public:
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleStop, SEC_GAMEMASTER, Console::Yes},
             {"telemetry", HandleTelemetry, SEC_GAMEMASTER, Console::Yes},
+            {"record", HandleRecord, SEC_GAMEMASTER, Console::Yes},
+            {"scenario", HandleScenario, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"bench", benchTable},
@@ -880,6 +883,18 @@ public:
     static bool HandleArena(ChatHandler* handler, Tail rest)
     {
         return ArenaBench::HandleCommand(handler, std::string(rest));
+    }
+
+    // ".bench record on|off|status": fight recorder (FightRecorder.h).
+    static bool HandleRecord(ChatHandler* handler, Tail rest)
+    {
+        return FightRecorder::HandleCommand(handler, std::string(rest));
+    }
+
+    // ".bench scenario <name|list> [reps]": scenario tests on the arena bench (ArenaBench.cpp).
+    static bool HandleScenario(ChatHandler* handler, Tail rest)
+    {
+        return ArenaBench::HandleScenario(handler, std::string(rest));
     }
 
     // ".bench telemetry on|off|status": PvP behaviour telemetry (PvpTelemetry.cpp).

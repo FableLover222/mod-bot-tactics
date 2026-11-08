@@ -21,6 +21,10 @@ namespace ArenaBench
 
     void Status(ChatHandler* handler);
 
+    // ".bench scenario <name|list> [reps]": a scripted small fight (fixed positions / state) on the arena bench,
+    // recorded by the fight recorder; pass/fail is evaluated from the replay (E:\WoW\scripts\scenarios.ps1).
+    bool HandleScenario(ChatHandler* handler, std::string const& args);
+
     // Ends the running match of every lane (draw), takes the bots out of the arena, then logs them out.
     void Stop(ChatHandler* handler);
 }

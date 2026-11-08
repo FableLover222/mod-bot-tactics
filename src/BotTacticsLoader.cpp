@@ -11,6 +11,7 @@ void AddSC_bot_tactics_zonefill();
 void AddSC_bot_tactics_duel_prep();
 void AddSC_bot_tactics_quest_drop();
 void AddSC_bot_tactics_pvp_telemetry();
+void AddSC_bot_tactics_fight_recorder();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -23,4 +24,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_duel_prep();
     AddSC_bot_tactics_quest_drop();
     AddSC_bot_tactics_pvp_telemetry();
+    AddSC_bot_tactics_fight_recorder();
 }

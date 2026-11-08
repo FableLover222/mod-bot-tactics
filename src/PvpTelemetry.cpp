@@ -1343,3 +1343,6 @@ void AddSC_bot_tactics_pvp_telemetry()
     new BotTacticsTelemetryUnit();
     new BotTacticsTelemetryPlayer();
 }
+
+// Fight recorder (FightRecorder.h): compiled in this translation unit, no CMake re-configure needed.
+#include "FightRecorderImpl.h"
