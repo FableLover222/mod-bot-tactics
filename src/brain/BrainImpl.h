@@ -450,6 +450,9 @@ namespace BrainImpl
         float dd = (s.mx - x) * (s.mx - x) + (s.my - y) * (s.my - y);
         if (s.moving && !idle && dd < 4.0f && c.now - s.moveMs < 1500)
             return;
+        // a moving destination (kite points follow us): re-path at most every 400 ms
+        if (s.moving && !idle && dd < 36.0f && c.now - s.moveMs < 400)
+            return;
         c.bot->GetMotionMaster()->Clear();
         c.bot->GetMotionMaster()->MovePoint(0, x, y, z);
         s.moving = true;
@@ -872,7 +875,12 @@ namespace BrainImpl
                     return;
                 }
             }
-            if (Slowed(onMe) || Rooted(onMe))
+            // Hamstrung ourselves: Master's Call frees us
+            if (Slowed(bot) && d <= 6.0f && Cast(c, bot, H_MASTERSCALL, "master's call self"))
+                return;
+            // Kite only when it gains distance: the melee is rooted, or clearly slower than us.
+            bool gains = !Rooted(bot) && (Rooted(onMe) || bot->GetSpeed(MOVE_RUN) > onMe->GetSpeed(MOVE_RUN) * 1.2f);
+            if (gains && (d >= 2.5f || c.now < s.kiteUntil))
                 SetState(c, St::Kite);
             else
                 SetState(c, St::MeleeContact);
@@ -911,6 +919,10 @@ namespace BrainImpl
                 if (d < 9.0f || c.now < s.kiteUntil)
                 {
                     float x, y, z;
+                    // keep Auto Shot armed: it fires at the next stop
+                    Unit* shotT = tgt ? tgt : onMe;
+                    if (!bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && d >= 5.5f)
+                        AutoShot(c, shotT);
                     if (AwayPoint(c, onMe, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
                     {
                         MoveTo(c, x, y, z, "kite");
@@ -1124,6 +1136,9 @@ namespace BrainImpl
         if (!Controlled(bot) && DispelUseful(bot, true) && Cast(c, bot, P_DISPEL, "dispel self"))
             return;
         if (lh < 95.0f && (lowAttacked || lh < 80.0f) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
+            return;
+        // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
+        if (onMe && Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "renew self"))
             return;
 
         // movement by state ----------------------------------------------------------------------------
