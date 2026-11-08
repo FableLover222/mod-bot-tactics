@@ -24,6 +24,8 @@
 #include "ObjectAccessor.h"
 #include "GameTime.h"
 #include "Spell.h"
+#include "PvpCastGate.h"
+#include "PvpUtils.h"
 #include "Value/ArenaCoordValues.h"
 
 #include <algorithm>
@@ -86,6 +88,18 @@ namespace
         return target->GetDiminishing(group) <= DIMINISHING_LEVEL_2;
     }
 
+    // DrAllows plus the shared PvP CC chain hold (mod-playerbots castgate::WastesHardControl): no hard control on top
+    // of one (anyone's, the real player's too) that outlasts the chain lead, or beside a group member's control cast.
+    bool CcAllowed(PlayerbotAI* ai, Unit* target, uint32 spellId)
+    {
+        if (!DrAllows(target, spellId))
+            return false;
+        Player* b = ai->GetBot();
+        if (ai->IsLegacyPvp() || !ai::pvp::IsInPvpCombat(b))
+            return true;
+        return !ai::pvp::castgate::WastesHardControl(b, target, sSpellMgr->GetSpellInfo(spellId));
+    }
+
     char const* PickSpell(PlayerbotAI* ai, Names const& list, Unit* target)
     {
         for (std::string const& entry : list)
@@ -93,7 +107,7 @@ namespace
             char const* name = entry.c_str();
             uint32 id = SpellIdOf(ai, name);
             bool can = id && ai->CanCastSpell(name, target);
-            bool dr = id && DrAllows(target, id);
+            bool dr = id && CcAllowed(ai, target, id);
             if (BtPvp::Get().debug)
             {
                 Player* b = ai->GetBot();
@@ -244,7 +258,7 @@ namespace
             SpellInfo const* info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
             bool geo = info && GeometryOk(b, info, healer, kill);
             bool dmgOk = info && !(dotted && BreaksOnDamage(info));
-            bool dr = info && DrAllows(healer, id);
+            bool dr = info && CcAllowed(ai, healer, id);
             bool can = geo && dmgOk && dr && ai->CanCastSpell(name, healer);  // CanCastSpell last: it builds a Spell
             if (verbose)
                 LOG_INFO("module", "[BT]   {} healer-cc '{}': id={} known={} cd={} geo={} dmgOk={} drOk={} canCast={} "
@@ -655,7 +669,7 @@ namespace
             if (!info || b->HasSpellCooldown(id))
                 continue;
             bool geo = GeometryOk(b, info, target, nullptr);
-            bool dr = DrAllows(target, id);
+            bool dr = CcAllowed(ai, target, id);
             bool can = geo && dr && ai->CanCastSpell(name, target);  // CanCastSpell last: it builds a Spell
             if (verbose)
                 LOG_INFO("module", "[BT]   {} peel '{}': id={} geo={} drOk={} canCast={} dist={:.1f}", b->GetName(), name,
