@@ -656,7 +656,8 @@ BotTactics.Warband.Notoriety.DeathTierLoss = 1
 #          prey healer while the focus is at or below HealerCcPct HP, one CC at a time, DR-aware, on the band's own
 #          CC timeline (BotTactics.Pvp.Chain.Enable must be 1; Chain.Enable = 0 falls back to one healer CC per
 #          window with BotTactics.Pvp.HealerCc.<Class>).
-#        - Peel: when a prey member hits (or casts at) the band healer, the closest non-healer member casts the
+#        - Focus / HealerCc as above apply to KillOrder = legacy; the default healer_first is described below.
+#        - Peel (3+ members alive): when a prey member hits (or casts at) the band healer, the closest non-healer member casts the
 #          first usable BotTactics.Warband.Team.Peel.<Class> spell on it (its target stays the focus).
 #        - Opener: on engage rogues (Stealth) and cat druids (Prowl) go stealthed and open from stealth; for
 #          OpenerMs the stun chain may start on the focus at any HP.
@@ -701,6 +702,75 @@ BotTactics.Warband.Team.Peel.Shaman = "frost shock, hex"
 BotTactics.Warband.Team.Peel.Mage = "deep freeze, frost nova, polymorph, cone of cold"
 BotTactics.Warband.Team.Peel.Warlock = "death coil, shadowfury, fear"
 BotTactics.Warband.Team.Peel.Druid = "bash, maim, cyclone, entangling roots"
+
+#    BotTactics.Warband.Team.KillOrder
+#        healer_first (default) or legacy (the focus rule described under Team.Enable above).
+#        healer_first: classic world-PvP focus, re-evaluated every FocusEvalMs, as a score over the prey group
+#        (lower = kill first):
+#          HP%  - ExecuteBonus at/below ExecutePct  - HealerBonus for an enemy healer (healer spec, or at least
+#          HealerObservedHeals recent mana-costing heal casts on other players; decays with a 10 s half-life)
+#          + 35 while a big defensive is up, - 20 per defensive used and still on cooldown (max 40): Ice Block,
+#          Divine Shield, Hand of Protection, Deterrence, Evasion, Cloak of Shadows, Barkskin, Pain Suppression,
+#          Shield Wall, Icebound Fortitude, Anti-Magic Shell, Dispersion (observed on the prey every second)
+#          + 8 per escape (shaman 0, warlock / priest / warrior / DK 1, paladin / druid / hunter 2, mage / rogue 3;
+#          each spent Ice Block / Divine Shield / Deterrence / Evasion / Cloak / Dispersion counts one less)
+#          + 6 per armor class (cloth 0 .. plate 18), + 15 tank spec, - 5 per member already on him (max 20),
+#          + 0.3 per yard.
+#        Never a candidate: immune to the band (Divine Shield, Ice Block, Cyclone, Deterrence), held in our own
+#        damage-breakable CC (the band never breaks its own CC), or not reachable (no member within ReachYards with
+#        line of sight; the current focus keeps FocusLostMs of grace, then it is dropped: no chasing a kiter).
+#        Sticky: the focus is kept unless another scores SwitchMargin lower or it turns invalid; a focus dropped for
+#        immunity / our CC is taken back the moment it is valid again (within 20 s). Every change is logged:
+#        "[Warband] #6 focus Pure -> Mia (Pure Polymorph by us) [64%, healer]".
+#        Members whose damage the focus is immune to (Hand of Protection vs melee / hunters, Cloak / AMS vs
+#        casters) or who cannot reach it hit their own attacker, else the closest prey member they can hurt -
+#        never one in our breakable CC, never the off target being controlled. Nobody idles.
+#        A healer focus gets the band's stun chain and the non-breakable silences / horrors of the
+#        BotTactics.Pvp.Chain.Cc.<Class> lists at any HP.
+#    BotTactics.Warband.Team.ReachYards / FocusLostMs / HealerBonus / ExecuteBonus / HealerObservedHeals
+#        Tunables of the score above (defaults 45 yd, 4000 ms, 60, 150, 3).
+BotTactics.Warband.Team.KillOrder = "healer_first"
+BotTactics.Warband.Team.ReachYards = 45
+BotTactics.Warband.Team.FocusLostMs = 4000
+BotTactics.Warband.Team.HealerBonus = 60
+BotTactics.Warband.Team.ExecuteBonus = 150
+BotTactics.Warband.Team.HealerObservedHeals = 3
+
+#    BotTactics.Warband.Team.OffTargetCc / OffTargetCcBots
+#        healer_first: up to OffTargetCcBots members (closest with a BotTactics.Pvp.Chain.Cc.<Class> list) chain
+#        CC an off target at any focus HP: the prey healer while he is not the focus, else the prey member that
+#        did the most damage to the band in the last seconds (double weight on the band healer). Breakable CC is
+#        never damaged by the band (bt pvp damage discipline + playerbots' own-team-CC target rule).
+#        (legacy uses Team.HealerCc / HealerCcBots / HealerCcPct instead.)
+BotTactics.Warband.Team.OffTargetCc = 1
+BotTactics.Warband.Team.OffTargetCcBots = 2
+
+#    BotTactics.Warband.Team.CcChain
+#        1 = band members run the bt pvp CC chain (focus stuns, off-target CC, damage discipline) on the band's
+#        own timeline. The band's own switch: it does NOT follow BotTactics.Pvp.Enable (bt pvp is forced on for
+#        members by Warband.UseBtPvp) nor the arena BotTactics.Pvp.Chain.Enable / KillWindow.Enable /
+#        HealerCc.Enable. 0 = no band chain (bt pvp's plain kill-window stun / healer CC per window remain).
+BotTactics.Warband.Team.CcChain = 1
+
+#    BotTactics.Warband.Team.Burst / BurstMs / Burst.<Class> / Burst.All
+#        healer_first: when the focus is locked down (stun, fear, silence ...) or cut off from his team (a healer
+#        focus with no other prey member within 40 yd in LoS; a damage focus out of his healer's LoS / 40 yd),
+#        every non-healer member within 40 yd fires its offensive cooldowns for BurstMs ("bt burst"; self buffs on
+#        itself, the rest on the focus; unknown spells are skipped). Burst.All is appended to every class.
+#        Logged as "[Warband] #N burst on <focus> (<why>, HP%)".
+BotTactics.Warband.Team.Burst = 1
+BotTactics.Warband.Team.BurstMs = 4000
+BotTactics.Warband.Team.Burst.Warrior = "recklessness, death wish"
+BotTactics.Warband.Team.Burst.Paladin = "avenging wrath, divine favor"
+BotTactics.Warband.Team.Burst.Hunter = "bestial wrath, rapid fire"
+BotTactics.Warband.Team.Burst.Rogue = "adrenaline rush, cold blood, shadow dance, killing spree"
+BotTactics.Warband.Team.Burst.Priest = "power infusion, shadowfiend"
+BotTactics.Warband.Team.Burst.DeathKnight = "summon gargoyle, hysteria"
+BotTactics.Warband.Team.Burst.Shaman = "elemental mastery, feral spirit"
+BotTactics.Warband.Team.Burst.Mage = "icy veins, arcane power, presence of mind, combustion, mirror image"
+BotTactics.Warband.Team.Burst.Warlock = "metamorphosis"
+BotTactics.Warband.Team.Burst.Druid = "berserk, tiger's fury, force of nature, starfall"
+BotTactics.Warband.Team.Burst.All = "blood fury, berserking"
 
 ###################################################################################################
 #    ZONE FILL

@@ -412,6 +412,14 @@ namespace
 
 namespace BtCcChain
 {
+    bool ChainOn(Player* bot)
+    {
+        if (bot->InArena())
+            return BtPvp::Get().chainEnable;
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
+        return team && team->chain;
+    }
+
     bool UnderBreakableCc(Unit* u)
     {
         for (auto const& [auraId, app] : u->GetAppliedAuras())
@@ -551,13 +559,16 @@ namespace BtCcChain
         return true;
     }
 
-    // War-band: kill target = the band focus (coordinator), off target = the prey group's healer, CC'd only by
-    // the members the coordinator allowed (ccBots). Opener window: the stun chain may start at any HP.
+    // War-band: kill target = the band focus (coordinator), off target = team.ccTarget (the prey healer while he is
+    // not the focus, else the prey member most dangerous to the band), CC'd only by the members the coordinator
+    // allowed (ccBots). Opener window, or a healer focus (stunFocusAnyHp): the focus chain starts at any HP, and a
+    // healer focus also gets the class's non-breakable silences / horrors of the CC list. Gated by the band's own
+    // switch (team.chain), never by the arena ones (Pvp.Chain/KillWindow/HealerCc.Enable).
     bool DecideBand(PlayerbotAI* ai, Player* bot, BtPvp::SpellLists const& lists, BtTeam::Info const& team,
                     Decision& out)
     {
         BtPvp::Settings const& s = BtPvp::Get();
-        if (!s.chainEnable || ArenaKillTargetValue::IsHealerSpec(bot))
+        if (!team.chain || ArenaKillTargetValue::IsHealerSpec(bot))
             return false;
         Unit* kill = TeamUnit(bot, team.focus);
         if (!kill || !IsEnemyUnit(bot, kill))
@@ -569,16 +580,21 @@ namespace BtCcChain
 
         bool opener = NowMs() < team.openerUntilMs;
         Names const& stuns = ClassNames(lists.chainStun, cls);
-        if (s.killWindowEnable && !stuns.empty() &&
-            (opener || kill->GetHealthPct() <= s.killWindowPct || LiveCc(kill, false).remainingMs > 0) &&
-            BtPvp::StunStartAllowed(bot, kill))
-            hasA = Pick(ai, bot, kill, stuns, nullptr, false, a);
-
         Names const& ccs = ClassNames(lists.chainCc, cls);
-        if (team.healer && team.healer != team.focus && !ccs.empty() &&
+        if ((opener || team.stunFocusAnyHp || kill->GetHealthPct() <= s.killWindowPct ||
+             LiveCc(kill, false).remainingMs > 0) &&
+            BtPvp::StunStartAllowed(bot, kill))
+        {
+            hasA = !stuns.empty() && Pick(ai, bot, kill, stuns, nullptr, false, a);
+            // Kill target: Pick drops every damage-breakable entry, so only silences / horrors / stuns remain.
+            if (!hasA && team.stunFocusAnyHp && !ccs.empty())
+                hasA = Pick(ai, bot, kill, ccs, nullptr, false, a);
+        }
+
+        if (team.ccTarget && team.ccTarget != team.focus && !ccs.empty() &&
             BtTeam::Contains(team.ccBots, bot->GetGUID().GetRawValue()) &&
-            (opener || kill->GetHealthPct() <= team.healerCcPct))
-            if (Player* off = TeamUnit(bot, team.healer))
+            (opener || team.ccAnyHp || kill->GetHealthPct() <= team.healerCcPct))
+            if (Player* off = TeamUnit(bot, team.ccTarget))
                 if (IsEnemyUnit(bot, off) && bot->GetDistance(off) <= OFF_TARGET_SCAN)
                     hasB = Pick(ai, bot, off, ccs, kill, true, b);
 
@@ -649,8 +665,7 @@ namespace BtCcChain
 
 bool BtCcChainTrigger::IsActive()
 {
-    BtPvp::Settings const& s = BtPvp::Get();
-    if (!s.chainEnable || (!bot->InArena() && !BtTeam::Get(bot)))
+    if (!BtCcChain::ChainOn(bot))
         return false;
     uint64 now = NowMs();
     uint64 me = bot->GetGUID().GetRawValue();
@@ -687,7 +702,7 @@ bool BtChainCcAction::Execute(Event /*event*/)
 
 bool BtTargetInCcTrigger::IsActive()
 {
-    if (!BtPvp::Get().chainEnable || (!bot->InArena() && !BtTeam::Get(bot)))
+    if (!BtCcChain::ChainOn(bot))
         return false;
     Unit* v = bot->GetVictim();
     if (v && BtCcChain::UnderBreakableCc(v))
@@ -751,10 +766,8 @@ bool BtLeaveCcTargetAction::Execute(Event /*event*/)
 
 float BtNoDamageOnBreakableCcMultiplier::GetValue(Action* action)
 {
-    if (!BtPvp::Get().chainEnable)
-        return 1.0f;
     std::shared_ptr<BtTeam::Info const> team;
-    if (!bot->InArena() && !(team = BtTeam::Get(bot)))
+    if (bot->InArena() ? !BtPvp::Get().chainEnable : (!(team = BtTeam::Get(bot)) || !team->chain))
         return 1.0f;
     bool melee = dynamic_cast<AttackAction*>(action) != nullptr;
     CastSpellAction* cast = melee ? nullptr : dynamic_cast<CastSpellAction*>(action);

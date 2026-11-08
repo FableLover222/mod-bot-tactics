@@ -27,11 +27,30 @@
  *     OnPlayerLevelChanged hooks (level-bracket reset, zone fill relocation) pull it out of the band - and their
  *     gear is re-rolled by PlayerbotFactory::AutoGear with the random-bot ilvl ceiling raised by T * IlvlPerTier.
  *   - Team play (BotTactics.Warband.Team.*), engaged bands, every second: prey group = targets + the prey player's
- *     group within PreyRadius + any enemy player hitting a member. Focus = best score (HP% + armor class + a little
- *     distance; execute range first; turtled never; the healer only when low / exposed), kept unless another is
- *     SwitchMargin better. Non-healers attack the focus. The prey healer is controlled by up to HealerCcBots members
- *     through the bt pvp CC chain; a prey member hitting the band healer is peeled by one member; rogues / cat
- *     druids open from stealth and the stun chain may open on the focus during OpenerMs; "boost" is kept on.
+ *     group within PreyRadius + any enemy player hitting a member.
+ *     Focus, KillOrder = healer_first (default): a situational score over the prey (lower = kill first): HP%,
+ *     -ExecuteBonus at/below ExecutePct, -HealerBonus for an enemy healer (spec, or HealerObservedHeals recent heal
+ *     casts on others, recorded by a UnitScript), +35 while a big defensive is up / -20 per defensive used and still
+ *     on cooldown (Ice Block, Divine Shield, Evasion, Cloak, Barkskin, Pain Suppression, Shield Wall, IBF,
+ *     Deterrence, ...: sampled every tick), +8 per escape (shaman 0 .. mage / rogue 3, minus spent escapes), +6 per
+ *     armor class, +15 tank, -5 per member already on him, +0.3/yd. Not a candidate: immune to the band (Divine
+ *     Shield, Ice Block, Cyclone, Deterrence), held in OUR breakable CC, or not reachable (no member within
+ *     ReachYards in LoS) - the current focus keeps FocusLostMs of grace for that. Sticky: kept unless the best scores
+ *     SwitchMargin better or the focus turns invalid; a focus dropped for immunity / our CC is taken back as soon as
+ *     it is valid again. Every change is logged with its reason ("[Warband] #6 focus Pure -> Mia (Pure Polymorph by
+ *     us) [...]"). Members immune-blocked on the focus (Hand of Protection vs melee, Cloak vs casters ...) or out of
+ *     reach hit their own attacker, else the closest prey they can hurt, never one in our breakable CC.
+ *     Off target (OffTargetCc, up to OffTargetCcBots members, bt pvp CC chain at any focus HP): the prey healer while
+ *     he is not the focus, else the prey member doing the most damage to the band (double on the band healer).
+ *     A healer focus also gets the stun / silence chain at any HP; burst sync (Team.Burst) opens a BurstMs window of
+ *     offensive cooldowns ("bt burst") while the focus is locked down or cut off from his team.
+ *     KillOrder = legacy: best score (HP% + armor class + a little distance; execute range first; turtled never; the
+ *     healer only when low / exposed), kept unless another is SwitchMargin better; the prey healer is controlled by
+ *     up to HealerCcBots members.
+ *     With 3+ members a prey member hitting the band healer is peeled by one member; rogues / cat druids open from
+ *     stealth and the stun chain may open on the focus during OpenerMs; "boost" is kept on.
+ *     Switches: bt pvp is forced on for members by Warband.UseBtPvp (per-bot override), independent of
+ *     BotTactics.Pvp.Enable; the band chain follows Team.CcChain, not the arena Pvp.Chain/KillWindow/HealerCc.Enable.
  *     Retreat when RetreatDead members (or the healer) are dead while the focus is above RetreatFocusPct, or the
  *     band is below RetreatBandPct while the prey is above RetreatPreyPct. The plan reaches bt pvp on the map
  *     threads through BtTeam (Pvp/BtTeam.h: guid snapshot under a mutex).
@@ -75,10 +94,14 @@
 #include "SafeHub.h"
 #include "TravelMgr.h"
 #include "Value/ArenaCoordValues.h"
+#include "PvpUtils.h"
+#include "SpellAuras.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
+#include <cctype>
 #include <cmath>
 #include <deque>
 #include <map>
@@ -141,8 +164,19 @@ namespace
         struct Team
         {
             bool enable = true;
+            bool healerFirst = true;       // KillOrder: healer_first (situational score) | legacy (HP + armor)
             uint32 focusEvalMs = 1000;
             float executePct = 30.0f;
+            float reachYards = 45.0f;      // healer_first: "reachable" = a member within this and in LoS
+            uint32 focusLostMs = 4000;     // ... a focus (or the healer bonus) unreachable this long is dropped
+            float healerBonus = 60.0f;     // score bonus of a reachable, valid enemy healer (spec or observed)
+            float executeBonus = 150.0f;   // score bonus of an enemy at/below ExecutePct
+            float healerObservedHeals = 3.0f;  // decayed heal casts on others that mark a non-healer spec as healer
+            bool offTargetCc = true;       // healer_first: spare CC on the most dangerous other enemy
+            uint32 offTargetCcBots = 2;
+            bool ccChain = true;           // band CC chain (own switch; not BotTactics.Pvp.Enable / Pvp.Chain.Enable)
+            bool burst = true;             // burst sync on a locked-down / isolated focus
+            uint32 burstMs = 4000;
             float healerFocusPct = 40.0f;  // the prey healer becomes the focus only at/below this (or when exposed)
             float switchMargin = 15.0f;    // hysteresis: a new focus must score this much better
             float preyRadius = 50.0f;      // prey group = target + his group members within this of him
@@ -255,8 +289,25 @@ namespace
             auto& t = c.team;
             std::string const p = "BotTactics.Warband.Team.";
             t.enable = sConfigMgr->GetOption<bool>(p + "Enable", true);
+            {
+                std::string ko = sConfigMgr->GetOption<std::string>(p + "KillOrder", "healer_first");
+                std::transform(ko.begin(), ko.end(), ko.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+                t.healerFirst = ko != "legacy";
+                if (ko != "legacy" && ko != "healer_first")
+                    LOG_ERROR("module", "[Warband] BotTactics.Warband.Team.KillOrder = '{}' unknown, using healer_first", ko);
+            }
             t.focusEvalMs = std::max<uint32>(250, sConfigMgr->GetOption<uint32>(p + "FocusEvalMs", 1000));
             t.executePct = sConfigMgr->GetOption<float>(p + "ExecutePct", 30.0f);
+            t.reachYards = sConfigMgr->GetOption<float>(p + "ReachYards", 45.0f);
+            t.focusLostMs = sConfigMgr->GetOption<uint32>(p + "FocusLostMs", 4000);
+            t.healerBonus = sConfigMgr->GetOption<float>(p + "HealerBonus", 60.0f);
+            t.executeBonus = sConfigMgr->GetOption<float>(p + "ExecuteBonus", 150.0f);
+            t.healerObservedHeals = sConfigMgr->GetOption<float>(p + "HealerObservedHeals", 3.0f);
+            t.offTargetCc = sConfigMgr->GetOption<bool>(p + "OffTargetCc", true);
+            t.offTargetCcBots = std::min<uint32>(5, sConfigMgr->GetOption<uint32>(p + "OffTargetCcBots", 2));
+            t.ccChain = sConfigMgr->GetOption<bool>(p + "CcChain", true);
+            t.burst = sConfigMgr->GetOption<bool>(p + "Burst", true);
+            t.burstMs = sConfigMgr->GetOption<uint32>(p + "BurstMs", 4000);
             t.healerFocusPct = sConfigMgr->GetOption<float>(p + "HealerFocusPct", 40.0f);
             t.switchMargin = sConfigMgr->GetOption<float>(p + "SwitchMargin", 15.0f);
             t.preyRadius = sConfigMgr->GetOption<float>(p + "PreyRadius", 50.0f);
@@ -300,6 +351,12 @@ namespace
                  cfg.team.switchMargin, cfg.team.healerCc, cfg.team.healerCcBots, cfg.team.healerCcPct, cfg.team.peel,
                  cfg.team.opener, cfg.team.openerMs, cfg.team.boost, cfg.team.retreat, cfg.team.retreatDead,
                  cfg.team.retreatFocusPct, cfg.team.retreatBandPct, cfg.team.retreatPreyPct, cfg.team.retreatYards);
+        LOG_INFO("module",
+                 "[Warband] team kill order: {} (reach {} yd, lost {}ms, healer bonus {}, execute bonus {}, observed heals {}) "
+                 "offTargetCc={} (bots {}) ccChain={} (useBtPvp={}) burst={} ({}ms)",
+                 cfg.team.healerFirst ? "healer_first" : "legacy", cfg.team.reachYards, cfg.team.focusLostMs,
+                 cfg.team.healerBonus, cfg.team.executeBonus, cfg.team.healerObservedHeals, cfg.team.offTargetCc,
+                 cfg.team.offTargetCcBots, cfg.team.ccChain, cfg.useBtPvp, cfg.team.burst, cfg.team.burstMs);
     }
 
     // ------------------------------------------------------------------------------------------------ state
@@ -355,8 +412,12 @@ namespace
         uint64 engagedAtMs = 0;
         bool openerDone = false;
         uint64 openerUntilGameMs = 0;
-        ObjectGuid preyHealer;
+        ObjectGuid ccTarget;  // off target the ccBots control (legacy: the prey healer)
         std::vector<ObjectGuid> ccBots;
+        std::unordered_map<uint64, uint64> reachableAtMs;  // prey raw guid -> last g_now it was reachable
+        ObjectGuid returnTo;          // focus dropped for a temporary reason (immune / our CC): back on it when valid
+        uint64 returnUntilMs = 0;
+        uint64 burstUntilGameMs = 0;
         ObjectGuid peeler;
         ObjectGuid peelTarget;
         uint64 retreatUntilMs = 0;
@@ -1322,7 +1383,11 @@ namespace
         // Team plan off (map threads stop seeing a focus within the next bot update).
         BtTeam::Withdraw(b.id);
         b.focus = ObjectGuid::Empty;
-        b.preyHealer = ObjectGuid::Empty;
+        b.ccTarget = ObjectGuid::Empty;
+        b.reachableAtMs.clear();
+        b.returnTo = ObjectGuid::Empty;
+        b.returnUntilMs = 0;
+        b.burstUntilGameMs = 0;
         b.peeler = ObjectGuid::Empty;
         b.peelTarget = ObjectGuid::Empty;
         b.ccBots.clear();
@@ -1573,88 +1638,506 @@ namespace
         return g.ToString();
     }
 
+    // ---- kill order healer_first: a situational score over the prey group (lower = kill first) -----------------
+    // Big defensives, sampled on the prey every team tick (world thread). While one is up the enemy is a worse
+    // target (Ice Block / Divine Shield / Deterrence: not a target at all); once used, a much better one until its
+    // cooldown is back (nominal WotLK cooldown; Hand of Protection / Pain Suppression: Forbearance / the priest's
+    // cooldown, close enough).
+    struct Defensive
+    {
+        std::array<uint32, 3> ids;
+        uint32 cdSec;
+        char const* name;
+        bool escape;  // also one of his ways out (lowers the escape rank once spent)
+    };
+    constexpr Defensive DEFENSIVES[] = {
+        {{45438, 0, 0}, 240, "Ice Block", true},
+        {{642, 0, 0}, 300, "Divine Shield", true},
+        {{1022, 5599, 10278}, 120, "Hand of Protection", false},
+        {{19263, 0, 0}, 90, "Deterrence", true},
+        {{5277, 26669, 0}, 180, "Evasion", true},
+        {{31224, 0, 0}, 90, "Cloak of Shadows", true},
+        {{22812, 0, 0}, 60, "Barkskin", false},
+        {{33206, 0, 0}, 180, "Pain Suppression", false},
+        {{871, 0, 0}, 300, "Shield Wall", false},
+        {{48792, 0, 0}, 120, "Icebound Fortitude", false},
+        {{48707, 0, 0}, 45, "Anti-Magic Shell", false},
+        {{47585, 0, 0}, 120, "Dispersion", true},
+    };
+    constexpr std::size_t DEF_COUNT = sizeof(DEFENSIVES) / sizeof(DEFENSIVES[0]);
+    constexpr uint32 SPELL_CYCLONE_AURA = 33786;
+
+    struct DefSeen
+    {
+        uint64 lastActiveMs = 0;
+        bool active = false;
+    };
+    std::unordered_map<uint64, std::array<DefSeen, DEF_COUNT>> g_defSeen;  // world thread only
+    uint64 g_defPruneMs = 0;
+
+    bool HasDefensive(Player* e, Defensive const& d)
+    {
+        for (uint32 id : d.ids)
+            if (id && e->HasAura(id))
+                return true;
+        return false;
+    }
+
+    void ObserveDefensives(Band const& b, std::vector<Player*> const& prey)
+    {
+        for (Player* e : prey)
+        {
+            auto& seen = g_defSeen[e->GetGUID().GetRawValue()];
+            for (std::size_t i = 0; i < DEF_COUNT; ++i)
+            {
+                bool on = HasDefensive(e, DEFENSIVES[i]);
+                if (on)
+                {
+                    if (!seen[i].active)
+                        Dbg(Acore::StringFormat("#{} {} uses {}", b.id, e->GetName(), DEFENSIVES[i].name));
+                    seen[i].lastActiveMs = g_now;
+                }
+                seen[i].active = on;
+            }
+        }
+        if (g_now - g_defPruneMs < uint64(MINUTE) * IN_MILLISECONDS)
+            return;
+        g_defPruneMs = g_now;
+        for (auto it = g_defSeen.begin(); it != g_defSeen.end();)
+        {
+            bool keep = false;
+            for (DefSeen const& s : it->second)
+                keep |= s.lastActiveMs && g_now - s.lastActiveMs < 600 * IN_MILLISECONDS;
+            it = keep ? std::next(it) : g_defSeen.erase(it);
+        }
+    }
+
+    // Defensives used and still on cooldown (not up right now); 'escapes' counts the escape-type ones; 'up' names
+    // a defensive running now (or null), 'lastSpent' one of the spent ones.
+    uint32 SpentDefensives(Player* e, uint32& escapes, char const*& up, char const*& lastSpent)
+    {
+        escapes = 0;
+        up = nullptr;
+        lastSpent = nullptr;
+        auto it = g_defSeen.find(e->GetGUID().GetRawValue());
+        if (it == g_defSeen.end())
+            return 0;
+        uint32 n = 0;
+        for (std::size_t i = 0; i < DEF_COUNT; ++i)
+        {
+            DefSeen const& s = it->second[i];
+            if (s.active)
+            {
+                up = DEFENSIVES[i].name;
+                continue;
+            }
+            if (s.lastActiveMs && g_now - s.lastActiveMs < uint64(DEFENSIVES[i].cdSec) * IN_MILLISECONDS)
+            {
+                ++n;
+                escapes += DEFENSIVES[i].escape ? 1 : 0;
+                lastSpent = DEFENSIVES[i].name;
+            }
+        }
+        return n;
+    }
+
+    // Ways out per class (owner: a shaman is often the easiest kill, a mage blinks / blocks / slows everyone).
+    uint32 EscapeRank(Player* e)
+    {
+        switch (e->getClass())
+        {
+            case CLASS_SHAMAN: return 0;
+            case CLASS_WARLOCK:
+            case CLASS_PRIEST:
+            case CLASS_WARRIOR:
+            case CLASS_DEATH_KNIGHT: return 1;
+            case CLASS_PALADIN:
+            case CLASS_DRUID:
+            case CLASS_HUNTER: return 2;
+            default: return 3;  // mage, rogue
+        }
+    }
+
+    // Takes no damage from the whole band right now (Divine Shield, Ice Block, Cyclone, Deterrence), or null.
+    char const* BandImmune(Player* e)
+    {
+        if (e->HasAura(642))
+            return "Divine Shield";
+        if (e->HasAura(45438))
+            return "Ice Block";
+        if (e->HasAura(SPELL_CYCLONE_AURA))
+            return "Cyclone";
+        if (e->HasAura(19263))
+            return "Deterrence";
+        return nullptr;
+    }
+
+    // This member's main damage does nothing to 'e' (adds Hand of Protection vs melee / hunters, Cloak / AMS vs casters).
+    bool ImmuneFor(Player* p, Player* e)
+    {
+        return BandImmune(e) || ai::pvp::IsImmuneToBotDamage(e, PlayerbotAI::IsCaster(p));
+    }
+
+    // Our side holds 'e' in a CC that damage would break (ai::pvp::HasTeamBreakableControl): its name, else null.
+    char const* OurBreakableCc(Player* leader, Player* e)
+    {
+        if (!ai::pvp::HasTeamBreakableControl(leader, e))
+            return nullptr;
+        for (auto const& [spellId, app] : e->GetAppliedAuras())
+        {
+            Aura const* a = app->GetBase();
+            SpellInfo const* info = a->GetSpellInfo();
+            if (app->IsPositive() || a->IsPassive())
+                continue;
+            bool fear = info->HasAura(SPELL_AURA_MOD_FEAR);
+            if (fear || ((info->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE) && ai::pvp::IsLossOfControlSpell(info)))
+                return info->SpellName[0] && *info->SpellName[0] ? info->SpellName[0] : "CC";
+        }
+        return "CC";
+    }
+
+    bool IsPreyHealer(Player* e)
+    {
+        return ArenaKillTargetValue::IsHealerSpec(e) ||
+               BtTeam::RecentHeals(e->GetGUID().GetRawValue()) >= cfg.team.healerObservedHeals;
+    }
+
+    // A member within ReachYards with line of sight.
+    bool Reachable(std::vector<Player*> const& own, Player* e)
+    {
+        for (Player* p : own)
+            if (p->GetExactDist(e) <= cfg.team.reachYards && p->IsWithinLOSInMap(e))
+                return true;
+        return false;
+    }
+
+    uint64 ReachableAt(Band const& b, Player* e)
+    {
+        auto it = b.reachableAtMs.find(e->GetGUID().GetRawValue());
+        return it == b.reachableAtMs.end() ? 0 : it->second;
+    }
+
+    // Why 'e' cannot be the focus now (empty = valid). The current focus keeps FocusLostMs of grace when it is out
+    // of reach / LoS; any other candidate must be reachable this tick. 'temporary': immunity or our own CC (the band
+    // comes back to him as soon as it ends).
+    std::string FocusInvalid(Band const& b, Player* leader, Player* e, std::vector<Player*> const& prey, bool current,
+                             bool& temporary)
+    {
+        temporary = false;
+        if (!e->IsAlive())
+            return "died";
+        if (std::find(prey.begin(), prey.end(), e) == prey.end())
+            return "left the fight";
+        if (char const* imm = BandImmune(e))
+        {
+            temporary = true;
+            return Acore::StringFormat("in {}", imm);
+        }
+        if (char const* cc = OurBreakableCc(leader, e))
+        {
+            temporary = true;
+            return Acore::StringFormat("{} by us", cc);
+        }
+        uint64 at = ReachableAt(b, e);
+        if (current ? (!at || g_now - at > cfg.team.focusLostMs) : at != g_now)
+            return current ? Acore::StringFormat("out of reach / LoS > {:.0f} s", cfg.team.focusLostMs / 1000.0f)
+                           : std::string("out of reach");
+        return {};
+    }
+
+    // Lower = kill first: HP%, execute bonus, healer bonus (only reaches valid, reachable healers: FocusInvalid runs
+    // first), defensives up (+) or spent (-), escapes, armor / tank role, a little convergence and distance.
+    float KillScore(Player* e, std::vector<Player*> const& own, std::string& tags)
+    {
+        float hp = e->GetHealthPct();
+        float s = hp;
+        tags.clear();
+        auto tag = [&](std::string const& t) { tags += (tags.empty() ? "" : ", ") + t; };
+        if (hp <= cfg.team.executePct)
+        {
+            s -= cfg.team.executeBonus;
+            tag(Acore::StringFormat("execute {:.0f}%", hp));
+        }
+        if (IsPreyHealer(e))
+        {
+            s -= cfg.team.healerBonus;
+            tag(ArenaKillTargetValue::IsHealerSpec(e) ? "healer" : "healer (observed heals)");
+        }
+        uint32 escSpent = 0;
+        char const* up = nullptr;
+        char const* spentName = nullptr;
+        uint32 spent = SpentDefensives(e, escSpent, up, spentName);
+        if (up)
+        {
+            s += 35.0f;
+            tag(Acore::StringFormat("{} up", up));
+        }
+        if (spent)
+        {
+            s -= std::min(40.0f, 20.0f * float(spent));
+            tag(Acore::StringFormat("{} used", spentName));
+        }
+        uint32 esc = EscapeRank(e);
+        esc = esc > escSpent ? esc - escSpent : 0;
+        s += 8.0f * float(esc);
+        s += 6.0f * float(ArenaKillTargetValue::SquishRank(e->getClass()));
+        if (PlayerbotAI::IsTank(e, true))
+            s += 15.0f;
+        uint32 on = 0;
+        for (Player* p : own)
+            on += p->GetVictim() == e ? 1 : 0;
+        s -= std::min(20.0f, 5.0f * float(on));
+        s += 0.3f * MinDistTo(own, e);
+        return s;
+    }
+
+    // healer_first focus pick with stickiness; logs every change with its reason.
+    void PickFocusHealerFirst(Band& b, Player* leader, std::vector<Player*> const& prey, std::vector<Player*> const& own)
+    {
+        Player* cur = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus);
+        if (cur && (!cur->IsInWorld() || cur->GetMapId() != leader->GetMapId()))
+            cur = nullptr;
+        bool curTemp = false;
+        std::string curWhy;
+        if (!b.focus.IsEmpty())
+            curWhy = cur ? FocusInvalid(b, leader, cur, prey, true, curTemp) : std::string("is gone");
+        bool curValid = cur && curWhy.empty();
+
+        Player* best = nullptr;
+        float bestS = 1e9f, curS = 1e9f;
+        std::string bestTags;
+        for (Player* e : prey)
+        {
+            bool tmp = false;
+            if (e == cur ? !curValid : !FocusInvalid(b, leader, e, prey, false, tmp).empty())
+                continue;
+            std::string tags;
+            float s = KillScore(e, own, tags);
+            if (e == cur)
+                curS = s;
+            if (s < bestS)
+            {
+                bestS = s;
+                best = e;
+                bestTags = tags;
+            }
+        }
+
+        // Back on a focus dropped for a temporary reason (immunity / our CC) as soon as it is valid again.
+        Player* back = nullptr;
+        if (!b.returnTo.IsEmpty() && b.returnTo != b.focus)
+        {
+            if (g_now >= b.returnUntilMs)
+                b.returnTo = ObjectGuid::Empty;
+            else if (Player* r = ObjectAccessor::FindPlayer(b.returnTo))
+            {
+                bool tmp = false;
+                if (r->IsInWorld() && r->GetMapId() == leader->GetMapId() &&
+                    FocusInvalid(b, leader, r, prey, false, tmp).empty())
+                    back = r;
+            }
+        }
+
+        Player* pick = nullptr;
+        std::string why, tags;
+        if (back)
+        {
+            pick = back;
+            why = Acore::StringFormat("back on {}: immunity / our CC is over", back->GetName());
+            KillScore(back, own, tags);
+            b.returnTo = ObjectGuid::Empty;
+        }
+        else if (curValid && (best == cur || bestS > curS - cfg.team.switchMargin))
+            pick = cur;
+        else if (curValid)
+        {
+            pick = best;
+            tags = bestTags;
+            why = Acore::StringFormat("{} scores {:.0f} better than {}", best->GetName(), curS - bestS, cur->GetName());
+        }
+        else
+        {
+            pick = best;
+            tags = bestTags;
+            why = cur ? Acore::StringFormat("{} {}", cur->GetName(), curWhy)
+                      : (b.focus.IsEmpty() ? std::string("first pick") : "focus " + curWhy);
+            if (cur && curTemp)
+            {
+                b.returnTo = b.focus;
+                b.returnUntilMs = g_now + 20 * IN_MILLISECONDS;
+            }
+        }
+
+        ObjectGuid newFocus = pick ? pick->GetGUID() : ObjectGuid::Empty;
+        if (newFocus == b.focus)
+            return;
+        LOG_INFO("module", "[Warband] #{} focus {} -> {} ({}){}", b.id, cur ? cur->GetName() : NameOf(b.focus),
+                 pick ? pick->GetName() : "-", why,
+                 pick ? Acore::StringFormat(" [{:.0f}%{}{}]", pick->GetHealthPct(), tags.empty() ? "" : ", ", tags)
+                      : std::string(" - nobody qualifies, members fight their attackers"));
+        b.focus = newFocus;
+    }
+
+    // Members allowed to CC 'target' (stable: the previous controllers get a 15 yd head start), healers excluded.
+    void AssignCcBots(Band& b, std::vector<Player*> const& own, Player* target, uint32 count,
+                      BtPvp::SpellLists const& lists)
+    {
+        std::vector<ObjectGuid> oldCc = b.ccBots;
+        b.ccBots.clear();
+        if (!target || !count)
+            return;
+        std::vector<std::pair<float, Player*>> cands;
+        for (Player* p : own)
+        {
+            if (IsHealer(p) || !HasClassList(lists.chainCc, p))
+                continue;
+            float d = p->GetExactDist(target);
+            if (std::find(oldCc.begin(), oldCc.end(), p->GetGUID()) != oldCc.end())
+                d -= 15.0f;
+            cands.emplace_back(d, p);
+        }
+        std::sort(cands.begin(), cands.end(), [](auto const& x, auto const& y) { return x.first < y.first; });
+        for (size_t i = 0; i < cands.size() && i < count; ++i)
+            b.ccBots.push_back(cands[i].second->GetGUID());
+    }
+
+    // healer_first off target: the prey healer while he is not the focus (keep him locked), else the enemy most
+    // dangerous to the band: recent damage on members (double on the band healer), else whoever targets a member.
+    Player* PickOffTarget(Band const& b, std::vector<Player*> const& prey, std::vector<Player*> const& own, Player* focus)
+    {
+        Player* healer = nullptr;
+        float hd = 1e9f;
+        for (Player* e : prey)
+        {
+            if (e == focus || !IsPreyHealer(e) || BandImmune(e))
+                continue;
+            float d = MinDistTo(own, e);
+            if (d < hd)
+            {
+                hd = d;
+                healer = e;
+            }
+        }
+        if (healer)
+            return healer;
+        Player* best = nullptr;
+        float bestT = 0.0f;
+        for (Player* e : prey)
+        {
+            if (e == focus || BandImmune(e))
+                continue;
+            float t = BtTeam::RecentDamage(b.id, e->GetGUID().GetRawValue());
+            bool targeting = false, onHealer = false;
+            for (Player* p : own)
+                if (e->GetVictim() == p || e->GetTarget() == p->GetGUID())
+                {
+                    targeting = true;
+                    onHealer |= IsHealer(p);
+                }
+            t = t * (onHealer ? 2.0f : 1.0f) + (targeting ? 1.0f : 0.0f);
+            if (t > bestT)
+            {
+                bestT = t;
+                best = e;
+            }
+        }
+        return best;
+    }
+
     void EvaluateTeam(Band& b, Player* leader, std::vector<Player*> const& prey, std::vector<Player*> const& own,
                       Player* cur)
     {
         float reach = 2.0f * cfg.engageYards;
         std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
+        Player* pick = nullptr;
 
-        // 1. Focus (hysteresis: keep the current one unless the best is SwitchMargin better; execute wins).
-        Player* best = nullptr;
-        float bestS = 1e9f, curS = 1e9f;
-        bool curOk = false;
-        for (Player* e : prey)
+        if (cfg.team.healerFirst)
         {
-            if (MinDistTo(own, e) > reach)
-                continue;
-            bool eligible = false;
-            float s = FocusScore(e, leader, prey, eligible);
-            if (!eligible)
-                continue;
-            if (e == cur)
-            {
-                curS = s;
-                curOk = true;
-            }
-            if (s < bestS)
-            {
-                bestS = s;
-                best = e;
-            }
+            // 1. Focus: situational kill order with stickiness (PickFocusHealerFirst logs every change).
+            PickFocusHealerFirst(b, leader, prey, own);
+            pick = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus);
         }
-        Player* pick = (curOk && best != cur && bestS > curS - cfg.team.switchMargin) ? cur : best;
-        ObjectGuid newFocus = pick ? pick->GetGUID() : ObjectGuid::Empty;
-        if (newFocus != b.focus)
-            Dbg(Acore::StringFormat("#{} focus -> {} ({:.0f}%{}{}) [was {}]", b.id, pick ? pick->GetName() : "-",
-                                    pick ? pick->GetHealthPct() : 0.0f,
-                                    pick && ArenaKillTargetValue::IsHealerSpec(pick) ? ", healer" : "",
-                                    pick && pick->GetHealthPct() <= cfg.team.executePct ? ", execute" : "",
-                                    NameOf(b.focus)));
-        b.focus = newFocus;
-
-        // 2. Prey healer to control (not the focus), and the members allowed to CC it (stable selection).
-        Player* healer = nullptr;
-        float hd = 1e9f;
-        for (Player* e : prey)
-            if (e != pick && ArenaKillTargetValue::IsHealerSpec(e) && leader->GetExactDist(e) < hd)
-            {
-                hd = leader->GetExactDist(e);
-                healer = e;
-            }
-        b.preyHealer = healer ? healer->GetGUID() : ObjectGuid::Empty;
-        std::vector<ObjectGuid> oldCc = b.ccBots;
-        b.ccBots.clear();
-        if (cfg.team.healerCc && healer && lists)
+        else
         {
-            std::vector<std::pair<float, Player*>> cands;
-            for (Player* p : own)
+            // 1. Focus, legacy (hysteresis: keep the current one unless the best is SwitchMargin better; execute wins).
+            Player* best = nullptr;
+            float bestS = 1e9f, curS = 1e9f;
+            bool curOk = false;
+            for (Player* e : prey)
             {
-                if (IsHealer(p) || !HasClassList(lists->chainCc, p))
+                if (MinDistTo(own, e) > reach)
                     continue;
-                float d = p->GetExactDist(healer);
-                if (std::find(oldCc.begin(), oldCc.end(), p->GetGUID()) != oldCc.end())
-                    d -= 15.0f;
-                cands.emplace_back(d, p);
+                bool eligible = false;
+                float s = FocusScore(e, leader, prey, eligible);
+                if (!eligible)
+                    continue;
+                if (e == cur)
+                {
+                    curS = s;
+                    curOk = true;
+                }
+                if (s < bestS)
+                {
+                    bestS = s;
+                    best = e;
+                }
             }
-            std::sort(cands.begin(), cands.end(),
-                      [](auto const& x, auto const& y) { return x.first < y.first; });
-            for (size_t i = 0; i < cands.size() && i < cfg.team.healerCcBots; ++i)
-                b.ccBots.push_back(cands[i].second->GetGUID());
+            pick = (curOk && best != cur && bestS > curS - cfg.team.switchMargin) ? cur : best;
+            ObjectGuid newFocus = pick ? pick->GetGUID() : ObjectGuid::Empty;
+            if (newFocus != b.focus)
+                Dbg(Acore::StringFormat("#{} focus -> {} ({:.0f}%{}{}) [was {}]", b.id, pick ? pick->GetName() : "-",
+                                        pick ? pick->GetHealthPct() : 0.0f,
+                                        pick && ArenaKillTargetValue::IsHealerSpec(pick) ? ", healer" : "",
+                                        pick && pick->GetHealthPct() <= cfg.team.executePct ? ", execute" : "",
+                                        NameOf(b.focus)));
+            b.focus = newFocus;
         }
-        if (b.ccBots != oldCc && !b.ccBots.empty())
+
+        // 2. Off target to control (never the focus) and the members allowed to CC it (stable selection).
+        //    legacy: the prey healer (Team.HealerCc / HealerCcBots); healer_first: the prey healer while he is not
+        //    the focus, else the enemy most dangerous to the band (Team.OffTargetCc / OffTargetCcBots).
+        Player* off = nullptr;
+        uint32 ccCount = 0;
+        if (cfg.team.healerFirst)
+        {
+            if (cfg.team.offTargetCc)
+            {
+                off = PickOffTarget(b, prey, own, pick);
+                ccCount = cfg.team.offTargetCcBots;
+            }
+        }
+        else
+        {
+            float hd = 1e9f;
+            for (Player* e : prey)
+                if (e != pick && ArenaKillTargetValue::IsHealerSpec(e) && leader->GetExactDist(e) < hd)
+                {
+                    hd = leader->GetExactDist(e);
+                    off = e;
+                }
+            ccCount = cfg.team.healerCc ? cfg.team.healerCcBots : 0;
+        }
+        ObjectGuid oldTarget = b.ccTarget;
+        std::vector<ObjectGuid> oldCc = b.ccBots;
+        b.ccTarget = off ? off->GetGUID() : ObjectGuid::Empty;
+        if (lists)
+            AssignCcBots(b, own, ccCount ? off : nullptr, ccCount, *lists);
+        else
+            b.ccBots.clear();
+        if ((b.ccBots != oldCc || b.ccTarget != oldTarget) && !b.ccBots.empty())
         {
             std::string names;
             for (ObjectGuid const& g : b.ccBots)
                 names += (names.empty() ? "" : ", ") + NameOf(g);
-            Dbg(Acore::StringFormat("#{} prey healer {} ({:.0f}%), controlled by {}", b.id, healer->GetName(),
-                                    healer->GetHealthPct(), names));
+            Dbg(Acore::StringFormat("#{} off target {} ({:.0f}%{}), controlled by {}", b.id, off->GetName(),
+                                    off->GetHealthPct(), IsPreyHealer(off) ? ", healer" : "", names));
         }
 
         // 3. Peel: a prey member hitting (or casting a harmful spell at) a band healer.
         ObjectGuid oldPeeler = b.peeler, oldPeelTarget = b.peelTarget;
         b.peeler = ObjectGuid::Empty;
         b.peelTarget = ObjectGuid::Empty;
-        if (cfg.team.peel && lists)
+        if (cfg.team.peel && lists && own.size() >= 3)  // 3+ members: one may peel for the band healer
         {
             Player* attacker = nullptr;
             Player* ownHealer = nullptr;
@@ -1717,11 +2200,18 @@ namespace
         BtTeam::Info info;
         info.bandId = b.id;
         info.focus = b.focus.GetRawValue();
-        info.healer = cfg.team.healerCc ? b.preyHealer.GetRawValue() : 0;
+        info.ccTarget = b.ccBots.empty() ? 0 : b.ccTarget.GetRawValue();
         info.peelTarget = b.peelTarget.GetRawValue();
         info.peeler = b.peeler.GetRawValue();
         info.openerUntilMs = b.openerUntilGameMs;
+        info.burstUntilMs = b.burstUntilGameMs;
         info.healerCcPct = cfg.team.healerCcPct;
+        info.ccAnyHp = cfg.team.healerFirst;
+        info.chain = cfg.team.ccChain;
+        if (cfg.team.healerFirst && !b.focus.IsEmpty())
+            for (Player* e : prey)
+                if (e->GetGUID() == b.focus)
+                    info.stunFocusAnyHp = IsPreyHealer(e);
         for (ObjectGuid const& g : b.ccBots)
             info.ccBots.push_back(g.GetRawValue());
         for (ObjectGuid const& g : b.members)
@@ -1841,6 +2331,74 @@ namespace
         return true;
     }
 
+    // Burst sync (healer_first, Team.Burst): open a BurstMs window while the focus is locked down (stun / fear /
+    // silence ...) or cut off from his team (the focus healer out of LoS / 40 yd of every other prey member, or a
+    // damage focus out of LoS / 40 yd of his healer). Returns true when a window opened (publish now).
+    bool UpdateBurst(Band& b, std::vector<Player*> const& prey, Player* focus)
+    {
+        if (!cfg.team.healerFirst || !cfg.team.burst || !focus || GameMs() < b.burstUntilGameMs)
+            return false;
+        char const* why = nullptr;
+        if (BtPvp::IsControlled(focus))
+            why = "locked down";
+        else if (prey.size() > 1)
+        {
+            bool focusHealer = IsPreyHealer(focus);
+            bool anyRelevant = false, cutOff = true;
+            for (Player* e : prey)
+            {
+                if (e == focus || (!focusHealer && !IsPreyHealer(e)))
+                    continue;
+                anyRelevant = true;
+                if (e->GetExactDist(focus) <= 40.0f && e->IsWithinLOSInMap(focus))
+                {
+                    cutOff = false;
+                    break;
+                }
+            }
+            if (anyRelevant && cutOff)
+                why = focusHealer ? "out of his team's LoS" : "out of his healer's LoS";
+        }
+        if (!why)
+            return false;
+        b.burstUntilGameMs = GameMs() + cfg.team.burstMs;
+        LOG_INFO("module", "[Warband] #{} burst on {} ({}, {:.0f}%)", b.id, focus->GetName(), why, focus->GetHealthPct());
+        return true;
+    }
+
+    // healer_first: a member with nothing to do on the focus (immune to its damage type, out of reach, no focus)
+    // hits whoever attacks it, else the closest prey member it can hurt; never one in our breakable CC, never the
+    // off target the band is controlling.
+    Player* FallbackVictim(Band const& b, Player* leader, Player* p, std::vector<Player*> const& prey, float reach)
+    {
+        auto usable = [&](Player* e)
+        {
+            return e && e->IsAlive() && std::find(prey.begin(), prey.end(), e) != prey.end() && !ImmuneFor(p, e) &&
+                   !OurBreakableCc(leader, e) && (b.ccBots.empty() || e->GetGUID() != b.ccTarget);
+        };
+        Player* best = nullptr;
+        float bd = reach;
+        for (Unit* a : p->getAttackers())
+        {
+            Player* e = a ? a->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            if (usable(e) && p->GetExactDist(e) <= bd)
+            {
+                bd = p->GetExactDist(e);
+                best = e;
+            }
+        }
+        if (best)
+            return best;
+        bd = reach;
+        for (Player* e : prey)
+            if (usable(e) && p->GetExactDist(e) <= bd)
+            {
+                bd = p->GetExactDist(e);
+                best = e;
+            }
+        return best;
+    }
+
     void TeamTick(Band& b, Player* leader, Player* tp, std::vector<Player*> const& enemies,
                   std::vector<Player*> const& own)
     {
@@ -1861,9 +2419,22 @@ namespace
             publish = true;
         }
 
+        if (cfg.team.healerFirst)
+        {
+            for (Player* e : prey)
+                if (Reachable(own, e))
+                    b.reachableAtMs[e->GetGUID().GetRawValue()] = g_now;
+            ObserveDefensives(b, prey);
+        }
+
         Player* focus = b.focus.IsEmpty() ? nullptr : ObjectAccessor::FindPlayer(b.focus);
-        bool focusOk = focus && std::find(prey.begin(), prey.end(), focus) != prey.end() &&
-                       !ArenaKillTargetValue::HasTurtleAura(focus) && MinDistTo(own, focus) <= reach;
+        if (focus && (!focus->IsInWorld() || focus->GetMapId() != leader->GetMapId()))
+            focus = nullptr;
+        bool focusOk = focus && std::find(prey.begin(), prey.end(), focus) != prey.end();
+        if (focusOk && cfg.team.healerFirst)  // re-pick at once when it dies / turns immune / gets our CC
+            focusOk = !BandImmune(focus) && !OurBreakableCc(leader, focus);
+        else if (focusOk)
+            focusOk = !ArenaKillTargetValue::HasTurtleAura(focus) && MinDistTo(own, focus) <= reach;
         if (!focusOk || g_now >= b.nextFocusEvalMs)
         {
             b.nextFocusEvalMs = g_now + cfg.team.focusEvalMs;
@@ -1873,24 +2444,37 @@ namespace
                 return;
             publish = true;
         }
+        if (UpdateBurst(b, prey, focus))
+            publish = true;
         if (publish)
             PublishTeam(b, prey);
 
-        // Every non-healer on the focus (else the closest attackable prey in reach); healers keep healing.
+        // Every non-healer on the focus; healers keep healing. legacy: else the closest attackable prey in reach;
+        // healer_first: FallbackVictim (nobody idles, nobody breaks our CC).
         for (Player* p : own)
         {
             if (IsHealer(p))
                 continue;
-            Player* victim = focus && p->GetExactDist(focus) <= reach ? focus : nullptr;
-            if (!victim)
+            Player* victim = nullptr;
+            if (cfg.team.healerFirst)
             {
-                float bd = reach;
-                for (Player* e : prey)
-                    if (!ArenaKillTargetValue::HasTurtleAura(e) && p->GetExactDist(e) <= bd)
-                    {
-                        bd = p->GetExactDist(e);
-                        victim = e;
-                    }
+                victim = focus && p->GetExactDist(focus) <= reach && !ImmuneFor(p, focus) ? focus : nullptr;
+                if (!victim)
+                    victim = FallbackVictim(b, leader, p, prey, reach);
+            }
+            else
+            {
+                victim = focus && p->GetExactDist(focus) <= reach ? focus : nullptr;
+                if (!victim)
+                {
+                    float bd = reach;
+                    for (Player* e : prey)
+                        if (!ArenaKillTargetValue::HasTurtleAura(e) && p->GetExactDist(e) <= bd)
+                        {
+                            bd = p->GetExactDist(e);
+                            victim = e;
+                        }
+                }
             }
             if (!victim)
                 continue;
@@ -1909,7 +2493,11 @@ namespace
         b.engaged = false;
         BtTeam::Withdraw(b.id);
         b.focus = ObjectGuid::Empty;
-        b.preyHealer = ObjectGuid::Empty;
+        b.ccTarget = ObjectGuid::Empty;
+        b.reachableAtMs.clear();
+        b.returnTo = ObjectGuid::Empty;
+        b.returnUntilMs = 0;
+        b.burstUntilGameMs = 0;
         b.peeler = ObjectGuid::Empty;
         b.peelTarget = ObjectGuid::Empty;
         b.ccBots.clear();
@@ -2396,20 +2984,65 @@ namespace
 
 // ---------------------------------------------------------------------------------------------------- BtTeam store
 // Written by the coordinator (world thread), read by bt pvp on map threads: one immutable snapshot per band,
-// swapped under the mutex; readers keep their shared_ptr while they use it.
+// swapped under the mutex; readers keep their shared_ptr while they use it. The same mutex guards the damage /
+// heal observations the UnitScript below records from the map threads.
 namespace BtTeam
 {
     namespace
     {
+        // Exponentially decayed accumulator (value halves every halfLifeMs).
+        struct Decay
+        {
+            float v = 0.0f;
+            uint64 ms = 0;
+
+            float At(uint64 now, float halfLifeMs) const
+            {
+                return now <= ms ? v : v * std::exp2(-float(now - ms) / halfLifeMs);
+            }
+            void Add(float x, uint64 now, float halfLifeMs)
+            {
+                v = At(now, halfLifeMs) + x;
+                ms = std::max(ms, now);
+            }
+        };
+        constexpr float DAMAGE_HALF_LIFE_MS = 5000.0f;
+        constexpr float HEAL_HALF_LIFE_MS = 10000.0f;
+
         std::mutex g_teamLock;
         std::unordered_map<uint32, std::shared_ptr<Info const>> g_teamByBand;
         std::unordered_map<uint64, uint32> g_teamByMember;
         std::atomic<uint32> g_teamCount{0};  // lock-free "no band engaged" fast path for every bot
+        std::unordered_map<uint64, uint32> g_preyRefs;                          // prey guid -> plans listing it
+        std::unordered_map<uint32, std::unordered_map<uint64, Decay>> g_damage;  // band -> attacker -> damage
+        std::unordered_map<uint64, Decay> g_heals;                              // prey healer -> heal casts
+
+        uint64 ObsNowMs() { return uint64(GameTime::GetGameTimeMS().count()); }
 
         void EraseMembersLocked(uint32 bandId)
         {
             for (auto it = g_teamByMember.begin(); it != g_teamByMember.end();)
                 it = it->second == bandId ? g_teamByMember.erase(it) : std::next(it);
+        }
+
+        void PreyRefsLocked(std::shared_ptr<Info const> const& snap, int delta)
+        {
+            if (!snap)
+                return;
+            for (uint64 g : snap->prey)
+            {
+                if (delta > 0)
+                {
+                    ++g_preyRefs[g];
+                    continue;
+                }
+                auto it = g_preyRefs.find(g);
+                if (it != g_preyRefs.end() && --it->second == 0)
+                {
+                    g_preyRefs.erase(it);
+                    g_heals.erase(g);
+                }
+            }
         }
     }
 
@@ -2435,6 +3068,8 @@ namespace BtTeam
         for (uint64 m : snap->members)
             g_teamByMember[m] = snap->bandId;
         std::shared_ptr<Info const>& slot = g_teamByBand[snap->bandId];
+        PreyRefsLocked(snap, +1);
+        PreyRefsLocked(slot, -1);
         old = std::move(slot);
         slot = std::move(snap);
         g_teamCount.store(uint32(g_teamByBand.size()), std::memory_order_relaxed);
@@ -2447,12 +3082,85 @@ namespace BtTeam
         auto it = g_teamByBand.find(bandId);
         if (it == g_teamByBand.end())
             return;
+        PreyRefsLocked(it->second, -1);
         old = std::move(it->second);
         g_teamByBand.erase(it);
         EraseMembersLocked(bandId);
+        g_damage.erase(bandId);
         g_teamCount.store(uint32(g_teamByBand.size()), std::memory_order_relaxed);
     }
+
+    float RecentDamage(uint32 bandId, uint64 attacker)
+    {
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        auto b = g_damage.find(bandId);
+        if (b == g_damage.end())
+            return 0.0f;
+        auto a = b->second.find(attacker);
+        return a == b->second.end() ? 0.0f : a->second.At(ObsNowMs(), DAMAGE_HALF_LIFE_MS);
+    }
+
+    float RecentHeals(uint64 healer)
+    {
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        auto h = g_heals.find(healer);
+        return h == g_heals.end() ? 0.0f : h->second.At(ObsNowMs(), HEAL_HALF_LIFE_MS);
+    }
+
+    // Map threads (UnitScript): both units are on the calling map. Cheap exits before the lock: no band engaged, or
+    // not player vs player.
+    void RecordDamage(Unit* attacker, Unit* victim, uint32 damage)
+    {
+        if (g_teamCount.load(std::memory_order_relaxed) == 0 || !damage || !attacker || !victim ||
+            victim->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* a = attacker->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!a || a == victim)
+            return;
+        uint64 now = ObsNowMs();
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        auto m = g_teamByMember.find(victim->GetGUID().GetRawValue());
+        if (m == g_teamByMember.end() || !g_preyRefs.count(a->GetGUID().GetRawValue()))
+            return;
+        g_damage[m->second][a->GetGUID().GetRawValue()].Add(float(damage), now, DAMAGE_HALF_LIFE_MS);
+    }
+
+    // A heal cast by a prey player on another player. Mana-free heals (procs: Vampiric Embrace, Judgement of Light,
+    // Earth Shield charges ...) are ignored: they do not show a healer.
+    void RecordHeal(Unit* healer, Unit* target, SpellInfo const* spell)
+    {
+        if (g_teamCount.load(std::memory_order_relaxed) == 0 || !healer || !target || healer == target ||
+            healer->GetTypeId() != TYPEID_PLAYER || target->GetTypeId() != TYPEID_PLAYER)
+            return;
+        if (spell && !spell->ManaCost && !spell->ManaCostPercentage)
+            return;
+        uint64 now = ObsNowMs();
+        std::lock_guard<std::mutex> lock(g_teamLock);
+        uint64 raw = healer->GetGUID().GetRawValue();
+        if (!g_preyRefs.count(raw))
+            return;
+        g_heals[raw].Add(1.0f, now, HEAL_HALF_LIFE_MS);
+    }
 }
+
+// Map threads: observations for the war-band coordinator (BtTeam::RecordDamage / RecordHeal).
+class BotTacticsWarbandObserver : public UnitScript
+{
+public:
+    BotTacticsWarbandObserver()
+        : UnitScript("BotTacticsWarbandObserver", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_MODIFY_HEAL_RECEIVED})
+    {
+    }
+
+    void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override { BtTeam::RecordDamage(attacker, victim, damage); }
+
+    // Unit::HealBySpell calls this as (caster, heal target, ...), whatever the parameter names say.
+    void ModifyHealReceived(Unit* caster, Unit* target, uint32& heal, SpellInfo const* spellInfo) override
+    {
+        if (heal)
+            BtTeam::RecordHeal(caster, target, spellInfo);
+    }
+};
 
 class BotTacticsWarbandWorld : public WorldScript
 {
@@ -2576,7 +3284,7 @@ public:
                 target = Acore::StringFormat("band #{}{}", b.targetBand, b.engaged ? " (engaged)" : "");
             if (b.engaged && !b.focus.IsEmpty())
                 target += Acore::StringFormat(" focus {}{}", NameOf(b.focus),
-                                              b.preyHealer.IsEmpty() ? "" : ", cc " + NameOf(b.preyHealer));
+                                              b.ccTarget.IsEmpty() ? "" : ", cc " + NameOf(b.ccTarget));
             std::string where = l && me && l->GetMapId() == me->GetMapId()
                                     ? Acore::StringFormat(", {:.0f} yd from you", me->GetExactDist(l))
                                     : "";
@@ -2803,6 +3511,7 @@ public:
 void AddSC_bot_tactics_warbands()
 {
     new BotTacticsWarbandWorld();
+    new BotTacticsWarbandObserver();
     new BotTacticsSafeHubPlayer();
     new BotTacticsWarbandCommand();
 }

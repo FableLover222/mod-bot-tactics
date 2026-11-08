@@ -106,6 +106,26 @@ namespace
          "bash, maim, cyclone, entangling roots"},
     };
 
+    // War-band burst sync (BotTactics.Warband.Team.Burst.<Class>): offensive cooldowns, tried in order; unknown spells
+    // are skipped. BotTactics.Warband.Team.Burst.All (racials) is appended to every class.
+    struct BurstDefault
+    {
+        uint8 cls;
+        char const* burst;
+    };
+    constexpr BurstDefault BURST_DEFAULTS[] = {
+        {CLASS_WARRIOR, "recklessness, death wish"},
+        {CLASS_PALADIN, "avenging wrath, divine favor"},
+        {CLASS_HUNTER, "bestial wrath, rapid fire"},
+        {CLASS_ROGUE, "adrenaline rush, cold blood, shadow dance, killing spree"},
+        {CLASS_PRIEST, "power infusion, shadowfiend"},
+        {CLASS_DEATH_KNIGHT, "summon gargoyle, hysteria"},
+        {CLASS_SHAMAN, "elemental mastery, feral spirit"},
+        {CLASS_MAGE, "icy veins, arcane power, presence of mind, combustion, mirror image"},
+        {CLASS_WARLOCK, "metamorphosis"},
+        {CLASS_DRUID, "berserk, tiger's fury, force of nature, starfall"},
+    };
+
     // "a, B ,c" -> {"a", "b", "c"}: comma separated, trimmed, lowercased, empty entries dropped.
     std::vector<std::string> ParseSpellNames(std::string const& csv)
     {
@@ -163,11 +183,19 @@ namespace
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Pvp.Chain.Cc.") + d.key, d.chainCc));
             lists->peel[d.cls] = ParseSpellNames(
                 sConfigMgr->GetOption<std::string>(std::string("BotTactics.Warband.Team.Peel.") + d.key, d.peel));
+            for (BurstDefault const& bd : BURST_DEFAULTS)
+                if (bd.cls == d.cls)
+                    lists->burst[d.cls] = ParseSpellNames(sConfigMgr->GetOption<std::string>(
+                        std::string("BotTactics.Warband.Team.Burst.") + d.key, bd.burst));
+            for (std::string& n : ParseSpellNames(
+                     sConfigMgr->GetOption<std::string>("BotTactics.Warband.Team.Burst.All", "blood fury, berserking")))
+                lists->burst[d.cls].push_back(std::move(n));
             if (debug)
-                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}] healerCc=[{}] chainStun=[{}] chainCc=[{}] peel=[{}]", d.key,
+                LOG_INFO("module", "mod-bot-tactics: {} stun=[{}] escape=[{}] healerCc=[{}] chainStun=[{}] chainCc=[{}] peel=[{}] burst=[{}]", d.key,
                          JoinNames(lists->stun[d.cls]), JoinNames(lists->escape[d.cls]),
                          JoinNames(lists->healerCc[d.cls]), JoinNames(lists->chainStun[d.cls]),
-                         JoinNames(lists->chainCc[d.cls]), JoinNames(lists->peel[d.cls]));
+                         JoinNames(lists->chainCc[d.cls]), JoinNames(lists->peel[d.cls]),
+                         JoinNames(lists->burst[d.cls]));
         }
         BtPvp::SetSpellLists(std::move(lists));  // fully built before publishing; never modified afterwards
     }

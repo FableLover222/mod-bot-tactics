@@ -32,7 +32,11 @@
  *   bt peel healer  -> bt peel healer   : war-band only (BtTeam.h): the member the coordinator picked as peeler
  *                                          casts the first usable BotTactics.Warband.Team.Peel.<Class> spell on
  *                                          the prey member attacking the band healer (victim unchanged).
- *   War-bands also use the CC chain / kill-window / healer-CC logic with the band focus as kill target.
+ *   bt burst        -> bt burst         : war-band only: while the coordinator's burst window is open (focus locked down
+ *                                          or out of his team's LoS) non-healers fire BotTactics.Warband.Team.Burst.*.
+ *   War-bands also use the CC chain / kill-window / off-target CC logic with the band focus as kill target; their
+ *   switches are the band's own (Warband.UseBtPvp, Warband.Team.CcChain / HealerCc / OffTargetCc), never
+ *   BotTactics.Pvp.Enable or the arena Pvp.Chain / HealerCc enables.
  *
  * Per-class spell lists (BotTactics.Pvp.Stun.<Class> / BotTactics.Pvp.Escape.<Class>) and the per-behaviour
  * switches (BotTactics.Pvp.KillWindow/Peel/CcBreak.Enable) come from the config, live with .reload config.
@@ -93,6 +97,8 @@ namespace BtPvp
         std::array<std::vector<std::string>, CLASS_SLOTS> chainCc;
         // War-band peel (BotTactics.Warband.Team.Peel.<Class>): stun/snare/fear on a prey member hitting our healer.
         std::array<std::vector<std::string>, CLASS_SLOTS> peel;
+        // War-band burst sync (BotTactics.Warband.Team.Burst.<Class> + Burst.All): offensive cooldowns.
+        std::array<std::vector<std::string>, CLASS_SLOTS> burst;
     };
     std::shared_ptr<SpellLists const> GetSpellLists();
     void SetSpellLists(std::shared_ptr<SpellLists const> lists);
@@ -146,6 +152,20 @@ class BtPeelHealerTrigger : public Trigger
 public:
     BtPeelHealerTrigger(PlayerbotAI* ai) : Trigger(ai, "bt peel healer", 1) {}
     bool IsActive() override;
+};
+
+class BtBurstTrigger : public Trigger
+{
+public:
+    BtBurstTrigger(PlayerbotAI* ai) : Trigger(ai, "bt burst", 1) {}
+    bool IsActive() override;
+};
+
+class BtBurstAction : public Action
+{
+public:
+    BtBurstAction(PlayerbotAI* ai) : Action(ai, "bt burst") {}
+    bool Execute(Event event) override;
 };
 
 class BtPeelHealerAction : public Action
@@ -224,12 +244,14 @@ public:
         creators["bt cc chain"] = &BtTriggerContext::cc_chain;
         creators["bt target in cc"] = &BtTriggerContext::target_in_cc;
         creators["bt peel healer"] = &BtTriggerContext::peel_healer;
+        creators["bt burst"] = &BtTriggerContext::burst;
     }
 
 private:
     static Trigger* cc_chain(PlayerbotAI* ai) { return new BtCcChainTrigger(ai); }
     static Trigger* target_in_cc(PlayerbotAI* ai) { return new BtTargetInCcTrigger(ai); }
     static Trigger* peel_healer(PlayerbotAI* ai) { return new BtPeelHealerTrigger(ai); }
+    static Trigger* burst(PlayerbotAI* ai) { return new BtBurstTrigger(ai); }
     static Trigger* healer_cc_window(PlayerbotAI* ai) { return new BtHealerCcWindowTrigger(ai); }
     static Trigger* kill_window(PlayerbotAI* ai) { return new BtKillWindowTrigger(ai); }
     static Trigger* peel_self(PlayerbotAI* ai) { return new BtPeelSelfTrigger(ai); }
@@ -248,12 +270,14 @@ public:
         creators["bt chain cc"] = &BtActionContext::chain_cc;
         creators["bt leave cc target"] = &BtActionContext::leave_cc_target;
         creators["bt peel healer"] = &BtActionContext::peel_healer;
+        creators["bt burst"] = &BtActionContext::burst;
     }
 
 private:
     static Action* chain_cc(PlayerbotAI* ai) { return new BtChainCcAction(ai); }
     static Action* leave_cc_target(PlayerbotAI* ai) { return new BtLeaveCcTargetAction(ai); }
     static Action* peel_healer(PlayerbotAI* ai) { return new BtPeelHealerAction(ai); }
+    static Action* burst(PlayerbotAI* ai) { return new BtBurstAction(ai); }
     static Action* cc_healer(PlayerbotAI* ai) { return new BtCcHealerAction(ai); }
     static Action* stun_target(PlayerbotAI* ai) { return new BtStunTargetAction(ai); }
     static Action* escape_cc(PlayerbotAI* ai) { return new BtEscapeCcAction(ai); }

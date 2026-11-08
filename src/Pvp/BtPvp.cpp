@@ -326,16 +326,16 @@ namespace
         return raw ? ObjectAccessor::GetPlayer(*bot, ObjectGuid(raw)) : nullptr;  // map-local lookup
     }
 
-    // War-band (chain off): the prey healer, for the members the coordinator allowed to CC it.
+    // War-band (chain off): the off target (team.ccTarget), for the members the coordinator allowed to CC it.
     Player* BandHealerCcCandidate(Player* bot, BtPvp::Settings const& s, Unit*& kill)
     {
         std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
         if (!team || !BtTeam::Contains(team->ccBots, bot->GetGUID().GetRawValue()))
             return nullptr;
         kill = TeamUnit(bot, team->focus);
-        if (!kill || !kill->IsAlive() || kill->GetHealthPct() > std::max(s.healerCcPct, team->healerCcPct))
+        if (!kill || !kill->IsAlive() || (!team->ccAnyHp && kill->GetHealthPct() > std::max(s.healerCcPct, team->healerCcPct)))
             return nullptr;
-        Player* healer = TeamUnit(bot, team->healer);
+        Player* healer = TeamUnit(bot, team->ccTarget);
         if (!healer || healer == kill || !healer->IsAlive() || !bot->IsValidAttackTarget(healer) ||
             bot->GetDistance(healer) > HEALER_CC_SCAN_RANGE || HealerLockedOut(healer) ||
             !bot->IsWithinLOSInMap(healer))
@@ -350,10 +350,12 @@ namespace
     {
         kill = nullptr;
         BtPvp::Settings const& s = BtPvp::Get();
-        if (!s.healerCcEnable || ArenaKillTargetValue::IsHealerSpec(bot))
+        if (ArenaKillTargetValue::IsHealerSpec(bot))
             return nullptr;
-        if (!bot->InArena())
+        if (!bot->InArena())  // war-band: its own switches (Team.HealerCc / OffTargetCc), not the arena one
             return BandHealerCcCandidate(bot, s, kill);
+        if (!s.healerCcEnable)
+            return nullptr;
         Battleground* bg = bot->GetBattleground();
         if (!bg)
             return nullptr;
@@ -467,7 +469,7 @@ bool BtKillWindowTrigger::IsActive()
     if (!s.killWindowEnable)
         return false;
     // Arena / engaged war-band with chaining on: "bt cc chain" owns the kill-target stuns (team-timed).
-    if (s.chainEnable && (bot->InArena() || BtTeam::Get(bot)))
+    if (BtCcChain::ChainOn(bot))
         return false;
     Unit* t = BtPvp::EnemyPlayerTarget(bot);
     if (!t || t->GetHealthPct() > s.killWindowPct)
@@ -499,9 +501,9 @@ bool BtCcBreakTrigger::IsActive()
 
 bool BtHealerCcWindowTrigger::IsActive()
 {
-    if (!BtPvp::Get().healerCcEnable)
+    if (bot->InArena() && !BtPvp::Get().healerCcEnable)
         return false;
-    if (BtPvp::Get().chainEnable)  // the chain locks the healer instead (arena only, like this trigger)
+    if (BtCcChain::ChainOn(bot))  // the chain locks the healer / off target instead
         return false;
     std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();
     if (!lists)
@@ -695,6 +697,66 @@ bool BtPeelHealerAction::Execute(Event /*event*/)
     return ok;
 }
 
+namespace
+{
+    // War-band burst sync: the coordinator opens a window (team.burstUntilMs) while the focus is locked down or out
+    // of his team's line of sight; every non-healer member near the focus fires its BotTactics.Warband.Team.Burst
+    // list (self buffs on itself, the rest on the focus).
+    Player* BurstFocus(Player* bot)
+    {
+        std::shared_ptr<BtTeam::Info const> team = BtTeam::Get(bot);
+        if (!team || NowMs() >= team->burstUntilMs || ArenaKillTargetValue::IsHealerSpec(bot))
+            return nullptr;
+        Player* f = TeamUnit(bot, team->focus);
+        if (!f || !f->IsAlive() || !bot->IsValidAttackTarget(f) || bot->GetDistance(f) > 40.0f)
+            return nullptr;
+        return f;
+    }
+
+    char const* PickBurst(PlayerbotAI* ai, Names const& list, Player* focus, Unit*& target)
+    {
+        Player* b = ai->GetBot();
+        for (std::string const& entry : list)
+        {
+            char const* name = entry.c_str();
+            uint32 id = SpellIdOf(ai, name);
+            SpellInfo const* info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+            if (!info || b->HasSpellCooldown(id) || b->HasAura(id))
+                continue;
+            target = info->IsPositive() ? static_cast<Unit*>(b) : static_cast<Unit*>(focus);
+            if (ai->CanCastSpell(name, target))  // last: it builds a Spell
+                return name;
+        }
+        return nullptr;
+    }
+}
+
+bool BtBurstTrigger::IsActive()
+{
+    Player* f = BurstFocus(bot);
+    std::shared_ptr<BtPvp::SpellLists const> lists = f ? BtPvp::GetSpellLists() : nullptr;
+    Unit* t = nullptr;
+    return lists && PickBurst(botAI, ClassList(lists->burst, bot->getClass()), f, t);
+}
+
+bool BtBurstAction::Execute(Event /*event*/)
+{
+    Player* f = BurstFocus(bot);
+    std::shared_ptr<BtPvp::SpellLists const> lists = BtPvp::GetSpellLists();  // keeps 'name' alive below
+    if (!f || !lists)
+        return false;
+    Unit* t = nullptr;
+    char const* name = PickBurst(botAI, ClassList(lists->burst, bot->getClass()), f, t);
+    ObjectGuid sel = bot->GetTarget();
+    bool ok = name && botAI->CastSpell(name, t);
+    if (bot->GetTarget() != sel)
+        bot->SetSelection(sel);
+    if (BtPvp::Get().debug)
+        LOG_INFO("module", "[BT] {} burst on {} ({:.0f}%): {} -> {}", bot->GetName(), f->GetName(), f->GetHealthPct(),
+                 name ? name : "none castable", ok ? "cast" : "failed");
+    return ok;
+}
+
 float BtSuppressStockBreakMultiplier::GetValue(Action* action)
 {
     std::string const& name = action->getName();
@@ -721,4 +783,6 @@ void BtPvpStrategy::InitTriggers(std::vector<TriggerNode*>& triggers)
     triggers.push_back(new TriggerNode("bt cc chain", {NextAction("bt chain cc", ACTION_INTERRUPT + 1.5f)}));
     // Our victim sits in a damage-breakable CC: switch to the kill target (or stop hitting) before any damage.
     triggers.push_back(new TriggerNode("bt target in cc", {NextAction("bt leave cc target", ACTION_INTERRUPT + 3)}));
+    // War-band burst sync: offensive cooldowns together while the focus is locked down / cut off from his healer.
+    triggers.push_back(new TriggerNode("bt burst", {NextAction("bt burst", ACTION_INTERRUPT + 0.5f)}));
 }

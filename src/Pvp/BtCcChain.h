@@ -20,9 +20,10 @@
  * other enemy) gets the CC chain (BotTactics.Pvp.Chain.Cc.*) while the kill target is <= HealerCcPct HP.
  *
  * War-bands (BtTeam.h): an engaged band's members share one timeline keyed "band:<id>" (top bit + band id);
- * the kill target is the band focus published by the coordinator, the off target the prey group's healer,
- * CC'd only by the members the coordinator allows (BotTactics.Warband.Team.HealerCcBots); during the opener
- * window the stun chain may start on the focus at any HP.
+ * the kill target is the band focus published by the coordinator, the off target team.ccTarget (prey healer while
+ * he is not the focus, else the most dangerous prey member), CC'd only by the members the coordinator allows;
+ * during the opener window, and on a healer focus, the stun (+ non-breakable silence) chain runs at any HP. Gated
+ * by the band's own switch (BotTactics.Warband.Team.CcChain), not the arena Pvp.Chain.Enable.
  *
  * Damage discipline: "bt no damage on breakable cc" zeroes damage spells / melee whose target is in a
  * damage-breakable CC (Polymorph, Blind, Gouge, Sap, Repentance, Fear, Hex, Freezing Trap/Arrow, Scatter...),
@@ -78,6 +79,8 @@ namespace BtCcChain
     bool Cast(PlayerbotAI* ai, Player* bot, Decision const& d, char const* tag);
 
     bool UnderBreakableCc(Unit* u);  // an aura that damage removes (or a fear) and that controls the unit
+    // Chain on for this bot: arena -> BotTactics.Pvp.Chain.Enable; engaged war-band member -> the band plan (Team.CcChain).
+    bool ChainOn(Player* bot);
 }
 
 class BtCcChainTrigger : public Trigger
