@@ -909,6 +909,67 @@ BotTactics.ZoneFill.MaxEvictPerSweep = 15
 #        scheduled in 5-60 s so it relocates to a spot for its new level.
 BotTactics.ZoneFill.RelevelTeleport = 1
 
+#    BotTactics.ZoneFill.SpreadSpots
+#        1 = bots pulled into a real player's zone arrive at level-matched mob spawn points spread over
+#        the zone (normal, hostile or neutral, looted mobs within SpotLevelSpread of the bot's level, not
+#        within TownYards of an inn / flight master or TownYards/2 of a quest giver, not in cities),
+#        picked uniformly over the spawns so bots end up where the mobs are; HubSharePct of them still
+#        go to a quest giver / hub. Also enables the relocate pass (RelocatePerSweep) and the per-cell
+#        caps. 0 = old behaviour (quest givers / hubs only). Overview: .zonefill spread
+#        Default: 1
+BotTactics.ZoneFill.SpreadSpots = 1
+
+#    BotTactics.ZoneFill.HubSharePct
+#        Percent of pulled bots that go to a quest giver / hub instead of a mob spot.
+#        Default: 15
+BotTactics.ZoneFill.HubSharePct = 15
+
+#    BotTactics.ZoneFill.SpotLevelSpread
+#        A mob spot fits a bot when |mob level - bot level| <= this (widened by 2 if none fits).
+#        Default: 2
+BotTactics.ZoneFill.SpotLevelSpread = 2
+
+#    BotTactics.ZoneFill.TownYards
+#        Mob spawns this close to an inn / flight master (half of it for a quest giver) are no spots.
+#        At most 200.
+#        Default: 120
+BotTactics.ZoneFill.TownYards = 120
+
+#    BotTactics.ZoneFill.CellYards / CellCap / HubCellCap
+#        Density grid: no bot is placed into a CellYards x CellYards cell that already holds CellCap bots
+#        (HubCellCap for a cell with an inn / flight master / quest giver), and the relocate pass moves
+#        idle bots out of cells above their cap.
+#        Default: 150 / 12 / 20
+BotTactics.ZoneFill.CellYards = 150
+BotTactics.ZoneFill.CellCap = 12
+BotTactics.ZoneFill.HubCellCap = 20
+
+#    BotTactics.ZoneFill.HubMaxPct
+#        The relocate pass also moves idle bots out of hub cells (most crowded first) while more than this
+#        percent of a real-player zone's bots stand in hub cells.
+#        Default: 30
+BotTactics.ZoneFill.HubMaxPct = 30
+
+#    BotTactics.ZoneFill.RelocatePerSweep
+#        Bots per sweep (all real-player zones together) moved from over-cap cells / hubs to mob spots of
+#        the same zone. Only idle bots >= 300 yd from every real player (never seen to vanish). This also
+#        spreads the bots playerbots itself teleports to quest givers / inns of a real player's zone
+#        (Playerbots.RandomBotConcentrateInPlayerZone). 0 = off.
+#        Default: 20
+BotTactics.ZoneFill.RelocatePerSweep = 20
+
+#    BotTactics.ZoneFill.ProtectMinutes
+#        Bots zone fill placed are not evicted (MaxBotsPerZone) nor relocated for this many minutes.
+#        Default: 30
+BotTactics.ZoneFill.ProtectMinutes = 30
+
+#    BotTactics.ZoneFill.RpgGrind
+#        1 = a bot placed on a mob spot gets the new-rpg status GO_GRIND to that spot once its teleport is
+#        done (it switches to WANDER_RANDOM there = grinding the mobs around, for 5 min, then picks a
+#        new status as usual).
+#        Default: 1
+BotTactics.ZoneFill.RpgGrind = 1
+
 #
 #    BotTactics.QuestDropRate
 #        Description: Multiplier for quest-only loot (items that drop only while you have the quest).

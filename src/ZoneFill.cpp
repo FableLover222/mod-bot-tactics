@@ -17,6 +17,18 @@
  * from the player's first) teleported to a level-matched spot in a zone without a real player, preferring
  * another map. The pull never fills a zone beyond the cap.
  *
+ * Spread (SpreadSpots = 1): playerbots' own spots are quest givers and inns, so a zone filled from them is a
+ * handful of clumps at the hubs (Borean Tundra, 2026-11-08: 296 of 356 bots within 150 yd of a quest giver /
+ * inn / flight master, 46% of them in 7 cells of 150 yd). Arrivals now go to level-matched mob spawn points
+ * of the zone (normal, hostile or neutral, looted, not within TownYards of an inn / flight master / quest
+ * giver), picked uniformly over the spawns so bots end up where the mobs are; HubSharePct of arrivals still
+ * go to a hub. No 150-yd cell gets more than CellCap bots (HubCellCap for a cell with a hub). A bot placed on
+ * a mob spot gets the new-rpg status GO_GRIND to that spot (-> WANDER_RANDOM = grinding there) once its
+ * teleport has completed. The relocate pass moves idle bots (>= 300 yd from every real player) out of
+ * over-cap cells and out of hubs while more than HubMaxPct of the zone's bots stand at hubs - this also
+ * spreads the bots playerbots itself teleports into a real player's zone (RandomBotConcentrateInPlayerZone).
+ * Placed bots are protected from eviction for ProtectMinutes.
+ *
  * Bots re-levelled by >= 2 levels (bracket re-levels go through PlayerbotFactory -> Player::GiveLevel ->
  * OnPlayerLevelChanged) get a ScheduleTeleport(5-60 s) so playerbots relocates them for their new level.
  * The hook may fire from a map thread, so it only queues the guid; the world thread schedules it.
@@ -26,6 +38,7 @@
 
 #include "BotTactics.h"
 
+#include "BattlefieldMgr.h"
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Config.h"
@@ -35,6 +48,8 @@
 #include "Map.h"
 #include "MapMgr.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "Timer.h"
 #include "Player.h"
 #include "Random.h"
 #include "ScriptMgr.h"
@@ -48,6 +63,7 @@
 #include "TravelMgr.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <ctime>
 #include <limits>
@@ -55,6 +71,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -80,12 +97,25 @@ namespace
         uint32 maxEvictPerSweep = 15;
         bool relevelTeleport = true;
         bool debug = false;
+        // spread
+        bool spreadSpots = true;
+        uint32 hubSharePct = 15;
+        uint32 spotLevelSpread = 2;
+        float townYards = 120.0f;
+        float cellYards = 150.0f;
+        uint32 cellCap = 12;
+        uint32 hubCellCap = 20;
+        uint32 hubMaxPct = 30;
+        uint32 relocatePerSweep = 20;
+        uint32 protectMinutes = 30;
+        bool rpgGrind = true;
     };
 
     struct BotInfo
     {
         ObjectGuid guid;
         uint32 mapId, zoneId;
+        float x, y;
         uint8 level;
         TeamId team;
         bool eligible;   // may be pulled (not in a real-player zone)
@@ -133,6 +163,38 @@ namespace
     std::mutex g_relevelLock;
     std::vector<ObjectGuid> g_relevelQueue;
 
+    // --- spread spots (world thread only) ---
+    struct Spot
+    {
+        float x, y, z;
+        uint8 level;
+    };
+    struct TownPt
+    {
+        float x, y, r;  // r: exclusion radius for mob spots
+    };
+    using BucketKey = std::pair<int32, int32>;
+    constexpr float TOWN_BUCKET = 200.0f;
+    struct MapSpots
+    {
+        float townYards = -1.0f;                                // built with this TownYards
+        std::map<uint32, std::vector<Spot>> byZone;             // zoneId -> mob spots
+        std::map<BucketKey, std::vector<TownPt>> towns;         // 200-yd buckets of hub npcs
+    };
+    std::map<uint32, MapSpots> g_spots;  // mapId ->
+
+    using CellKey = std::tuple<uint32, int32, int32>;  // (mapId, cx, cy)
+    using CellCounts = std::map<CellKey, uint32>;
+
+    std::map<ObjectGuid, time_t> g_placed;  // bots placed by zone fill (eviction protection)
+    struct PendingGrind
+    {
+        ObjectGuid guid;
+        WorldPosition pos;
+        time_t when;
+    };
+    std::vector<PendingGrind> g_pendingGrind;
+
     void LoadConfig()
     {
         Config c;
@@ -146,6 +208,17 @@ namespace
         c.maxEvictPerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.MaxEvictPerSweep", 15);
         c.relevelTeleport = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.RelevelTeleport", true);
         c.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
+        c.spreadSpots = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.SpreadSpots", true);
+        c.hubSharePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.HubSharePct", 15));
+        c.spotLevelSpread = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.SpotLevelSpread", 2);
+        c.townYards = std::clamp(sConfigMgr->GetOption<float>("BotTactics.ZoneFill.TownYards", 120.0f), 0.0f, 200.0f);
+        c.cellYards = std::max(50.0f, sConfigMgr->GetOption<float>("BotTactics.ZoneFill.CellYards", 150.0f));
+        c.cellCap = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.CellCap", 12));
+        c.hubCellCap = std::max<uint32>(1, sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.HubCellCap", 20));
+        c.hubMaxPct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.HubMaxPct", 30));
+        c.relocatePerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RelocatePerSweep", 20);
+        c.protectMinutes = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.ProtectMinutes", 30);
+        c.rpgGrind = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.RpgGrind", true);
         cfg = c;
         g_enabled = c.enable;
         g_loaded = true;
@@ -226,8 +299,197 @@ namespace
         return locs;
     }
 
+    BucketKey TownBucket(float x, float y)
+    {
+        return {int32(std::floor(x / TOWN_BUCKET)), int32(std::floor(y / TOWN_BUCKET))};
+    }
+
+    bool InTown(std::map<BucketKey, std::vector<TownPt>> const& buckets, float x, float y)
+    {
+        BucketKey b = TownBucket(x, y);
+        for (int32 dx = -1; dx <= 1; ++dx)
+            for (int32 dy = -1; dy <= 1; ++dy)
+            {
+                auto it = buckets.find({b.first + dx, b.second + dy});
+                if (it == buckets.end())
+                    continue;
+                for (TownPt const& t : it->second)
+                    if ((t.x - x) * (t.x - x) + (t.y - y) * (t.y - y) < t.r * t.r)
+                        return true;
+            }
+        return false;
+    }
+
+    // Mob spawn points of one map, per zone. Built once per map (and again after TownYards changes).
+    MapSpots const* GetMapSpots(uint32 mapId)
+    {
+        auto found = g_spots.find(mapId);
+        if (found != g_spots.end() && found->second.townYards == cfg.townYards)
+            return &found->second;
+        Map* map = sMapMgr->FindMap(mapId, 0);
+        if (!map)
+            return nullptr;
+
+        uint32 start = getMSTime();
+        MapSpots ms;
+        ms.townYards = cfg.townYards;
+        std::vector<std::pair<CreatureData const*, CreatureTemplate const*>> mobs;
+        std::map<BucketKey, std::vector<TownPt>> elites;  // elite spawns (camps, dungeon entrances): 40 yd
+        for (auto const& [spawnId, d] : sObjectMgr->GetAllCreatureData())
+        {
+            if (d.mapid != mapId || !(d.phaseMask & PHASEMASK_NORMAL) || !(d.spawnMask & 1))
+                continue;
+            CreatureTemplate const* t = sObjectMgr->GetCreatureTemplate(d.id);
+            if (!t)
+                continue;
+            if (!t->npcflag && t->rank != CREATURE_ELITE_NORMAL && t->rank != CREATURE_ELITE_RARE)
+            {
+                elites[TownBucket(d.posX, d.posY)].push_back({d.posX, d.posY, 40.0f});
+                continue;
+            }
+            if (t->npcflag & (UNIT_NPC_FLAG_INNKEEPER | UNIT_NPC_FLAG_FLIGHTMASTER))
+            {
+                if (cfg.townYards > 0.0f)
+                    ms.towns[TownBucket(d.posX, d.posY)].push_back({d.posX, d.posY, cfg.townYards});
+                continue;
+            }
+            if (t->npcflag & UNIT_NPC_FLAG_QUESTGIVER)
+            {
+                if (cfg.townYards > 0.0f)
+                    ms.towns[TownBucket(d.posX, d.posY)].push_back({d.posX, d.posY, cfg.townYards * 0.5f});
+                continue;
+            }
+            // Grind targets: what playerbots' grind spot cache accepts, plus hostile/neutral to players.
+            if (t->npcflag || !t->lootid || t->rank != CREATURE_ELITE_NORMAL || t->type == CREATURE_TYPE_CRITTER ||
+                t->maxlevel < t->minlevel || t->maxlevel - t->minlevel >= 3 || d.spawntimesecs >= 1000 ||
+                (t->unit_flags & (UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE | 4096)) ||
+                !t->Movement.IsGroundAllowed())  // flyers / swimmers: spawn in the air or in water
+                continue;
+            FactionTemplateEntry const* ft = sFactionTemplateStore.LookupEntry(t->faction);
+            if (!ft || !(ft->IsHostileToPlayers() || ft->IsNeutralToAll()))
+                continue;
+            mobs.push_back({&d, t});
+        }
+
+        struct Rej
+        {
+            uint32 town = 0, elite = 0, city = 0, water = 0, ground = 0;
+        };
+        std::map<uint32, Rej> rej;
+        uint32 kept = 0;
+        for (auto const& [d, t] : mobs)
+        {
+            uint32 zoneId = map->GetZoneId(PHASEMASK_NORMAL, d->posX, d->posY, d->posZ);
+            if (!zoneId)
+                continue;
+            Rej& r = rej[zoneId];
+            if (InTown(ms.towns, d->posX, d->posY))
+            {
+                ++r.town;
+                continue;
+            }
+            if (InTown(elites, d->posX, d->posY))
+            {
+                ++r.elite;
+                continue;
+            }
+            uint32 areaId = map->GetAreaId(PHASEMASK_NORMAL, d->posX, d->posY, d->posZ);
+            if (!areaId || IsCityArea(areaId) || IsCityArea(zoneId))
+            {
+                ++r.city;
+                continue;
+            }
+            if (map->IsInWater(PHASEMASK_NORMAL, d->posX, d->posY, d->posZ, 2.0f))
+            {
+                ++r.water;
+                continue;
+            }
+            // standing on walkable ground (not a spawn hanging over a cliff / in a ceiling)
+            float ground = map->GetHeight(PHASEMASK_NORMAL, d->posX, d->posY, d->posZ + 2.0f);
+            if (ground <= INVALID_HEIGHT || std::fabs(ground - d->posZ) > 4.0f)
+            {
+                ++r.ground;
+                continue;
+            }
+            ms.byZone[zoneId].push_back({d->posX, d->posY, ground, uint8((t->minlevel + t->maxlevel + 1) / 2)});
+            ++kept;
+        }
+        LOG_INFO("module", "[ZoneFill] map {}: {} mob spots in {} zones ({} grind spawns) in {} ms", mapId, kept,
+                 uint32(ms.byZone.size()), uint32(mobs.size()), GetMSTimeDiffToNow(start));
+
+        // per-zone coverage: spots, level range, 250-yd cells with a spot, rejections
+        for (auto const& [zoneId, r] : rej)
+        {
+            auto it = ms.byZone.find(zoneId);
+            std::vector<Spot> const empty;
+            std::vector<Spot> const& spots = it != ms.byZone.end() ? it->second : empty;
+            std::set<std::pair<int32, int32>> cells250;
+            std::vector<uint8> lv;
+            for (Spot const& s : spots)
+            {
+                cells250.insert({int32(std::floor(s.x / 250.0f)), int32(std::floor(s.y / 250.0f))});
+                lv.push_back(s.level);
+            }
+            std::sort(lv.begin(), lv.end());
+            auto pct = [&lv](uint32 p) { return lv.empty() ? 0u : uint32(lv[std::min<size_t>(lv.size() - 1, lv.size() * p / 100)]); };
+            LOG_INFO("module",
+                     "[ZoneFill] map {} {} ({}): {} spots, lvl {}-{} (p10 {}, p50 {}, p90 {}), {} cells of 250 yd | "
+                     "rejected: town {}, elite {}, city {}, water {}, off-ground {}",
+                     mapId, ZoneName(zoneId), zoneId, uint32(spots.size()), pct(0), lv.empty() ? 0u : uint32(lv.back()),
+                     pct(10), pct(50), pct(90), uint32(cells250.size()), r.town, r.elite, r.city, r.water, r.ground);
+        }
+        g_spots[mapId] = std::move(ms);
+        return &g_spots[mapId];
+    }
+
+    // Wintergrasp (or any battlefield zone) while its battle runs.
+    bool BattleRunning(uint32 zoneId)
+    {
+        Battlefield* bf = sBattlefieldMgr->GetBattlefieldToZoneId(zoneId);
+        return bf && bf->IsWarTime();
+    }
+
+    CellKey CellOf(uint32 mapId, float x, float y)
+    {
+        return {mapId, int32(std::floor(x / cfg.cellYards)), int32(std::floor(y / cfg.cellYards))};
+    }
+
+    // A 150-yd cell holding an inn / flight master / quest giver.
+    bool IsHubCell(CellKey const& c)
+    {
+        MapSpots const* ms = GetMapSpots(std::get<0>(c));
+        if (!ms)
+            return false;
+        float x0 = std::get<1>(c) * cfg.cellYards, y0 = std::get<2>(c) * cfg.cellYards;
+        float x1 = x0 + cfg.cellYards, y1 = y0 + cfg.cellYards;
+        BucketKey b0 = TownBucket(x0, y0), b1 = TownBucket(x1, y1);
+        for (int32 bx = b0.first; bx <= b1.first; ++bx)
+            for (int32 by = b0.second; by <= b1.second; ++by)
+            {
+                auto it = ms->towns.find({bx, by});
+                if (it == ms->towns.end())
+                    continue;
+                for (TownPt const& t : it->second)
+                    if (t.x >= x0 && t.x < x1 && t.y >= y0 && t.y < y1)
+                        return true;
+            }
+        return false;
+    }
+
+    uint32 CellCapOf(CellKey const& c) { return IsHubCell(c) ? cfg.hubCellCap : cfg.cellCap; }
+
+    CellCounts CountCells(std::vector<BotInfo> const& bots)
+    {
+        CellCounts cells;
+        for (BotInfo const& b : bots)
+            ++cells[CellOf(b.mapId, b.x, b.y)];
+        return cells;
+    }
+
     // Checks one spot (away from real players, dry ground, level distance) and teleports the bot there.
-    Place PlaceAt(Player* bot, PlayerbotAI* ai, Map* map, WorldLocation const& l, std::vector<Player*> const& reals)
+    // grind: queue the new-rpg status GO_GRIND to the arrival point (applied once the teleport is done).
+    Place PlaceAt(Player* bot, PlayerbotAI* ai, Map* map, WorldLocation const& l, std::vector<Player*> const& reals,
+                  bool grind = false)
     {
         uint32 mapId = l.GetMapId();
         float x = l.GetPositionX(), y = l.GetPositionY(), z = l.GetPositionZ();
@@ -255,20 +517,88 @@ namespace
         sRandomPlayerbotMgr.ScheduleTeleport(bot->GetGUID().GetCounter(),
                                              urand(sPlayerbotAIConfig.MinRandomBotTeleportInterval,
                                                    sPlayerbotAIConfig.MaxRandomBotTeleportInterval));
+        g_placed[bot->GetGUID()] = time(nullptr);
+        if (grind && cfg.rpgGrind && ai)
+            g_pendingGrind.push_back({bot->GetGUID(), WorldPosition(mapId, x, y, z), time(nullptr)});
         return Place::Done;
     }
 
-    // Level-matched playerbots location in (mapId, zoneId), away from real players; teleports the bot there.
-    bool TeleportIntoZone(Player* bot, uint32 mapId, uint32 zoneId, std::vector<Player*> const& reals)
+    // A level-matched mob spot in (mapId, zoneId) in a cell below CellCap; teleports the bot there.
+    bool TeleportToSpread(Player* bot, uint32 mapId, uint32 zoneId, std::vector<Player*> const& reals,
+                          CellCounts& cells, uint32& tooFull)
     {
-        if (!IsRandomBotMap(mapId))
-            return false;
         Map* map = sMapMgr->FindMap(mapId, 0);
-        if (!map)
+        MapSpots const* ms = map ? GetMapSpots(mapId) : nullptr;
+        if (!ms)
             return false;
-        if (HostileZone(bot, zoneId))
+        auto zit = ms->byZone.find(zoneId);
+        if (zit == ms->byZone.end())
             return false;
 
+        std::vector<Spot const*> cand;
+        int lvl = int(bot->GetLevel());
+        for (uint32 spread = cfg.spotLevelSpread; cand.empty() && spread <= cfg.spotLevelSpread + 2; spread += 2)
+            for (Spot const& s : zit->second)
+                if (std::abs(int(s.level) - lvl) <= int(spread))
+                    cand.push_back(&s);
+        if (cand.empty())
+            return false;
+
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
+        for (uint32 tries = 0; tries < 30; ++tries)
+        {
+            Spot const* s = cand[urand(0, uint32(cand.size()) - 1)];
+            // a few yards off the spawn point so the bot does not stand inside the mob
+            float ang = frand(0.0f, 2.0f * float(M_PI)), dist = frand(5.0f, 12.0f);
+            float x = s->x + std::cos(ang) * dist, y = s->y + std::sin(ang) * dist;
+            CellKey ck = CellOf(mapId, x, y);
+            if (cells[ck] >= cfg.cellCap)
+            {
+                ++tooFull;
+                continue;
+            }
+            Place res = PlaceAt(bot, ai, map, WorldLocation(mapId, x, y, s->z + 10.0f), reals, true);
+            if (res == Place::Done)
+            {
+                ++cells[ck];
+                return true;
+            }
+            if (res == Place::Failed)
+                return false;
+        }
+        return false;
+    }
+
+    // Applies GO_GRIND to bots placed on mob spots once their teleport is done (a far teleport's ack resets
+    // the AI, rpg status included).
+    void ProcessPendingGrind()
+    {
+        if (g_pendingGrind.empty())
+            return;
+        time_t now = time(nullptr);
+        std::vector<PendingGrind> keep;
+        for (PendingGrind const& pg : g_pendingGrind)
+        {
+            Player* p = ObjectAccessor::FindPlayer(pg.guid);
+            PlayerbotAI* ai = p ? GET_PLAYERBOT_AI(p) : nullptr;
+            if (!ai || now - pg.when > 120 || ai->GetMaster() || p->GetGroup())
+                continue;
+            if (!p->IsInWorld() || p->IsBeingTeleported())
+            {
+                keep.push_back(pg);
+                continue;
+            }
+            if (p->GetMapId() != pg.pos.GetMapId() || p->GetExactDist2d(pg.pos.GetPositionX(), pg.pos.GetPositionY()) > 50.0f)
+                continue;  // moved elsewhere meanwhile
+            ai->rpgInfo.ChangeToGoGrind(WorldPosition(p));
+        }
+        g_pendingGrind.swap(keep);
+    }
+
+    // Level-matched playerbots location in (mapId, zoneId), away from real players; teleports the bot there.
+    bool TeleportToHub(Player* bot, Map* map, uint32 mapId, uint32 zoneId, std::vector<Player*> const& reals,
+                       CellCounts& cells)
+    {
         std::vector<WorldLocation> locs = LevelSpots(bot);
         locs.erase(std::remove_if(locs.begin(), locs.end(),
                                   [&](WorldLocation const& l)
@@ -284,13 +614,42 @@ namespace
         PlayerbotAI* ai = GET_PLAYERBOT_AI(bot);
         for (WorldLocation const& l : locs)
         {
+            CellKey ck = CellOf(mapId, l.GetPositionX(), l.GetPositionY());
+            if (cfg.spreadSpots && cells[ck] >= CellCapOf(ck))
+                continue;
             Place res = PlaceAt(bot, ai, map, l, reals);
             if (res == Place::Done)
+            {
+                ++cells[ck];
                 return true;
+            }
             if (res == Place::Failed)
                 return false;
         }
         return false;
+    }
+
+    // Spot in (mapId, zoneId) away from real players: a mob spot (spread) or, HubSharePct of the time or when
+    // no mob spot fits, a level-matched playerbots location (quest giver / hub). Teleports the bot there.
+    bool TeleportIntoZone(Player* bot, uint32 mapId, uint32 zoneId, std::vector<Player*> const& reals,
+                          CellCounts& cells)
+    {
+        if (!IsRandomBotMap(mapId))
+            return false;
+        Map* map = sMapMgr->FindMap(mapId, 0);
+        if (!map)
+            return false;
+        if (HostileZone(bot, zoneId) || BattleRunning(zoneId))
+            return false;
+
+        if (!cfg.spreadSpots)
+            return TeleportToHub(bot, map, mapId, zoneId, reals, cells);
+        uint32 tooFull = 0;
+        if (urand(1, 100) <= cfg.hubSharePct)
+            return TeleportToHub(bot, map, mapId, zoneId, reals, cells) ||
+                   TeleportToSpread(bot, mapId, zoneId, reals, cells, tooFull);
+        return TeleportToSpread(bot, mapId, zoneId, reals, cells, tooFull) ||
+               TeleportToHub(bot, map, mapId, zoneId, reals, cells);
     }
 
     // Level-matched playerbots location in a zone without any real player (another map preferred, so the
@@ -363,7 +722,8 @@ namespace
 
         for (auto const& [p, ai] : botPlayers)
         {
-            BotInfo b{p->GetGUID(), p->GetMapId(), p->GetZoneId(), uint8(p->GetLevel()), p->GetTeamId(), false,
+            BotInfo b{p->GetGUID(), p->GetMapId(), p->GetZoneId(), p->GetPositionX(), p->GetPositionY(),
+                      uint8(p->GetLevel()), p->GetTeamId(), false,
                       IsCityArea(p->GetZoneId()) || IsCityArea(p->GetAreaId()), false};
             if (realZones.count({b.mapId, b.zoneId}))
                 b.evictable = Movable(p, ai, realGuilds) &&
@@ -414,8 +774,14 @@ namespace
     }
 
     // Brings every real-player zone above MaxBotsPerZone back toward the cap (at most MaxEvictPerSweep bots).
+    bool Protected(ObjectGuid const& g, time_t now)
+    {
+        auto it = g_placed.find(g);
+        return it != g_placed.end() && now - it->second < time_t(cfg.protectMinutes) * MINUTE;
+    }
+
     void Evict(std::vector<RealInfo> const& realInfo, std::vector<Player*> const& reals, std::vector<BotInfo>& bots,
-               ZoneTotals& totals)
+               ZoneTotals& totals, CellCounts& cells)
     {
         if (!cfg.maxBotsPerZone || !cfg.maxEvictPerSweep)
             return;
@@ -434,22 +800,30 @@ namespace
                 continue;
             uint32 want = std::min(before - cfg.maxBotsPerZone, budget);
 
-            // Level distance to the nearest real player's level in this zone; farthest first, ties random.
+            // Level distance to the nearest real player's level in this zone; farthest first, then bots in the
+            // most crowded cells (hubs), ties random. Bots zone fill placed recently are kept.
+            time_t now = time(nullptr);
             std::vector<std::pair<BotInfo*, int>> cand;
+            std::map<BotInfo*, uint32> crowd;
             for (BotInfo& b : bots)
             {
-                if (!b.evictable || b.mapId != zk.first || b.zoneId != zk.second)
+                if (!b.evictable || b.mapId != zk.first || b.zoneId != zk.second || Protected(b.guid, now))
                     continue;
                 int dist = std::numeric_limits<int>::max();
                 for (RealInfo const& r : realInfo)
                     if (r.mapId == zk.first && r.zoneId == zk.second)
                         dist = std::min(dist, std::abs(int(b.level) - int(r.level)));
                 cand.push_back({&b, dist});
+                crowd[&b] = cells[CellOf(b.mapId, b.x, b.y)];
             }
             Acore::Containers::RandomShuffle(cand);
             std::stable_sort(cand.begin(), cand.end(),
-                             [](std::pair<BotInfo*, int> const& a, std::pair<BotInfo*, int> const& b)
-                             { return a.second > b.second; });
+                             [&crowd](std::pair<BotInfo*, int> const& a, std::pair<BotInfo*, int> const& b)
+                             {
+                                 if (a.second != b.second)
+                                     return a.second > b.second;
+                                 return crowd[a.first] > crowd[b.first];
+                             });
 
             uint32 got = 0, tried = 0;
             for (auto& [b, dist] : cand)
@@ -474,6 +848,14 @@ namespace
                              bot->GetLevel(), dist, ZoneName(zk.second), ZoneName(dest.second));
                 --totals[zk];
                 ++totals[dest];
+                {
+                    uint32& c = cells[CellOf(b->mapId, b->x, b->y)];
+                    if (c)
+                        --c;
+                }
+                b->x = bot->GetTeleportDest().GetPositionX();
+                b->y = bot->GetTeleportDest().GetPositionY();
+                ++cells[CellOf(dest.first, b->x, b->y)];
                 b->mapId = dest.first;
                 b->zoneId = dest.second;
                 ++got;
@@ -492,6 +874,120 @@ namespace
         }
     }
 
+    // Spreads the bots of each real-player zone: idle bots (>= 300 yd from every real player) leave cells above
+    // their cap, and hub cells while more than HubMaxPct of the zone's bots stand in them; each goes to a
+    // level-matched mob spot of the same zone (at most RelocatePerSweep bots in total).
+    void Relocate(std::vector<RealInfo> const& realInfo, std::vector<Player*> const& reals, std::vector<BotInfo>& bots,
+                  CellCounts& cells)
+    {
+        if (!cfg.spreadSpots || !cfg.relocatePerSweep)
+            return;
+        std::set<ZoneKey> realZones;
+        for (RealInfo const& r : realInfo)
+            realZones.insert({r.mapId, r.zoneId});
+
+        uint32 budget = cfg.relocatePerSweep;
+        time_t now = time(nullptr);
+        for (ZoneKey const& zk : realZones)
+        {
+            if (!budget)
+                break;
+            if (!IsRandomBotMap(zk.first) || !GetMapSpots(zk.first) || BattleRunning(zk.second))
+                continue;
+
+            // the zone's cells with their movable bots
+            std::map<CellKey, std::vector<BotInfo*>> movable;
+            std::set<CellKey> zoneCells;
+            uint32 zoneBots = 0;
+            for (BotInfo& b : bots)
+            {
+                if (b.mapId != zk.first || b.zoneId != zk.second)
+                    continue;
+                ++zoneBots;
+                CellKey ck = CellOf(b.mapId, b.x, b.y);
+                zoneCells.insert(ck);
+                if (b.evictable && !Protected(b.guid, now))
+                    movable[ck].push_back(&b);
+            }
+            if (!zoneBots)
+                continue;
+            std::map<CellKey, bool> hub;
+            uint32 hubBots = 0;
+            for (CellKey const& ck : zoneCells)
+            {
+                hub[ck] = IsHubCell(ck);
+                if (hub[ck])
+                    hubBots += cells[ck];
+            }
+            uint32 hubAllowed = zoneBots * cfg.hubMaxPct / 100;
+
+            uint32 moved = 0, fromHub = 0, failed = 0, tooFull = 0;
+            auto moveOne = [&](CellKey const& ck) -> bool
+            {
+                std::vector<BotInfo*>& list = movable[ck];
+                while (!list.empty())
+                {
+                    BotInfo* b = list.back();
+                    list.pop_back();
+                    b->evictable = false;
+                    Player* bot = ObjectAccessor::FindPlayer(b->guid);
+                    if (!bot || !bot->IsInWorld())
+                        continue;
+                    if (!TeleportToSpread(bot, zk.first, zk.second, reals, cells, tooFull))
+                    {
+                        if (++failed >= 10)
+                            return false;
+                        continue;
+                    }
+                    uint32& c = cells[ck];
+                    if (c)
+                        --c;
+                    if (hub[ck] && hubBots)
+                        --hubBots;
+                    b->x = bot->GetTeleportDest().GetPositionX();
+                    b->y = bot->GetTeleportDest().GetPositionY();
+                    ++moved;
+                    --budget;
+                    return true;
+                }
+                return false;
+            };
+
+            // 1) cells above their cap, most crowded first
+            std::vector<CellKey> order(zoneCells.begin(), zoneCells.end());
+            std::sort(order.begin(), order.end(),
+                      [&cells](CellKey const& a, CellKey const& b) { return cells[a] > cells[b]; });
+            for (CellKey const& ck : order)
+            {
+                uint32 cap = hub[ck] ? cfg.hubCellCap : cfg.cellCap;
+                while (budget && failed < 10 && cells[ck] > cap && moveOne(ck))
+                    fromHub += hub[ck] ? 1 : 0;
+            }
+            // 2) hubs while they hold more than HubMaxPct of the zone, always from the most crowded hub cell
+            while (budget && failed < 10 && hubBots > hubAllowed)
+            {
+                CellKey best;
+                uint32 bestN = 0;
+                for (CellKey const& ck : order)
+                    if (hub[ck] && !movable[ck].empty() && cells[ck] > bestN)
+                    {
+                        best = ck;
+                        bestN = cells[ck];
+                    }
+                if (!bestN || !moveOne(best))
+                    break;
+                ++fromHub;
+            }
+
+            if (moved || cfg.debug)
+                LOG_INFO("module",
+                         "[ZoneFill] {} (map {}): spread {} bots ({} from hubs) to mob spots | hub bots {} / {} "
+                         "allowed of {} | {} failed, {} full-cell picks",
+                         ZoneName(zk.second), zk.first, moved, fromHub, hubBots, hubAllowed, zoneBots, failed,
+                         tooFull);
+        }
+    }
+
     void Sweep()
     {
         std::vector<RealInfo> realInfo;
@@ -499,8 +995,10 @@ namespace
         std::vector<BotInfo> bots;
         Snapshot(realInfo, reals, bots);
         ZoneTotals totals = CountZones(bots);
+        CellCounts cells = CountCells(bots);
 
-        Evict(realInfo, reals, bots, totals);
+        Evict(realInfo, reals, bots, totals, cells);
+        Relocate(realInfo, reals, bots, cells);
 
         uint32 budget = cfg.maxPerSweep;
         for (RealInfo& r : realInfo)
@@ -549,7 +1047,7 @@ namespace
                         continue;
                     ++tried;
                     b->eligible = false;
-                    if (!TeleportIntoZone(bot, r.mapId, r.zoneId, reals))
+                    if (!TeleportIntoZone(bot, r.mapId, r.zoneId, reals, cells))
                     {
                         if (cfg.debug)
                             LOG_INFO("module", "[ZoneFill] no spot for {} (lvl {}) in {}", bot->GetName(),
@@ -562,6 +1060,13 @@ namespace
                     ZoneKey src{b->mapId, b->zoneId};
                     if (totals[src])
                         --totals[src];
+                    {
+                        uint32& c = cells[CellOf(b->mapId, b->x, b->y)];
+                        if (c)
+                            --c;
+                    }
+                    b->x = bot->GetTeleportDest().GetPositionX();
+                    b->y = bot->GetTeleportDest().GetPositionY();
                     ++totals[zk];
                     b->mapId = r.mapId;
                     b->zoneId = r.zoneId;
@@ -606,15 +1111,26 @@ public:
             return;
         }
         ProcessRelevelQueue();
+        _grindMs += diff;
+        if (_grindMs >= 1000)
+        {
+            _grindMs = 0;
+            ProcessPendingGrind();
+        }
         _ms += diff;
         if (_ms < cfg.intervalSec * IN_MILLISECONDS)
             return;
         _ms = 0;
         Sweep();
+        // forget placements older than the protection window
+        time_t now = time(nullptr);
+        for (auto it = g_placed.begin(); it != g_placed.end();)
+            it = now - it->second >= time_t(cfg.protectMinutes) * MINUTE ? g_placed.erase(it) : std::next(it);
     }
 
 private:
     uint32 _ms = 0;
+    uint32 _grindMs = 0;
 };
 
 class BotTacticsZoneFillPlayer : public PlayerScript
@@ -648,6 +1164,8 @@ public:
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"on", HandleOn, SEC_GAMEMASTER, Console::Yes},
             {"off", HandleOff, SEC_GAMEMASTER, Console::Yes},
+            {"spread", HandleSpread, SEC_GAMEMASTER, Console::Yes},
+            {"spots", HandleSpots, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"zonefill", zfTable},
@@ -705,6 +1223,119 @@ public:
                 "Zone {} (map {}): {} random bots online, cap {}, {} evictable | last evicted: {}",
                 ZoneName(zk.second), zk.first, tot != totals.end() ? tot->second : 0u,
                 cfg.maxBotsPerZone ? std::to_string(cfg.maxBotsPerZone) : std::string("off"), evictable, last));
+        }
+        return true;
+    }
+
+    // Rebuilds the mob spot set of a map (default: the player's map, from the console 571) and logs the
+    // per-zone coverage table to the server log.
+    static bool HandleSpots(ChatHandler* handler, Optional<uint32> mapArg)
+    {
+        Player* self = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        uint32 mapId = mapArg ? *mapArg : (self ? self->GetMapId() : 571u);
+        g_spots.erase(mapId);
+        MapSpots const* ms = GetMapSpots(mapId);
+        if (!ms)
+        {
+            handler->SendSysMessage(Acore::StringFormat("Map {} is not loaded.", mapId));
+            return true;
+        }
+        uint32 n = 0;
+        for (auto const& [z, v] : ms->byZone)
+            n += uint32(v.size());
+        handler->SendSysMessage(Acore::StringFormat(
+            "Map {}: {} mob spots in {} zones; per-zone coverage written to the server log ([ZoneFill] map {} ...).",
+            mapId, n, uint32(ms->byZone.size()), mapId));
+        return true;
+    }
+
+    // Where the random bots of each real-player zone stand and what they do (also written to the log).
+    static bool HandleSpread(ChatHandler* handler)
+    {
+        std::vector<RealInfo> realInfo;
+        std::vector<Player*> reals;
+        std::vector<BotInfo> bots;
+        Snapshot(realInfo, reals, bots);
+        CellCounts cells = CountCells(bots);
+        std::set<ZoneKey> zones;
+        Player* self = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (self)
+            zones.insert({self->GetMapId(), self->GetZoneId()});
+        else
+            for (RealInfo const& r : realInfo)
+                zones.insert({r.mapId, r.zoneId});
+
+        auto say = [handler](std::string const& s)
+        {
+            handler->SendSysMessage(s);
+            LOG_INFO("module", "[ZoneFill] {}", s);
+        };
+        // NewRpgStatus order
+        static char const* const rpgNames[] = {"idle",  "goGrind", "goCamp", "wanderRnd(grind)", "wanderNpc",
+                                               "quest", "flight",  "rest",   "oPvP",             "gather"};
+        time_t now = time(nullptr);
+        for (ZoneKey const& zk : zones)
+        {
+            uint32 total = 0, active = 0, combat = 0, dead = 0, hubBots = 0, nearReal = 0, placed = 0;
+            uint32 rpg[RPG_STATUS_END] = {};
+            std::map<CellKey, uint32> zc;
+            for (BotInfo const& b : bots)
+            {
+                if (b.mapId != zk.first || b.zoneId != zk.second)
+                    continue;
+                Player* p = ObjectAccessor::FindPlayer(b.guid);
+                PlayerbotAI* ai = p ? GET_PLAYERBOT_AI(p) : nullptr;
+                if (!ai)
+                    continue;
+                ++total;
+                active += ai->AllowActive(ALL_ACTIVITY) ? 1 : 0;
+                combat += p->IsInCombat() ? 1 : 0;
+                dead += p->IsAlive() ? 0 : 1;
+                placed += Protected(b.guid, now) ? 1 : 0;
+                NewRpgStatus st = ai->rpgInfo.GetStatus();
+                if (st < RPG_STATUS_END)
+                    ++rpg[st];
+                nearReal += CloseToReal(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(),
+                                        reals, 250.0f) ? 1 : 0;
+                ++zc[CellOf(b.mapId, b.x, b.y)];
+            }
+            std::vector<std::pair<CellKey, uint32>> sorted(zc.begin(), zc.end());
+            std::sort(sorted.begin(), sorted.end(),
+                      [](auto const& a, auto const& b) { return a.second > b.second; });
+            uint32 over = 0;
+            for (auto const& [ck, n] : sorted)
+            {
+                bool hub = IsHubCell(ck);
+                if (hub)
+                    hubBots += n;
+                if (n > (hub ? cfg.hubCellCap : cfg.cellCap))
+                    ++over;
+            }
+            MapSpots const* ms = GetMapSpots(zk.first);
+            uint32 spots = 0;
+            if (ms)
+                if (auto it = ms->byZone.find(zk.second); it != ms->byZone.end())
+                    spots = uint32(it->second.size());
+
+            say(Acore::StringFormat(
+                "{} (map {}): {} bots | active {} | in combat {} | dead {} | within 250 yd of a real player {} | "
+                "in hub cells {} | {} cells of {:.0f} yd, {} over cap | placed by zone fill (last {} min) {} | "
+                "{} mob spots",
+                ZoneName(zk.second), zk.first, total, active, combat, dead, nearReal, hubBots, uint32(sorted.size()),
+                cfg.cellYards, over, cfg.protectMinutes, placed, spots));
+            std::string r = "rpg:";
+            for (uint32 i = 0; i < RPG_STATUS_END && i < 10; ++i)
+                r += Acore::StringFormat(" {} {}", rpgNames[i], rpg[i]);
+            say(r);
+            std::string top = "top cells:";
+            for (size_t i = 0; i < sorted.size() && i < 12; ++i)
+            {
+                CellKey const& ck = sorted[i].first;
+                top += Acore::StringFormat(" ({:.0f},{:.0f}){}={}", (std::get<1>(ck) + 0.5f) * cfg.cellYards,
+                                           (std::get<2>(ck) + 0.5f) * cfg.cellYards, IsHubCell(ck) ? "H" : "",
+                                           sorted[i].second);
+            }
+            say(top);
         }
         return true;
     }
