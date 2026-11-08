@@ -42,6 +42,7 @@
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
 #include "PremadeSpec.h"
+#include "PvpLoadout.h"
 #include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
@@ -89,18 +90,19 @@ namespace
         std::string FileTag() const { return name + std::to_string(tab) + (pvp ? "p" : ""); }
     };
 
-    // Parses "<tab>[p]" or "p" after the colon (tab -1 = class default). False on bad syntax.
-    bool ParseTabSuffix(std::string t, int& tab, bool& pvp)
+    // Parses "<tab>[p|e]" or "p" / "e" after the colon (tab -1 = class default). pvp: 1 = "p" (the tree's PvP premade),
+    // 0 = "e" (its PvE premade), -1 = neither (BotTactics.PvpLoadout.Bench decides, default PvP). False on bad syntax.
+    bool ParseTabSuffix(std::string t, int& tab, int& pvp)
     {
         tab = -1;
-        pvp = false;
-        if (!t.empty() && t.back() == 'p')
+        pvp = -1;
+        if (!t.empty() && (t.back() == 'p' || t.back() == 'e'))
         {
-            pvp = true;
+            pvp = t.back() == 'p' ? 1 : 0;
             t.pop_back();
         }
         if (t.empty())
-            return pvp;
+            return pvp >= 0;
         if (t.size() != 1 || t[0] < '0' || t[0] > '2')
             return false;
         tab = t[0] - '0';
@@ -271,7 +273,7 @@ namespace
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
         std::string clsName = s;
         int tab = -1;
-        bool pvp = false;
+        int pvp = -1;
         if (size_t colon = s.find(':'); colon != std::string::npos)
         {
             clsName = s.substr(0, colon);
@@ -285,7 +287,8 @@ namespace
                 out.cls = d.cls;
                 out.tab = tab >= 0 ? uint8(tab) : d.defaultTab;
                 out.name = d.name;
-                ResolvePremade(out, pvp);
+                // In PvP bots fight with PvP talents: the PvP premade unless "e" (or BotTactics.PvpLoadout.Bench = 0).
+                ResolvePremade(out, pvp > 0 || (pvp < 0 && PvpLoadout::Cfg().bench));
                 return true;
             }
         }
@@ -525,15 +528,19 @@ namespace
                 Player* f[2] = {a, b};
                 for (int s = 0; s < 2; ++s)
                 {
+                    PvpLoadout::Pin(f[s]->GetGUID());  // bench premade on talent group 0: no loadout switching
                     PlayerbotFactory factory(f[s], 80, ITEM_QUALITY_EPIC, 0);
                     factory.Randomize(false);
                     PlayerbotFactory::InitTalentsBySpecNo(f[s], g.spec[s].premade, true);
+                    // Randomize glyphed the random talents it rolled: the premade's own glyphs.
+                    factory.InitGlyphs(false, g.spec[s].premade);
                     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(f[s]))
                         ai->ResetStrategies(false);
                     bool geared = ArenaRosterGear::EquipSeason(f[s], g.spec[s].tab, ArenaSeason(g.season));
                     Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].Label() + ", premade " +
                         std::to_string(g.spec[s].premade) + " '" + BotTacticsPremade::Name(g.spec[s].cls, g.spec[s].premade) +
-                        "') level " + std::to_string(f[s]->GetLevel()) + ", ilvl " +
+                        "') talents " + PvpLoadout::PointsText(f[s]) + " glyphs [" + PvpLoadout::GlyphText(f[s]) + "] level " +
+                        std::to_string(f[s]->GetLevel()) + ", ilvl " +
                         std::to_string(uint32(f[s]->GetAverageItemLevel())) + (geared ? "" : " (season set incomplete)"));
                 }
                 L.st = St::Setup;
@@ -745,7 +752,7 @@ namespace
         {
             handler->SendSysMessage("Usage: .bench duel <class[:tab[p]]> <class[:tab[p]]> [rounds] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
                                     "[lanes 1-10]. Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
-                                    "p suffix = that tree's PvP premade talents, e.g. hunter:1p.");
+                                    "p suffix = that tree's PvP premade talents, e suffix = its PvE premade (default: PvP, BotTactics.PvpLoadout.Bench), e.g. hunter:1p, mage:2e.");
             return false;
         }
         if (lanes < 1 || lanes > MAX_LANES)

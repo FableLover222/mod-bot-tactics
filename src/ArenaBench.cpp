@@ -3,9 +3,10 @@
  *
  *   .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-15] [na|bem|rol|any]
  *                [lanes=N]
- *       team = comma list of class[:tab[p]], one entry per player, e.g. rogue:0,priest:0
+ *       team = comma list of class[:tab[p|e]], one entry per player, e.g. rogue:0,priest:0
  *       "p" after the tab = that tree's PvP premade build (playerbots.conf "<tree> pvp", PremadeSpec.h),
- *       e.g. hunter:1p, priest:0p, dk:2p; without it the tree's PvE premade (index = tab) is used
+ *       "e" = its PvE premade (index = tab); neither = BotTactics.PvpLoadout.Bench (default 1: PvP), so both sides
+ *       (also a legacy-AI side, pvpMask 4/8) get the same kind of talents. The premade's glyphs are applied too.
  *       lanes=N (1-8, also "lanes N"): N independent team pairs play at the same time
  *   .bench status / .bench stop   (shared with the duel bench, Bench.cpp)
  *
@@ -67,6 +68,7 @@
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
 #include "PremadeSpec.h"
+#include "PvpLoadout.h"
 #include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
@@ -116,18 +118,19 @@ namespace
         std::string FileTag() const { return name + std::to_string(tab) + (pvp ? "p" : ""); }
     };
 
-    // Parses "<tab>[p]" or "p" after the colon (tab -1 = class default). False on bad syntax.
-    bool ParseTabSuffix(std::string t, int& tab, bool& pvp)
+    // Parses "<tab>[p|e]" or "p" / "e" after the colon (tab -1 = class default). pvp: 1 = "p" (the tree's PvP premade),
+    // 0 = "e" (its PvE premade), -1 = neither (BotTactics.PvpLoadout.Bench decides, default PvP). False on bad syntax.
+    bool ParseTabSuffix(std::string t, int& tab, int& pvp)
     {
         tab = -1;
-        pvp = false;
-        if (!t.empty() && t.back() == 'p')
+        pvp = -1;
+        if (!t.empty() && (t.back() == 'p' || t.back() == 'e'))
         {
-            pvp = true;
+            pvp = t.back() == 'p' ? 1 : 0;
             t.pop_back();
         }
         if (t.empty())
-            return pvp;
+            return pvp >= 0;
         if (t.size() != 1 || t[0] < '0' || t[0] > '2')
             return false;
         tab = t[0] - '0';
@@ -400,7 +403,7 @@ namespace
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
         std::string clsName = s;
         int tab = -1;
-        bool pvp = false;
+        int pvp = -1;
         if (size_t colon = s.find(':'); colon != std::string::npos)
         {
             clsName = s.substr(0, colon);
@@ -414,7 +417,8 @@ namespace
                 out.cls = d.cls;
                 out.tab = tab >= 0 ? uint8(tab) : d.defaultTab;
                 out.name = d.name;
-                ResolvePremade(out, pvp);
+                // In PvP bots fight with PvP talents: the PvP premade unless "e" (or BotTactics.PvpLoadout.Bench = 0).
+                ResolvePremade(out, pvp > 0 || (pvp < 0 && PvpLoadout::Cfg().bench));
                 return true;
             }
         }
@@ -1091,9 +1095,12 @@ namespace
     void DoPrep(Lane& L, Player* p, int s, uint32 i)
     {
         SideSpec const& sp = g.spec[s][i];
+        PvpLoadout::Pin(p->GetGUID());  // bench premade on talent group 0: no PvP loadout switching for this bot
         PlayerbotFactory factory(p, 80, ITEM_QUALITY_EPIC, 0);
-        factory.Randomize(false);
+        factory.Randomize(false);  // (back on talent group 0 first, PlayerbotFactory::beforeRespecHook)
         PlayerbotFactory::InitTalentsBySpecNo(p, sp.premade, true);
+        // Randomize glyphed the random talents it rolled: the premade's own glyphs (PvP glyphs for a PvP premade).
+        factory.InitGlyphs(false, sp.premade);
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->ResetStrategies(false);
         bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
@@ -1102,7 +1109,8 @@ namespace
                            std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
                            std::to_string(p->GetGUID().GetCounter()) + " race " + std::to_string(p->getRace()) + " " +
                            sp.Label() + " premade " + std::to_string(sp.premade) + " '" +
-                           BotTacticsPremade::Name(sp.cls, sp.premade) + "' level " + std::to_string(p->GetLevel()) +
+                           BotTacticsPremade::Name(sp.cls, sp.premade) + "' talents " + PvpLoadout::PointsText(p) +
+                           " glyphs [" + PvpLoadout::GlyphText(p) + "] level " + std::to_string(p->GetLevel()) +
                            " ilvl " + std::to_string(uint32(p->GetAverageItemLevel())) + " sharpness " +
                            std::to_string(sharp) + (geared ? "" : " (season set incomplete)");
         g.botNotes.push_back(note);
@@ -1615,7 +1623,7 @@ namespace
                "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab[p]], "
                "one per player, e.g. rogue:0,priest:0 or rogue:0p,priest:0p. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
-               "p suffix = that tree's PvP premade talents (default: PvE premade). "
+               "p suffix = that tree's PvP premade talents, e suffix = its PvE premade (default: PvP, BotTactics.PvpLoadout.Bench). "
                "Team A = Alliance pool, team B = Horde pool. lanes=N runs N team pairs in parallel (distinct bots).";
     }
 
