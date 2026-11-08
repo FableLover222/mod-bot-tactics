@@ -16,12 +16,19 @@
  *     re-issued every 3 s) and, within EngageYards, makes every member attack directly (selection +
  *     "current target" + Attack, like the arena focus code), bypassing the level-hash veto of the pvp strategy.
  *     Optionally the target is PvP-flagged (UpdatePvP(true): the normal 5-minute combat flag) and warned.
+ *   - Strength: a band hunts only with MinHuntSize (default BandSize) members alive. Below BandSize, while not
+ *     hunting, it recruits idle bots near its leader (GatherRadius, LevelRange of its formation level; a healer
+ *     first, never a 3rd one) and gathers again; a straggler is replaced before it is dropped. A band that cannot
+ *     get back to MinHuntSize within RecruitTimeoutSec dissolves; a player hunt that drops below MinHuntSize
+ *     before engaging is called off without a verdict (the prey gets no cooldown) and the band refills.
  *   - Life: dissolved after LifetimeMin..LifetimeMax minutes, when the leader is gone/changed map, after a
  *     3-minute wipe, below 3 members, or 5 minutes without a real player in its zone.
  *   - Notoriety (escalation): every real player has a tier T (0..MaxTier, table mod_bot_tactics_warband_notoriety,
  *     loaded once, written async). Surviving an engaged hunt (band wiped / dissolved / timed out / target got
  *     away alive) raises T by 1; being killed by the band lowers it by DeathTierLoss. A band that commits to a
- *     player with T > 0 is empowered before it arrives (one member per world tick, once per member per band):
+ *     player with T > 0 is empowered before it arrives (one member per world tick, once per member per band; it
+ *     never engages first while an alive member is still queued - the rest is done at once, and members that are
+ *     busy (in combat / teleporting) hold the band for at most 10 s):
  *     members below P.level + min(T * LevelPerTier, MaxLevelBonus <= 8) are raised to it - quietly, without
  *     Player::GiveLevel, so neither the bot's own level-up handler (teleport for level) nor the
  *     OnPlayerLevelChanged hooks (level-bracket reset, zone fill relocation) pull it out of the band - and their
@@ -51,7 +58,8 @@
  *     stealth and the stun chain may open on the focus during OpenerMs; "boost" is kept on.
  *     Switches: bt pvp is forced on for members by Warband.UseBtPvp (per-bot override), independent of
  *     BotTactics.Pvp.Enable; the band chain follows Team.CcChain, not the arena Pvp.Chain/KillWindow/HealerCc.Enable.
- *     Retreat when RetreatDead members (or the healer) are dead while the focus is above RetreatFocusPct, or the
+ *     Retreat when RetreatDead members are dead (or the healer is dead and the band's average HP is below
+ *     RetreatBandPct) while the focus is above RetreatFocusPct, or the
  *     band is below RetreatBandPct while the prey is above RetreatPreyPct. The plan reaches bt pvp on the map
  *     threads through BtTeam (Pvp/BtTeam.h: guid snapshot under a mutex).
  */
@@ -121,6 +129,8 @@ namespace
         bool enable = false;
         uint32 sweepMs = 5000;
         uint32 bandSize = 5;
+        uint32 minHuntSize = 5;          // members alive needed to start a hunt (MIN_BAND..bandSize)
+        uint32 recruitTimeoutSec = 180;  // an under-strength band that cannot refill within this dissolves
         uint32 minLevel = 10;
         uint32 levelRange = 3;
         float gatherRadius = 200.0f;
@@ -214,6 +224,8 @@ namespace
     constexpr float RESTEER_YARDS = 150.0f;
     constexpr float DROP_YARDS = 400.0f;
     constexpr uint32 MIN_BAND = 3;
+    constexpr uint64 EMPOWER_HOLD_MAX_MS = 10 * IN_MILLISECONDS;  // longest a hunt waits for busy members
+    constexpr uint64 EMPOWER_HOLD_GAVE_UP = ~uint64(0);
 
     std::unordered_set<uint32> ParseIdList(std::string const& csv)
     {
@@ -246,6 +258,10 @@ namespace
         c.enable = sConfigMgr->GetOption<bool>("BotTactics.Warband.Enable", false);
         c.sweepMs = std::max<uint32>(1000, sConfigMgr->GetOption<uint32>("BotTactics.Warband.SweepMs", 5000));
         c.bandSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.BandSize", 5), MIN_BAND, 5);
+        c.minHuntSize = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.MinHuntSize", c.bandSize),
+                                           MIN_BAND, c.bandSize);
+        c.recruitTimeoutSec =
+            std::max<uint32>(10, sConfigMgr->GetOption<uint32>("BotTactics.Warband.RecruitTimeoutSec", 180));
         c.minLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MinLevel", 10);
         c.levelRange = sConfigMgr->GetOption<uint32>("BotTactics.Warband.LevelRange", 3);
         c.gatherRadius = sConfigMgr->GetOption<float>("BotTactics.Warband.GatherRadius", 200.0f);
@@ -331,9 +347,10 @@ namespace
             g_enabled = cfg.enable;
         g_loaded = true;
         LOG_INFO("module",
-                 "[Warband] config: enable={} size={} levelRange={} formEvery={}s chance={}% maxBots={} maxBandsPerZone={} "
-                 "life={}-{}min huntRadius={} huntChance={}% bandVsBand={}% flagTarget={}",
-                 cfg.enable, cfg.bandSize, cfg.levelRange, cfg.formIntervalSec, cfg.formChancePct, cfg.maxBots,
+                 "[Warband] config: enable={} size={} minHunt={} recruitTimeout={}s levelRange={} formEvery={}s "
+                 "chance={}% maxBots={} maxBandsPerZone={} life={}-{}min huntRadius={} huntChance={}% bandVsBand={}% "
+                 "flagTarget={}",
+                 cfg.enable, cfg.bandSize, cfg.minHuntSize, cfg.recruitTimeoutSec, cfg.levelRange, cfg.formIntervalSec, cfg.formChancePct, cfg.maxBots,
                  cfg.maxBandsPerZone, cfg.lifetimeMin, cfg.lifetimeMax, cfg.huntRadius, cfg.huntChancePct,
                  cfg.bandVsBandPct, cfg.flagTarget);
         LOG_INFO("module", "[Warband] safe hub: enable={} radius={} yd cache={}ms grace={}ms defend={}ms",
@@ -391,6 +408,10 @@ namespace
         std::set<ObjectGuid> overridden;  // bt pvp overrides we set (undone on release)
         BandState state = BandState::Gathering;
         uint64 bornMs = 0;
+        uint8 baseLevel = 0;       // leader level at formation: recruits are taken within LevelRange of it
+        uint64 gatherStartMs = 0;  // Gathering since (formation or the last recruit)
+        uint64 shortSinceMs = 0;   // below MinHuntSize since (0 = at strength)
+        uint64 empowerHoldMs = 0;  // hunt held for pending empowerment since (0 = not holding)
         uint64 dieAtMs = 0;
         uint64 nextEvalMs = 0;
         uint64 restUntilMs = 0;
@@ -955,6 +976,48 @@ namespace
         }
     }
 
+    // Before a band engages: empower now every queued member of band b that is alive, in the world and out of
+    // combat (the queue normally finishes within a few world ticks of the commit; this closes the gap for good).
+    // Returns the number of queued jobs of b still left for alive members (in combat / teleporting).
+    uint32 FlushEmpowerFor(Band& b)
+    {
+        uint32 left = 0;
+        Player* leader = ObjectAccessor::FindPlayer(b.leader);
+        for (auto it = g_empowerQueue.begin(); it != g_empowerQueue.end();)
+        {
+            if (it->bandId != b.id)
+            {
+                ++it;
+                continue;
+            }
+            Player* p = ObjectAccessor::FindPlayer(it->guid);
+            bool member = std::find(b.members.begin(), b.members.end(), it->guid) != b.members.end();
+            if (!member || !p || !p->IsInWorld() || !p->GetSession() || p->GetSession()->IsLoggingOut())
+            {
+                it = g_empowerQueue.erase(it);
+                continue;
+            }
+            if (!p->IsAlive())  // dead members do not fight: they do not hold the band (queue retries them)
+            {
+                ++it;
+                continue;
+            }
+            if (p->IsInCombat() || p->IsBeingTeleported() || p->InBattleground())
+            {
+                ++left;
+                ++it;
+                continue;
+            }
+            EmpowerJob job = *it;
+            it = g_empowerQueue.erase(it);
+            std::string what = EmpowerMember(p, job.level, job.tier);
+            if (leader)
+                ApplyMemberAI(b, p, leader, false);
+            LOG_INFO("module", "[Warband] notoriety: #{} empowered (tier {}, before engaging): {}", b.id, job.tier, what);
+        }
+        return left;
+    }
+
     // ------------------------------------------------------------------------------------------------ dissolve
     void EndHunt(Band& b, std::string const& reason, bool success, bool judge = true);
 
@@ -1023,6 +1086,98 @@ namespace
     }
 
     // ------------------------------------------------------------------------------------------------ formation
+    char const* RoleName(Player* p) { return IsHealer(p) ? "healer" : IsTankish(p) ? "tank" : "dps"; }
+
+    // "Name lvl role" for the logs.
+    std::string MemberDesc(Player* p)
+    {
+        return Acore::StringFormat("{} {} {}", p->GetName(), p->GetLevel(), RoleName(p));
+    }
+
+    // Refill: add up to `want` idle random bots of the band's team near the leader (same map, within GatherRadius,
+    // level within LevelRange of the band's formation level), a healer first if it has none, never a 3rd healer.
+    // Adds them to the group and sets their AI, but does NOT touch b.members (the caller may be iterating it):
+    // returns the recruits for the caller to append.
+    std::vector<Player*> Recruit(Band& b, Player* leader, Group* grp, uint32 want)
+    {
+        std::vector<Player*> added;
+        uint32 room = cfg.maxBots > TotalMembers() ? cfg.maxBots - TotalMembers() : 0;
+        want = std::min(want, room);
+        if (!want || !leader->IsInWorld() || grp->IsFull())
+            return added;
+        uint8 base = b.baseLevel ? b.baseLevel : uint8(leader->GetLevel());
+        uint32 minLvl = base > cfg.levelRange ? base - cfg.levelRange : 1;
+        uint32 maxLvl = base + cfg.levelRange;
+
+        std::vector<Player*> cand;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || p == leader || p->GetMapId() != leader->GetMapId() || p->GetTeamId() != b.team)
+                continue;
+            if (p->GetLevel() < minLvl || p->GetLevel() > maxLvl || p->GetExactDist2d(leader) > cfg.gatherRadius)
+                continue;
+            if (IsIdleCandidate(p))
+                cand.push_back(p);
+        }
+        if (cand.empty())
+            return added;
+        std::sort(cand.begin(), cand.end(),
+                  [leader](Player* x, Player* y) { return leader->GetExactDist2d(x) < leader->GetExactDist2d(y); });
+
+        uint32 healers = 0;
+        for (ObjectGuid const& g : b.members)
+            if (Player* m = ObjectAccessor::FindPlayer(g))
+                healers += IsHealer(m) ? 1 : 0;
+
+        auto add = [&](Player* c)
+        {
+            if (grp->IsFull() || !grp->AddMember(c))
+                return false;
+            ApplyMemberAI(b, c, leader, true);
+            if (cfg.gatherTeleportYards > 0.0f && c->GetExactDist(leader) > cfg.gatherTeleportYards)
+                c->NearTeleportTo(leader->GetPositionX() + frand(-3.0f, 3.0f), leader->GetPositionY() + frand(-3.0f, 3.0f),
+                                  leader->GetPositionZ() + 0.5f, leader->GetOrientation());
+            healers += IsHealer(c) ? 1 : 0;
+            added.push_back(c);
+            return true;
+        };
+        auto taken = [&](Player* c) { return std::find(added.begin(), added.end(), c) != added.end(); };
+        // 1. a healer when the band has none
+        if (!healers)
+            for (Player* c : cand)
+                if (added.size() < want && IsHealer(c) && add(c))
+                    break;
+        // 2. non-healers, then 3. a 2nd healer only when nothing else is around
+        for (Player* c : cand)
+            if (added.size() < want && !taken(c) && !IsHealer(c))
+                add(c);
+        for (Player* c : cand)
+            if (added.size() < want && !taken(c) && IsHealer(c) && healers < 2)
+                add(c);
+        return added;
+    }
+
+    // Append recruits to the band, log them and send the band back to Gathering (the hunt waits for them).
+    void AdoptRecruits(Band& b, std::vector<Player*> const& recruits, char const* why)
+    {
+        if (recruits.empty())
+            return;
+        std::string names;
+        for (Player* p : recruits)
+        {
+            b.members.push_back(p->GetGUID());
+            if (!names.empty())
+                names += ", ";
+            names += MemberDesc(p);
+        }
+        RebuildMemberSet();
+        if (b.state == BandState::Roaming)
+            b.state = BandState::Gathering;
+        b.gatherStartMs = g_now;
+        LOG_INFO("module", "[Warband] #{} {} recruited {} ({}): {}, now {}/{} (hunts at {})", b.id, TeamName(b.team),
+                 uint32(recruits.size()), why, names, uint32(b.members.size()), cfg.bandSize, cfg.minHuntSize);
+    }
+
     // Build a band from candidates (all same team, same map). seedOrder: seeds tried in this order.
     bool FormBand(std::vector<Player*> const& candidates, std::vector<Player*> const& seedOrder, std::string const& why)
     {
@@ -1137,15 +1292,14 @@ namespace
             hi = std::max<uint32>(hi, p->GetLevel());
             if (!names.empty())
                 names += ", ";
-            names += p->GetName();
-            if (IsHealer(p))
-                names += "(H)";
-            else if (IsTankish(p))
-                names += "(T)";
+            names += MemberDesc(p);
         }
-        LOG_INFO("module", "[Warband] #{} {} formed in {} ({}), lvl {}-{}, life {} min, leader {}: {}", b.id,
-                 TeamName(b.team), ZoneName(b.zoneId), why, lo, hi, uint32((b.dieAtMs - g_now) / MINUTE / IN_MILLISECONDS),
-                 leader->GetName(), names);
+        b.baseLevel = uint8(leader->GetLevel());
+        b.gatherStartMs = g_now;
+        LOG_INFO("module", "[Warband] #{} {} formed in {} ({}), {}/{} members{}, lvl {}-{}, life {} min, leader {}: {}",
+                 b.id, TeamName(b.team), ZoneName(b.zoneId), why, uint32(b.members.size()), cfg.bandSize,
+                 b.members.size() < cfg.minHuntSize ? " (recruiting before it hunts)" : "", lo, hi,
+                 uint32((b.dieAtMs - g_now) / MINUTE / IN_MILLISECONDS), leader->GetName(), names);
         ++g_formedTotal;
         g_bands[b.id] = std::move(b);
         RebuildMemberSet();
@@ -1309,6 +1463,7 @@ namespace
         b.hubSinceMs = 0;
         b.hubHeld = false;
         b.preyStruckMs = 0;
+        b.empowerHoldMs = 0;
         g_playerCooldown[t->GetGUID().GetRawValue()] =
             g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
 
@@ -1465,6 +1620,18 @@ namespace
         Unit* lv = leader->GetVictim();
         if (!leader->IsAlive() || (lv && lv->IsPlayer()) || !LocationAllowed(leader))
             return;
+        // Strength gate (MinHuntSize): an under-strength band keeps recruiting (MaintainBand) instead of hunting
+        // (live 2026-11-08: a 3-bot band formed right after a restart and attacked the player at 3/5).
+        uint32 alive = 0;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+                alive += p->IsAlive() ? 1 : 0;
+        if (alive < cfg.minHuntSize)
+        {
+            Dbg(Acore::StringFormat("#{} holds the hunt: {} alive of {} members, needs {}", b.id, alive,
+                                    uint32(b.members.size()), cfg.minHuntSize));
+            return;
+        }
         float avg = BandAvgLevel(b);
 
         // (a) enemy real player
@@ -2241,8 +2408,8 @@ namespace
         }
     }
 
-    // Disengage when the fight is lost: 2+ dead (or the healer dead) while the focus is still healthy, or the
-    // band is low while the prey is not. Returns true when the band retreated (the hunt is over).
+    // Disengage when the fight is lost: RetreatDead+ dead (or the healer dead with the band below RetreatBandPct)
+    // while the focus is still healthy, or the band is low while the prey is not. Returns true when the band retreated (the hunt is over).
     bool TryRetreat(Band& b, Player* leader, std::vector<Player*> const& prey, std::vector<Player*> const& own,
                     Player* focus)
     {
@@ -2266,10 +2433,15 @@ namespace
             preyAvg += e->GetHealthPct();
         preyAvg = prey.empty() ? 0.0f : preyAvg / float(prey.size());
 
+        // Losses: RetreatDead members dead, or the healer dead AND the rest of the band already below RetreatBandPct
+        // average HP (live 2026-11-08: a band fled the moment its healer died, the other two at full HP). Either way
+        // only while the focus is still above RetreatFocusPct (no fleeing from a kill that is about to land).
+        bool const losses = dead >= cfg.team.retreatDead || (healerDead && bandAvg < cfg.team.retreatBandPct);
         std::string why;
-        if ((dead >= cfg.team.retreatDead || healerDead) && focusHp > cfg.team.retreatFocusPct)
-            why = Acore::StringFormat("{} dead{}, focus {} still at {:.0f}%", dead, healerDead ? " incl. the healer" : "",
-                                      focus ? focus->GetName() : "-", focusHp);
+        if (losses && focusHp > cfg.team.retreatFocusPct)
+            why = Acore::StringFormat("{} dead{}, band at {:.0f}%, focus {} still at {:.0f}%", dead,
+                                      healerDead ? " incl. the healer" : "", bandAvg, focus ? focus->GetName() : "-",
+                                      focusHp);
         else if (!prey.empty() && bandAvg < cfg.team.retreatBandPct && preyAvg > cfg.team.retreatPreyPct)
             why = Acore::StringFormat("band at {:.0f}% average vs prey at {:.0f}%", bandAvg, preyAvg);
         if (why.empty())
@@ -2697,6 +2869,54 @@ namespace
                     break;
             }
 
+        // Lost members on the way (dead / dropped) and fell below MinHuntSize before engaging: call it off without
+        // a verdict, let the band refill, and free the prey for the next hunt (no cooldown, no notoriety change).
+        if (!b.engaged && !b.forced && !b.targetPlayer.IsEmpty() && own.size() < cfg.minHuntSize)
+        {
+            ObjectGuid prey = b.targetPlayer;
+            EndHunt(b, Acore::StringFormat("called off: {} alive, needs {} to engage (refilling)", uint32(own.size()),
+                                           cfg.minHuntSize),
+                    false, false);
+            g_playerCooldown.erase(prey.GetRawValue());
+            return;
+        }
+
+        // Notoriety: the band never engages before its members are empowered. The queue normally finishes within a
+        // few world ticks of the commit; whatever is still queued is done now (alive, out of combat). Members that
+        // cannot be done yet (in combat / teleporting) hold the band for at most EMPOWER_HOLD_MAX_MS.
+        if (!b.engaged && !b.targetPlayer.IsEmpty() && b.empowerHoldMs != EMPOWER_HOLD_GAVE_UP &&
+            std::any_of(g_empowerQueue.begin(), g_empowerQueue.end(), [&b](EmpowerJob const& j) { return j.bandId == b.id; }))
+        {
+            uint32 left = FlushEmpowerFor(b);
+            if (left)
+            {
+                if (!b.empowerHoldMs)
+                {
+                    b.empowerHoldMs = g_now;
+                    if (leader->IsAlive() && !leader->IsInCombat())
+                    {
+                        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+                            ai->rpgInfo.ChangeToIdle();
+                        leader->StopMoving();
+                        leader->GetMotionMaster()->Clear();
+                    }
+                    LOG_INFO("module", "[Warband] #{} {} holds {:.0f} yd from {}: {} member(s) still to empower", b.id,
+                             TeamName(b.team), dist, tp->GetName(), left);
+                }
+                if (g_now - b.empowerHoldMs < EMPOWER_HOLD_MAX_MS)
+                    return;
+                b.empowerHoldMs = EMPOWER_HOLD_GAVE_UP;
+                b.lastSteerMs = 0;
+                LOG_INFO("module", "[Warband] #{} {} goes on with {} member(s) not yet empowered (busy for {} s)", b.id,
+                         TeamName(b.team), left, EMPOWER_HOLD_MAX_MS / IN_MILLISECONDS);
+            }
+            else if (b.empowerHoldMs)
+            {
+                b.empowerHoldMs = 0;
+                b.lastSteerMs = 0;  // steer again right away
+            }
+        }
+
         // Regroup: stop short of the prey until the band is together (or REGROUP_MAX_MS passed), then go in as one.
         if (!b.engaged && !b.regrouped && dist <= REGROUP_YARDS && leader->IsAlive() && !leader->IsInCombat())
         {
@@ -2814,6 +3034,7 @@ namespace
         // Members: drop the ones that left / strayed; re-apply AI tweaks.
         uint32 alive = 0, gathered = 0;
         std::vector<ObjectGuid> keep;
+        std::vector<Player*> recruits;
         for (ObjectGuid const& g : b.members)
         {
             Player* p = ObjectAccessor::FindPlayer(g);
@@ -2826,8 +3047,16 @@ namespace
             if (p != leader && (p->GetMapId() != leader->GetMapId() ||
                                 (p->IsAlive() && leader->IsAlive() && p->GetExactDist(leader) > DROP_YARDS)))
             {
-                if (grp->GetMembersCount() <= MIN_BAND)  // removing would auto-disband the group
-                    return Dissolve(id, Acore::StringFormat("member {} strayed, too few left", p->GetName())), false;
+                // Removing would leave fewer than MIN_BAND: try to recruit a replacement first (not mid-hunt).
+                if (grp->GetMembersCount() <= MIN_BAND && b.state != BandState::Hunting)
+                {
+                    std::vector<Player*> r = Recruit(b, leader, grp, 1);
+                    recruits.insert(recruits.end(), r.begin(), r.end());
+                }
+                if (grp->GetMembersCount() <= MIN_BAND)
+                    return Dissolve(id, Acore::StringFormat("member {} strayed, too few left and no recruit nearby",
+                                                            p->GetName())),
+                           false;
                 grp->RemoveMember(g);
                 ReleaseMember(b, g, p);
                 Dbg(Acore::StringFormat("#{} dropped {} (too far from the leader)", b.id, p->GetName()));
@@ -2847,8 +3076,35 @@ namespace
         }
         b.members.swap(keep);
         RebuildMemberSet();
+        if (!recruits.empty())
+            AdoptRecruits(b, recruits, "replacing a straggler");
         if (b.members.size() < MIN_BAND)
             return Dissolve(id, "fewer than 3 members"), false;
+
+        // Refill (BotTactics.Warband.MinHuntSize / RecruitTimeoutSec): a band below BandSize recruits idle bots near
+        // its leader while it is not hunting; below MinHuntSize it does not hunt, and it dissolves when it cannot get
+        // back to MinHuntSize within RecruitTimeoutSec.
+        if (b.state == BandState::Gathering || b.state == BandState::Roaming)
+        {
+            if (b.members.size() < cfg.bandSize)
+                AdoptRecruits(b, Recruit(b, leader, grp, cfg.bandSize - uint32(b.members.size())), "refill");
+            if (b.members.size() < cfg.minHuntSize)
+            {
+                if (!b.shortSinceMs)
+                    b.shortSinceMs = g_now;
+                else if (g_now - b.shortSinceMs > uint64(cfg.recruitTimeoutSec) * IN_MILLISECONDS)
+                    return Dissolve(id, Acore::StringFormat("could not recruit to {} members in {} s (has {})",
+                                                            cfg.minHuntSize, cfg.recruitTimeoutSec,
+                                                            uint32(b.members.size()))),
+                           false;
+            }
+            else if (b.shortSinceMs)
+            {
+                b.shortSinceMs = 0;
+                LOG_INFO("module", "[Warband] #{} {} at hunting strength: {}/{} members", b.id, TeamName(b.team),
+                         uint32(b.members.size()), cfg.bandSize);
+            }
+        }
 
         if (alive == 0)
         {
@@ -2883,7 +3139,7 @@ namespace
         switch (b.state)
         {
             case BandState::Gathering:
-                if (gathered >= alive || g_now - b.bornMs > GATHER_MAX_MS)
+                if (b.gatherStartMs != g_now && (gathered >= alive || g_now - b.gatherStartMs > GATHER_MAX_MS))
                 {
                     b.state = BandState::Roaming;
                     Dbg(Acore::StringFormat("#{} gathered ({}/{})", b.id, gathered, alive));

@@ -537,6 +537,17 @@ BotTactics.Warband.MinLevel = 10
 BotTactics.Warband.LevelRange = 3
 BotTactics.Warband.GatherRadius = 200
 
+#    BotTactics.Warband.MinHuntSize / RecruitTimeoutSec
+#        A band hunts (a player or another band) only with at least MinHuntSize members alive (3..BandSize,
+#        default = BandSize; BandSize - 1 lets a band go one short). While it is not hunting, a band below
+#        BandSize recruits idle bots near its leader (same rules as formation: GatherRadius, LevelRange of the
+#        leader's level at formation, a healer first) and gathers again before hunting; a straggler is replaced
+#        before it is dropped. A band that cannot get back to MinHuntSize within RecruitTimeoutSec seconds
+#        dissolves. A player hunt that falls below MinHuntSize before the band engages is called off (no
+#        notoriety change, the player is free for the next band) and the band refills.
+BotTactics.Warband.MinHuntSize = 5
+BotTactics.Warband.RecruitTimeoutSec = 180
+
 #    BotTactics.Warband.GatherTeleportYards
 #        Members farther than this from the leader at formation are teleported next to it. 0 = never.
 BotTactics.Warband.GatherTeleportYards = 0
@@ -662,8 +673,9 @@ BotTactics.Warband.Notoriety.DeathTierLoss = 1
 #        - Opener: on engage rogues (Stealth) and cat druids (Prowl) go stealthed and open from stealth; for
 #          OpenerMs the stun chain may start on the focus at any HP.
 #        - Boost: keep the class "boost" strategy (offensive cooldowns on a player target) on for members.
-#        - Retreat: after RetreatMinFightMs, when RetreatDead members (or the band healer) are dead and the focus
-#          is above RetreatFocusPct HP, or the band's average HP is below RetreatBandPct while the prey's is above
+#        - Retreat: after RetreatMinFightMs, when RetreatDead members are dead (or the band healer is dead AND the
+#          alive members' average HP is below RetreatBandPct; a dead healer alone no longer sends a healthy band
+#          away) and the focus is above RetreatFocusPct HP, or the band's average HP is below RetreatBandPct while the prey's is above
 #          RetreatPreyPct: the band stops attacking, the leader runs RetreatYards away from the prey, the band
 #          counts as a defeat (the player's notoriety rises: he survived; see DissolveOnOutcome).
 #          Logged as "[Warband] #N ... retreats (...)".
