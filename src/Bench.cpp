@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - self-test bench: bot vs bot duels with metrics.
  *
- *   .bench duel <class[:tab]> <class[:tab]> [rounds=10] [season=1] [pvpMask] [lanes=1]
+ *   .bench duel <class[:tab[p]]> <class[:tab[p]]> [rounds=10] [season=1] [pvpMask] [lanes=1]
  *   .bench arena ...   (arena bench, ArenaBench.cpp; status/stop cover it, one bench at a time)
  *   .bench status
  *   .bench telemetry on|off|status   (PvP behaviour telemetry, PvpTelemetry.cpp)
@@ -41,6 +41,7 @@
 #include "ArenaBench.h"
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "PremadeSpec.h"
 #include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
@@ -77,9 +78,56 @@ namespace
     struct SideSpec
     {
         uint8 cls = 0;
-        uint8 tab = 0;
+        uint8 tab = 0;      // talent tree (gear, labels)
+        uint8 premade = 0;  // playerbots premade build index for InitTalentsBySpecNo
+        bool pvp = false;   // "p" suffix resolved to a PvP premade
         std::string name;
+
+        // "hunter:1" / "hunter:1p" (CSV, telemetry, logs)
+        std::string Label() const { return name + ":" + std::to_string(tab) + (pvp ? "p" : ""); }
+        // "hunter1" / "hunter1p" (file names)
+        std::string FileTag() const { return name + std::to_string(tab) + (pvp ? "p" : ""); }
     };
+
+    // Parses "<tab>[p]" or "p" after the colon (tab -1 = class default). False on bad syntax.
+    bool ParseTabSuffix(std::string t, int& tab, bool& pvp)
+    {
+        tab = -1;
+        pvp = false;
+        if (!t.empty() && t.back() == 'p')
+        {
+            pvp = true;
+            t.pop_back();
+        }
+        if (t.empty())
+            return pvp;
+        if (t.size() != 1 || t[0] < '0' || t[0] > '2')
+            return false;
+        tab = t[0] - '0';
+        return true;
+    }
+
+    // Sets out.premade: the tree's PvE build (index = tree) or, for "p", its PvP build. Falls back
+    // to the PvE build with a warning when the config has no PvP build for the tree.
+    void ResolvePremade(SideSpec& out, bool wantPvp)
+    {
+        out.premade = out.tab;
+        out.pvp = false;
+        if (!wantPvp)
+            return;
+        std::string how;
+        int n = BotTacticsPremade::ResolvePvpPremade(out.cls, out.tab, &how);
+        if (n < 0)
+        {
+            LOG_WARN("module", "[Bench] {}:{}p: no PvP premade found for this tree, using PvE premade {} '{}'",
+                     out.name, uint32(out.tab), uint32(out.tab), BotTacticsPremade::Name(out.cls, out.tab));
+            return;
+        }
+        out.premade = uint8(n);
+        out.pvp = true;
+        LOG_INFO("module", "[Bench] {}:{}p -> premade {} '{}' (by {})", out.name, uint32(out.tab), n,
+                 BotTacticsPremade::Name(out.cls, uint32(n)), how);
+    }
 
     struct SideStats
     {
@@ -223,13 +271,12 @@ namespace
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
         std::string clsName = s;
         int tab = -1;
+        bool pvp = false;
         if (size_t colon = s.find(':'); colon != std::string::npos)
         {
             clsName = s.substr(0, colon);
-            std::string t = s.substr(colon + 1);
-            if (t.empty() || t.size() > 1 || t[0] < '0' || t[0] > '2')
+            if (!ParseTabSuffix(s.substr(colon + 1), tab, pvp))
                 return false;
-            tab = t[0] - '0';
         }
         for (ClassDef const& d : CLASS_DEFS)
         {
@@ -238,6 +285,7 @@ namespace
                 out.cls = d.cls;
                 out.tab = tab >= 0 ? uint8(tab) : d.defaultTab;
                 out.name = d.name;
+                ResolvePremade(out, pvp);
                 return true;
             }
         }
@@ -329,8 +377,7 @@ namespace
     {
         std::ostringstream out;
         uint32 n = g.round ? g.round : 1;
-        out << why << " | pvp mask " << g.pvpMask << " | " << g.spec[0].name << ":" << uint32(g.spec[0].tab) << " vs " << g.spec[1].name << ":"
-            << uint32(g.spec[1].tab) << " | rounds " << g.round << " | wins A " << g.wins[0] << " B " << g.wins[1]
+        out << why << " | pvp mask " << g.pvpMask << " | " << g.spec[0].Label() << " vs " << g.spec[1].Label() << " | rounds " << g.round << " | wins A " << g.wins[0] << " B " << g.wins[1]
             << " draws " << g.draws << " nostart " << g.noStart << " | avg dur " << (g.sumDurMs / n / 1000.0)
             << "s | avg dmg A " << g.sumDmg[0] / n << " B " << g.sumDmg[1] / n << " | avg heal A " << g.sumHeal[0] / n
             << " B " << g.sumHeal[1] / n << " | interrupts A " << g.sumInt[0] << " B " << g.sumInt[1] << " | cc A "
@@ -404,8 +451,8 @@ namespace
         Lane& L = g.lanes[l];
         LaneShared& sh = g_lanes[l];
         float hp[2] = {a ? a->GetHealthPct() : 0.f, b ? b->GetHealthPct() : 0.f};
-        g.csv << (g.round + 1) << "," << (l + 1) << "," << g.spec[0].name << ":" << uint32(g.spec[0].tab) << ","
-              << g.spec[1].name << ":" << uint32(g.spec[1].tab) << "," << result << "," << sh.endType.load() << ","
+        g.csv << (g.round + 1) << "," << (l + 1) << "," << g.spec[0].Label() << ","
+              << g.spec[1].Label() << "," << result << "," << sh.endType.load() << ","
               << durMs;
         for (int s = 0; s < 2; ++s)
         {
@@ -480,12 +527,13 @@ namespace
                 {
                     PlayerbotFactory factory(f[s], 80, ITEM_QUALITY_EPIC, 0);
                     factory.Randomize(false);
-                    PlayerbotFactory::InitTalentsBySpecNo(f[s], g.spec[s].tab, true);
+                    PlayerbotFactory::InitTalentsBySpecNo(f[s], g.spec[s].premade, true);
                     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(f[s]))
                         ai->ResetStrategies(false);
                     bool geared = ArenaRosterGear::EquipSeason(f[s], g.spec[s].tab, ArenaSeason(g.season));
-                    Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].name + ":" +
-                        std::to_string(g.spec[s].tab) + ") level " + std::to_string(f[s]->GetLevel()) + ", ilvl " +
+                    Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].Label() + ", premade " +
+                        std::to_string(g.spec[s].premade) + " '" + BotTacticsPremade::Name(g.spec[s].cls, g.spec[s].premade) +
+                        "') level " + std::to_string(f[s]->GetLevel()) + ", ilvl " +
                         std::to_string(uint32(f[s]->GetAverageItemLevel())) + (geared ? "" : " (season set incomplete)"));
                 }
                 L.st = St::Setup;
@@ -568,8 +616,8 @@ namespace
                     sh.stats[1].Reset();
                     sh.live = true;
                     PvpTelemetry::MatchStart(
-                        l, {{L.guid[0], g.spec[0].name + ":" + std::to_string(g.spec[0].tab), 'A'},
-                            {L.guid[1], g.spec[1].name + ":" + std::to_string(g.spec[1].tab), 'B'}});
+                        l, {{L.guid[0], g.spec[0].Label(), 'A'},
+                            {L.guid[1], g.spec[1].Label(), 'B'}});
                     L.tries = 0;
                     L.st = St::Fight;
                     L.stMs = 0;
@@ -695,8 +743,9 @@ namespace
         SideSpec s[2];
         if (!ParseSide(sa, s[0]) || !ParseSide(sb, s[1]))
         {
-            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
-                                    "[lanes 1-10]. Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2.");
+            handler->SendSysMessage("Usage: .bench duel <class[:tab[p]]> <class[:tab[p]]> [rounds] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
+                                    "[lanes 1-10]. Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
+                                    "p suffix = that tree's PvP premade talents, e.g. hunter:1p.");
             return false;
         }
         if (lanes < 1 || lanes > MAX_LANES)
@@ -742,8 +791,7 @@ namespace
         std::string dir = sConfigMgr->GetOption<std::string>("LogsDir", ".");
         if (dir.empty())
             dir = ".";
-        g.csvPath = dir + "/bench_" + stamp + "_" + s[0].name + std::to_string(s[0].tab) + "_vs_" + s[1].name +
-                    std::to_string(s[1].tab) + ".csv";
+        g.csvPath = dir + "/bench_" + stamp + "_" + s[0].FileTag() + "_vs_" + s[1].FileTag() + ".csv";
         g.csv.open(g.csvPath, std::ios::out | std::ios::trunc);
         g.csv << "round,lane,A,B,result,end_type,duration_ms,"
                  "A_dmg,A_heal,A_casts,A_interrupts,A_cc,A_trinket,A_hp_end,"
@@ -785,8 +833,7 @@ namespace
         g.running = true;
         PvpTelemetry::RunStart("duel", g.csvPath);
 
-        std::string msg = "Bench started: " + s[0].name + ":" + std::to_string(s[0].tab) + " vs " + s[1].name + ":" +
-                          std::to_string(s[1].tab) + " (guids A/B per lane: " + pairs + "), " +
+        std::string msg = "Bench started: " + s[0].Label() + " vs " + s[1].Label() + " (guids A/B per lane: " + pairs + "), " +
                           std::to_string(g.rounds) + " rounds, season " + std::to_string(g.season) + ", " +
                           std::to_string(lanes) + " lane(s). CSV: " + g.csvPath;
         handler->SendSysMessage(msg);
@@ -844,8 +891,7 @@ public:
         std::ostringstream out;
         out << "Bench: " << (g.running ? "running" : "idle");
         if (g.running)
-            out << " | " << g.spec[0].name << ":" << uint32(g.spec[0].tab) << " vs " << g.spec[1].name << ":"
-                << uint32(g.spec[1].tab) << " | round " << g.round << "/" << g.rounds << " (claimed " << g.claimed
+            out << " | " << g.spec[0].Label() << " vs " << g.spec[1].Label() << " | round " << g.round << "/" << g.rounds << " (claimed " << g.claimed
                 << ") | wins A " << g.wins[0] << " B " << g.wins[1] << " draws " << g.draws << " | lanes "
                 << g.laneCount << " | " << g.csvPath;
         handler->SendSysMessage(out.str());

@@ -3,7 +3,9 @@
  *
  *   .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-15] [na|bem|rol|any]
  *                [lanes=N]
- *       team = comma list of class[:tab], one entry per player, e.g. rogue:0,priest:0
+ *       team = comma list of class[:tab[p]], one entry per player, e.g. rogue:0,priest:0
+ *       "p" after the tab = that tree's PvP premade build (playerbots.conf "<tree> pvp", PremadeSpec.h),
+ *       e.g. hunter:1p, priest:0p, dk:2p; without it the tree's PvE premade (index = tab) is used
  *       lanes=N (1-8, also "lanes N"): N independent team pairs play at the same time
  *   .bench status / .bench stop   (shared with the duel bench, Bench.cpp)
  *
@@ -64,6 +66,7 @@
 
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
+#include "PremadeSpec.h"
 #include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotFactory.h"
@@ -102,9 +105,56 @@ namespace
     struct SideSpec
     {
         uint8 cls = 0;
-        uint8 tab = 0;
+        uint8 tab = 0;      // talent tree (gear, labels)
+        uint8 premade = 0;  // playerbots premade build index for InitTalentsBySpecNo
+        bool pvp = false;   // "p" suffix resolved to a PvP premade
         std::string name;
+
+        // "hunter:1" / "hunter:1p" (CSV, telemetry, logs)
+        std::string Label() const { return name + ":" + std::to_string(tab) + (pvp ? "p" : ""); }
+        // "hunter1" / "hunter1p" (file names)
+        std::string FileTag() const { return name + std::to_string(tab) + (pvp ? "p" : ""); }
     };
+
+    // Parses "<tab>[p]" or "p" after the colon (tab -1 = class default). False on bad syntax.
+    bool ParseTabSuffix(std::string t, int& tab, bool& pvp)
+    {
+        tab = -1;
+        pvp = false;
+        if (!t.empty() && t.back() == 'p')
+        {
+            pvp = true;
+            t.pop_back();
+        }
+        if (t.empty())
+            return pvp;
+        if (t.size() != 1 || t[0] < '0' || t[0] > '2')
+            return false;
+        tab = t[0] - '0';
+        return true;
+    }
+
+    // Sets out.premade: the tree's PvE build (index = tree) or, for "p", its PvP build. Falls back
+    // to the PvE build with a warning when the config has no PvP build for the tree.
+    void ResolvePremade(SideSpec& out, bool wantPvp)
+    {
+        out.premade = out.tab;
+        out.pvp = false;
+        if (!wantPvp)
+            return;
+        std::string how;
+        int n = BotTacticsPremade::ResolvePvpPremade(out.cls, out.tab, &how);
+        if (n < 0)
+        {
+            LOG_WARN("module", "[Bench] {}:{}p: no PvP premade found for this tree, using PvE premade {} '{}'",
+                     out.name, uint32(out.tab), uint32(out.tab), BotTacticsPremade::Name(out.cls, out.tab));
+            return;
+        }
+        out.premade = uint8(n);
+        out.pvp = true;
+        LOG_INFO("module", "[Bench] {}:{}p -> premade {} '{}' (by {})", out.name, uint32(out.tab), n,
+                 BotTacticsPremade::Name(out.cls, uint32(n)), how);
+    }
 
     // Same counting as the duel bench.
     constexpr uint64 CC_MECHANIC_MASK =
@@ -350,13 +400,12 @@ namespace
         std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
         std::string clsName = s;
         int tab = -1;
+        bool pvp = false;
         if (size_t colon = s.find(':'); colon != std::string::npos)
         {
             clsName = s.substr(0, colon);
-            std::string t = s.substr(colon + 1);
-            if (t.size() != 1 || t[0] < '0' || t[0] > '2')
+            if (!ParseTabSuffix(s.substr(colon + 1), tab, pvp))
                 return false;
-            tab = t[0] - '0';
         }
         for (ClassDef const& d : CLASS_DEFS)
         {
@@ -365,6 +414,7 @@ namespace
                 out.cls = d.cls;
                 out.tab = tab >= 0 ? uint8(tab) : d.defaultTab;
                 out.name = d.name;
+                ResolvePremade(out, pvp);
                 return true;
             }
         }
@@ -408,7 +458,7 @@ namespace
         {
             if (i)
                 out += "+";
-            out += g.spec[side][i].name + ":" + std::to_string(g.spec[side][i].tab);
+            out += g.spec[side][i].Label();
         }
         return out;
     }
@@ -891,7 +941,7 @@ namespace
                 if (L.guid[s][i].GetRawValue() == fdRaw)
                 {
                     fdSide = s == 0 ? "A" : "B";
-                    fdClass = g.spec[s][i].name + ":" + std::to_string(g.spec[s][i].tab);
+                    fdClass = g.spec[s][i].Label();
                     fdMs = sh.firstDeathMs.load();
                 }
             });
@@ -1043,7 +1093,7 @@ namespace
         SideSpec const& sp = g.spec[s][i];
         PlayerbotFactory factory(p, 80, ITEM_QUALITY_EPIC, 0);
         factory.Randomize(false);
-        PlayerbotFactory::InitTalentsBySpecNo(p, sp.tab, true);
+        PlayerbotFactory::InitTalentsBySpecNo(p, sp.premade, true);
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->ResetStrategies(false);
         bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
@@ -1051,7 +1101,8 @@ namespace
         std::string note = (g.laneCount > 1 ? "L" + std::to_string(L.idx + 1) + " " : std::string()) +
                            std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
                            std::to_string(p->GetGUID().GetCounter()) + " race " + std::to_string(p->getRace()) + " " +
-                           sp.name + ":" + std::to_string(sp.tab) + " level " + std::to_string(p->GetLevel()) +
+                           sp.Label() + " premade " + std::to_string(sp.premade) + " '" +
+                           BotTacticsPremade::Name(sp.cls, sp.premade) + "' level " + std::to_string(p->GetLevel()) +
                            " ilvl " + std::to_string(uint32(p->GetAverageItemLevel())) + " sharpness " +
                            std::to_string(sharp) + (geared ? "" : " (season set incomplete)");
         g.botNotes.push_back(note);
@@ -1493,7 +1544,7 @@ namespace
                     {
                         std::vector<PvpTelemetry::BotDesc> bots;
                         ForEachSlot([&](int s, uint32 i) {
-                            bots.push_back({L.guid[s][i], g.spec[s][i].name + ":" + std::to_string(g.spec[s][i].tab),
+                            bots.push_back({L.guid[s][i], g.spec[s][i].Label(),
                                             s == 0 ? 'A' : 'B'});
                         });
                         PvpTelemetry::MatchStart(L.idx, bots);
@@ -1561,9 +1612,10 @@ namespace
     std::string Usage()
     {
         return "Usage: .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
-               "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab], "
-               "one per player, e.g. rogue:0,priest:0. "
-               "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2. "
+               "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab[p]], "
+               "one per player, e.g. rogue:0,priest:0 or rogue:0p,priest:0p. "
+               "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
+               "p suffix = that tree's PvP premade talents (default: PvE premade). "
                "Team A = Alliance pool, team B = Horde pool. lanes=N runs N team pairs in parallel (distinct bots).";
     }
 
@@ -1779,7 +1831,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     auto fileComp = [&](int s) {
         std::string out;
         for (uint32 i = 0; i < arenaType; ++i)
-            out += (i ? "-" : "") + spec[s][i].name + std::to_string(spec[s][i].tab);
+            out += (i ? "-" : "") + spec[s][i].FileTag();
         return out;
     };
     g.csvPath = dir + "/bench_arena_" + stamp + "_" + std::to_string(arenaType) + "v" + std::to_string(arenaType) +
@@ -1879,8 +1931,7 @@ void ArenaBench::Status(ChatHandler* handler)
         ForEachSlot([&](int s, uint32 i) {
             std::ostringstream ln;
             Player* p = Bot(L, s, i);
-            ln << "  " << (s == 0 ? "A" : "B") << (i + 1) << " " << g.spec[s][i].name << ":"
-               << uint32(g.spec[s][i].tab) << " guid " << L.guid[s][i].GetCounter();
+            ln << "  " << (s == 0 ? "A" : "B") << (i + 1) << " " << g.spec[s][i].Label() << " guid " << L.guid[s][i].GetCounter();
             if (p)
                 ln << " " << p->GetName() << " map " << p->GetMapId() << " bg " << p->GetBattlegroundId()
                    << (p->IsAlive() ? "" : " dead") << (p->IsInCombat() ? " combat" : "");
