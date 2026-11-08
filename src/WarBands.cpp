@@ -103,6 +103,7 @@
 #include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
+#include "PvpLoadout.h"
 #include "RandomPlayerbotMgr.h"
 #include "SafeHub.h"
 #include "TravelMgr.h"
@@ -965,6 +966,7 @@ namespace
             else
                 ai->ChangeStrategy("-lfg,-bg", BOT_STATE_NON_COMBAT);
             ai->Reset();
+            PvpLoadout::Track(p, "warband");  // PvP talents + glyphs while in the band (BotTactics.PvpLoadout)
         }
         else
         {
@@ -1008,6 +1010,7 @@ namespace
             ai->SetMaster(nullptr);
         ai->rpgInfo.ChangeToIdle();
         ai->ResetStrategies();
+        PvpLoadout::Track(p, "warband release");  // PvE talents back once nothing else needs PvP
     }
 
     void FlagPlayer(Player* p)
@@ -1084,6 +1087,9 @@ namespace
     // re-roll the gear with the random-bot ilvl ceiling raised by tier * IlvlPerTier. Returns a log fragment.
     std::string EmpowerMember(Player* p, uint8 targetLevel, uint32 tier)
     {
+        // A new member still on its PvE talents switches first: the talent refill and the gear roll below then work
+        // on the PvP talent group (resilience-weighted gear, PlayerbotFactory IsSpecPvp).
+        PvpLoadout::SwitchIfNeeded(p, "warband");
         uint32 oldLevel = p->GetLevel();
         float oldIlvl = AvgEquippedIlvl(p);
         bool raised = false;
@@ -1094,7 +1100,9 @@ namespace
             PlayerbotFactory factory(p, targetLevel);
             factory.InitClassSpells();
             factory.InitAvailableSpells();
-            factory.InitTalentsTree(true, true, true);  // same as AutoMaintenanceOnLevelupAction::AutoPickTalents
+            // same as AutoMaintenanceOnLevelupAction::AutoPickTalents (the PvP talent group keeps its PvP premade)
+            if (!PlayerbotFactory::RefillPvpSpecTalents(p))
+                factory.InitTalentsTree(true, true, true);
             factory.InitPetTalents();
         }
 
@@ -4152,6 +4160,8 @@ public:
 
 void AddSC_bot_tactics_warbands()
 {
+    // PvpLoadout: band members want their PvP talent group (tick, world thread).
+    PvpLoadout::WarbandMember() = [](ObjectGuid g) { return g_memberSet.count(g.GetRawValue()) > 0; };
     new BotTacticsWarbandWorld();
     new BotTacticsWarbandObserver();
     new BotTacticsSafeHubPlayer();

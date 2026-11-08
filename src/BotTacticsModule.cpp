@@ -9,6 +9,7 @@
  */
 
 #include "BotTactics.h"
+#include "PvpLoadout.h"
 #include "Pvp/BtPvp.h"
 #include "Pvp/BtTeam.h"
 
@@ -307,7 +308,11 @@ class BotTacticsWorld : public WorldScript
 public:
     BotTacticsWorld() : WorldScript("BotTacticsWorld", {WORLDHOOK_ON_UPDATE, WORLDHOOK_ON_AFTER_CONFIG_LOAD}) {}
 
-    void OnAfterConfigLoad(bool /*reload*/) override { LoadSettings(); }
+    void OnAfterConfigLoad(bool /*reload*/) override
+    {
+        LoadSettings();
+        PvpLoadout::LoadConfig();
+    }
 
     void OnUpdate(uint32 diff) override
     {
@@ -315,6 +320,8 @@ public:
         {
             _registered = true;
             LoadSettings();  // OnAfterConfigLoad at startup can fire before this script exists
+            PvpLoadout::LoadConfig();
+            PlayerbotFactory::beforeRespecHook = &PvpLoadout::BeforeRespec;
             ArenaKillTargetValue::targetModeHook = &ArenaTargetModeHook;
             RegisterClass<WarriorAiObjectContext>();
             RegisterClass<PaladinAiObjectContext>();
@@ -333,11 +340,18 @@ public:
             return;
         _sweepMs = 0;
         Sweep();
+        PvpLoadout::Tick();
+        if (++_designatedSweeps >= 30)
+        {
+            _designatedSweeps = 0;
+            PvpLoadout::SweepDesignated();
+        }
     }
 
 private:
     bool _registered = false;
     uint32 _sweepMs = 0;
+    uint32 _designatedSweeps = 0;
 };
 
 class BotTacticsCommand : public CommandScript
@@ -350,6 +364,7 @@ public:
         static ChatCommandTable btTable = {
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
+            {"pvploadout", HandlePvpLoadout, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"bt", btTable},
@@ -384,10 +399,97 @@ public:
                  uint32(g_overrides.size()));
         return true;
     }
+
+    // .bt pvploadout <bot> [status|pvp|pve|auto]: the bot's talent groups; pvp / pve hold that mode for 10 minutes
+    // (switched by the next tick, out of combat), auto returns to the normal rules.
+    static bool HandlePvpLoadout(ChatHandler* handler, std::string name, Optional<std::string> what)
+    {
+        Player* bot = ObjectAccessor::FindPlayerByName(name, false);
+        if (!bot)
+        {
+            handler->SendSysMessage("Usage: .bt pvploadout <bot name> [status|pvp|pve|auto] (bot must be online)");
+            return false;
+        }
+        std::string const w = what ? *what : "status";
+        if (w == "pvp" || w == "pve" || w == "auto")
+        {
+            PvpLoadout::SetManual(bot, w == "auto" ? -1 : (w == "pvp" ? 1 : 0));
+            handler->PSendSysMessage("{}: {} requested (applied by the next tick, out of combat).", bot->GetName(), w);
+            return true;
+        }
+        uint8 const cls = bot->getClass();
+        uint32 const stored = sRandomPlayerbotMgr.GetValue(bot->GetGUID().GetCounter(), "specNo");
+        // Settings only for bots with a second group (GetPlayerSetting creates missing entries).
+        bool const dual = bot->GetSpecsCount() > 1;
+        auto setting = [bot, dual](uint8 idx)
+        { return dual ? bot->GetPlayerSetting(PlayerbotFactory::PVP_SPEC_SETTING, idx).value : 0; };
+        uint32 const pvp = setting(PlayerbotFactory::PVP_SET_PREMADE);
+        std::string const pveName = stored ? BotTacticsPremade::Name(cls, stored - 1) : std::string("?");
+        std::string const pvpName = pvp ? BotTacticsPremade::Name(cls, pvp - 1) : std::string("none");
+        handler->PSendSysMessage(
+            "{} lvl {}: talent groups {} active {} -> mode {} | group 1 premade {} '{}' (built at lvl {}, tree {}) | "
+            "group 0 premade {} '{}' | active talents {} glyphs [{}] | eligible {} pinned {} need {}",
+            bot->GetName(), bot->GetLevel(), bot->GetSpecsCount(), bot->GetActiveSpec() + 1,
+            PvpLoadout::ModeName(PvpLoadout::Current(bot)), int32(pvp) - 1, pvpName,
+            setting(PlayerbotFactory::PVP_SET_LEVEL), int32(setting(PlayerbotFactory::PVP_SET_TREE)) - 1,
+            int32(stored) - 1, pveName, PvpLoadout::PointsText(bot), PvpLoadout::GlyphText(bot),
+            PvpLoadout::Eligible(bot), PvpLoadout::Pinned(bot->GetGUID()),
+            PvpLoadout::NeedReason(bot) ? PvpLoadout::NeedReason(bot) : "none");
+        return true;
+    }
+};
+
+// PvP loadout triggers (PvpLoadout.h): queue joins and logins are tracked, battleground / arena entry switches at once.
+class BotTacticsPvpLoadoutPlayer : public PlayerScript
+{
+public:
+    BotTacticsPvpLoadoutPlayer()
+        : PlayerScript("BotTacticsPvpLoadoutPlayer",
+                       {PLAYERHOOK_ON_LOGIN, PLAYERHOOK_ON_PLAYER_JOIN_BG, PLAYERHOOK_ON_PLAYER_JOIN_ARENA})
+    {
+    }
+
+    void OnPlayerLogin(Player* player) override { PvpLoadout::OnLogin(player); }
+
+    void OnPlayerJoinBG(Player* player) override
+    {
+        if (PvpLoadout::Cfg().triggerBg && PvpLoadout::Eligible(player))
+            PvpLoadout::Track(player, "bg queue");
+    }
+
+    void OnPlayerJoinArena(Player* player) override
+    {
+        if (PvpLoadout::Cfg().triggerArena && PvpLoadout::Eligible(player))
+            PvpLoadout::Track(player, "arena queue");
+    }
+};
+
+class BotTacticsPvpLoadoutBg : public AllBattlegroundScript
+{
+public:
+    BotTacticsPvpLoadoutBg()
+        : AllBattlegroundScript("BotTacticsPvpLoadoutBg", {ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_BEFORE_ADD_PLAYER,
+                                                           ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_REMOVE_PLAYER_AT_LEAVE})
+    {
+    }
+
+    // Map thread of the entering bot.
+    void OnBattlegroundBeforeAddPlayer(Battleground* bg, Player* player) override
+    {
+        PvpLoadout::OnEnterBattleground(bg, player);
+    }
+
+    void OnBattlegroundRemovePlayerAtLeave(Battleground* /*bg*/, Player* player) override
+    {
+        if (PvpLoadout::IsBotPlayer(player) && PvpLoadout::Current(player) == PvpLoadout::Mode::PvP)
+            PvpLoadout::Track(player, "bg left", PvpLoadout::Cfg().restoreDelayMs);
+    }
 };
 
 void AddSC_bot_tactics_module()
 {
     new BotTacticsWorld();
     new BotTacticsCommand();
+    new BotTacticsPvpLoadoutPlayer();
+    new BotTacticsPvpLoadoutBg();
 }

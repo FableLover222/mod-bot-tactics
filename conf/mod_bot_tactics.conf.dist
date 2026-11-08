@@ -201,6 +201,67 @@ BotTactics.Pvp.Chain.Cc.Warlock = "fear, howl of terror, death coil"
 BotTactics.Pvp.Chain.Cc.Druid = "cyclone"
 
 ###################################################################################################
+# PVP LOADOUT
+#
+#    In PvP bots fight with PvP talents and PvP glyphs: the "<tree> pvp" premade of their talent tree
+#    (playerbots.conf; bear druids get "cat pvp") with that premade's glyphs. It lives in the second
+#    talent group (dual spec, saved by core like a player's), the first group keeps the PvE premade,
+#    so a switch is one spec change and survives restarts. Switching waits until the bot is out of
+#    combat; entering a battleground / arena switches at once (before the arena cooldown and power
+#    reset). PvE comes back RestoreDelaySec after the last need; a bot left on its PvP group (crash)
+#    goes back at login. Randomize / level-ups never overwrite the PvP group. Gear is not changed yet.
+#    Command: .bt pvploadout <bot> [status|pvp|pve|auto]. Log lines: "[PvpLoadout]".
+###################################################################################################
+
+#    BotTactics.PvpLoadout.Enable
+#        1 = random bots switch to their PvP talent group when the triggers below say so.
+#        0 = no switching (bots left on their PvP group return to PvE).
+BotTactics.PvpLoadout.Enable = 1
+
+#    BotTactics.PvpLoadout.MinLevel
+#        Bots below this level are never switched (first talent point at 10).
+BotTactics.PvpLoadout.MinLevel = 10
+
+#    BotTactics.PvpLoadout.Trigger.BG / Trigger.Arena / Trigger.Warband
+#        PvP talents while queued for or inside a battleground / an arena, and while a war-band member.
+BotTactics.PvpLoadout.Trigger.BG = 1
+BotTactics.PvpLoadout.Trigger.Arena = 1
+BotTactics.PvpLoadout.Trigger.Warband = 1
+
+#    BotTactics.PvpLoadout.Bench
+#        1 = .bench arena / .bench duel lanes get the PvP premade of their tree (and its glyphs) unless the
+#        spec has the "e" suffix (mage:2e = PvE premade); "p" still forces PvP. Both sides are treated the
+#        same, also a legacy-AI side (pvpMask 4/8). 0 = the old rule (PvE premade unless "p").
+BotTactics.PvpLoadout.Bench = 1
+
+#    BotTactics.PvpLoadout.WorldPvpPct
+#        Share (0-100) of max-level random bots that keep their PvP talent group all the time (world PvP).
+#        Picked by character guid, stable across restarts. 0 = none: world bots stay PvE outside BG,
+#        arena and war-bands.
+BotTactics.PvpLoadout.WorldPvpPct = 0
+
+#    BotTactics.PvpLoadout.ApplyToAltBots
+#        1 = also player-owned (alt) bots. 0 = random bots only.
+BotTactics.PvpLoadout.ApplyToAltBots = 0
+
+#    BotTactics.PvpLoadout.RestoreDelaySec
+#        Seconds without a PvP need (left the battleground / queue / war-band) before the PvE talents come
+#        back. A new queue in between keeps the PvP group.
+BotTactics.PvpLoadout.RestoreDelaySec = 60
+
+#    BotTactics.PvpLoadout.MaxSwitchesPerTick
+#        Deferred switches per second (a first switch also builds the PvP group: a few ms).
+BotTactics.PvpLoadout.MaxSwitchesPerTick = 3
+
+#    BotTactics.PvpLoadout.PremadeOverride.<class>.<tree>
+#        Force the PvP premade index (Playerbots.PremadeSpecName.<class>.<n>) for PvE talent tree 0-2 of a
+#        class, e.g. BotTactics.PvpLoadout.PremadeOverride.11.1 = 5. -1 (default) = resolved by name.
+
+#    BotTactics.PvpLoadout.Log
+#        1 = one "[PvpLoadout]" line per switch (bot, reason, premade, talent points, glyphs, time).
+BotTactics.PvpLoadout.Log = 1
+
+###################################################################################################
 # GATE DUELS
 #
 #    A crowd of random bots dueling outside the Stormwind gate (C++ port of GateDuels.lua - do not run
