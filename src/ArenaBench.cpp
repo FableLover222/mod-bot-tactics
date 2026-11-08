@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - self-test bench: bot team vs bot team arena skirmishes with metrics.
  *
- *   .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-3] [na|bem|rol|any]
+ *   .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches=10] [season=1] [pvpMask 0-15] [na|bem|rol|any]
  *                [lanes=N]
  *       team = comma list of class[:tab], one entry per player, e.g. rogue:0,priest:0
  *       lanes=N (1-8, also "lanes N"): N independent team pairs play at the same time
@@ -794,6 +794,7 @@ namespace
             if (gd.IsEmpty())
                 return;
             BotTactics::SetPvpOverride(gd, -1);
+            PlayerbotAI::SetLegacyPvp(gd, false);
             if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
                 if (p->InBattleground())
                     LOG_INFO("module", "[Bench] arena: {} still in a battleground at logout", p->GetName());
@@ -1559,7 +1560,7 @@ namespace
 
     std::string Usage()
     {
-        return "Usage: .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season 0-4] [btpvp mask 0-3: 1=A 2=B] "
+        return "Usage: .bench arena <2v2|3v3> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
                "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab], "
                "one per player, e.g. rogue:0,priest:0. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2. "
@@ -1679,7 +1680,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             return false;
         }
     }
-    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 3)) : -1;
+    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 15)) : -1;
 
     std::string mapErr;
     if (UsableMaps(mapKey, true, mapErr).empty())
@@ -1816,6 +1817,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
             int bit = s == 0 ? 1 : 2;
             BotTactics::SetPvpOverride(gd, pvpMask < 0 ? -1 : ((pvpMask & bit) ? 1 : 0));
+            // Legacy AI per side (A/B bench vs the v22 class logic): mask bit 2 = A, bit 3 = B.
+            PlayerbotAI::SetLegacyPvp(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 4 : 8)));
             if (!ObjectAccessor::FindConnectedPlayer(gd))
                 sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
             guids += std::string(guids.empty() || guids.back() == ':' ? "" : " ") + (s == 0 ? "A" : "B") +

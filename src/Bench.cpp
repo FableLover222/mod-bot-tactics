@@ -300,6 +300,7 @@ namespace
                 if (p->duel)
                     p->DuelComplete(DUEL_INTERRUPTED);
             BotTactics::SetPvpOverride(gd, -1);
+            PlayerbotAI::SetLegacyPvp(gd, false);
             sRandomPlayerbotMgr.LogoutPlayerBot(gd);
         }
     }
@@ -694,7 +695,7 @@ namespace
         SideSpec s[2];
         if (!ParseSide(sa, s[0]) || !ParseSide(sb, s[1]))
         {
-            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [btpvp mask 0-3: 1=A 2=B] "
+            handler->SendSysMessage("Usage: .bench duel <class[:tab]> <class[:tab]> [rounds] [season 0-4] [pvp mask 0-15: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI] "
                                     "[lanes 1-10]. Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2.");
             return false;
         }
@@ -768,6 +769,9 @@ namespace
             // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
             BotTactics::SetPvpOverride(L.guid[0], pvpMask < 0 ? -1 : ((pvpMask & 1) ? 1 : 0));
             BotTactics::SetPvpOverride(L.guid[1], pvpMask < 0 ? -1 : ((pvpMask & 2) ? 1 : 0));
+            // Legacy AI per side (A/B bench vs the v22 class logic): mask bit 2 = A, bit 3 = B.
+            PlayerbotAI::SetLegacyPvp(L.guid[0], pvpMask > 0 && (pvpMask & 4));
+            PlayerbotAI::SetLegacyPvp(L.guid[1], pvpMask > 0 && (pvpMask & 8));
             for (ObjectGuid const& gd : L.guid)
                 if (!ObjectAccessor::FindConnectedPlayer(gd))
                     sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
@@ -815,7 +819,7 @@ public:
                            Optional<uint32> season, Optional<uint32> pvpMask, Optional<uint32> lanes)
     {
         return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1),
-                              pvpMask ? int(std::min<uint32>(*pvpMask, 3)) : -1, lanes.value_or(1));
+                              pvpMask ? int(std::min<uint32>(*pvpMask, 15)) : -1, lanes.value_or(1));
     }
 
     // ".bench arena ...": ArenaBench.cpp parses the rest of the line.
