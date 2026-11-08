@@ -479,6 +479,37 @@ BotTactics.Debug = 0
 BotTactics.Arena.TargetMode = 1
 
 ###################################################################################################
+#    SAFE HUBS (no world PvP started on a player in a town / rest area)
+#
+#    A player is in a safe hub when he is resting (inn, city rest area), in a sanctuary / no-PvP
+#    area, or a guard, flight master, innkeeper or spirit healer (any faction) stands within Radius
+#    yards of him. Computed on the player's own map thread with one grid search, cached CacheSec.
+#    Battlegrounds, arenas, instances and duels are never affected.
+#      - War-bands never start a hunt on him; a band already fighting him breaks off GraceMs after he
+#        enters the hub (unless he hit the band within DefendSec) and holds outside it, and resumes
+#        the hunt when he leaves (until the hunt times out; sitting it out earns no notoriety).
+#      - Random bots (playerbots "enemy player" / "attackers" values) never pick him as a world-PvP
+#        target unless he is attacking the bot or its group (a real master's own victim stays allowed).
+#
+#    BotTactics.SafeHub.Enable
+#        1 = on, 0 = stock behaviour everywhere.
+BotTactics.SafeHub.Enable = 1
+
+#    BotTactics.SafeHub.Radius
+#        Yards around the player searched for a guard / flight master / innkeeper / spirit healer (10-150).
+BotTactics.SafeHub.Radius = 70
+
+#    BotTactics.SafeHub.CacheSec
+#        Seconds a player's safe-hub result is reused before the next search (1-30).
+BotTactics.SafeHub.CacheSec = 6
+
+#    BotTactics.SafeHub.GraceMs / DefendSec
+#        War-bands: an engaged band keeps fighting GraceMs after the prey enters a hub; it does not
+#        break off while the prey has hit the band within the last DefendSec seconds.
+BotTactics.SafeHub.GraceMs = 3000
+BotTactics.SafeHub.DefendSec = 10
+
+###################################################################################################
 #    WAR-BANDS (world PvP hunting groups)
 #
 #    Random bots of both factions sometimes form small groups in an outdoor zone where a real player
@@ -554,6 +585,15 @@ BotTactics.Warband.BandRestMin = 5
 BotTactics.Warband.HuntTimeoutSec = 180
 BotTactics.Warband.EngageYards = 40
 
+#    BotTactics.Warband.DissolveOnOutcome
+#        1 = a band whose engaged player hunt is decided is dissolved at once: DEFEAT (it retreated, everyone
+#        was dead at the same moment, or the player outlasted it; notoriety +1) or WIN (the player died, or
+#        his whole party within Team.PreyRadius; notoriety -DeathTierLoss). Its members then leave that player
+#        alone (no world-PvP pick unless he attacks them) and no band hunts him for TargetCooldownMin.
+#        The player gets a gold message with the new tier and the next band's level bonus.
+#        0 = old behaviour (the band rests BandRestMin and roams on).
+BotTactics.Warband.DissolveOnOutcome = 1
+
 #    BotTactics.Warband.FlagTarget / WarnTarget
 #        FlagTarget: when a band commits, the target and his group nearby get the PvP flag (the normal
 #        combat flag: it drops 5 minutes after the fight in friendly territory), otherwise unflagged
@@ -624,8 +664,8 @@ BotTactics.Warband.Notoriety.DeathTierLoss = 1
 #        - Retreat: after RetreatMinFightMs, when RetreatDead members (or the band healer) are dead and the focus
 #          is above RetreatFocusPct HP, or the band's average HP is below RetreatBandPct while the prey's is above
 #          RetreatPreyPct: the band stops attacking, the leader runs RetreatYards away from the prey, the band
-#          rests BandRestMin minutes and may hunt the same player again after that (the player's notoriety rises:
-#          he survived). Logged as "[Warband] #N ... retreats (...)".
+#          counts as a defeat (the player's notoriety rises: he survived; see DissolveOnOutcome).
+#          Logged as "[Warband] #N ... retreats (...)".
 #        Debug lines ("#N focus -> ...", "prey healer ... controlled by ...", "... peels", "opener: ...") with
 #        BotTactics.Debug = 1; bt pvp's own [BT] lines show the casts.
 BotTactics.Warband.Team.Enable = 1

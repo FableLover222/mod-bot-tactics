@@ -72,6 +72,7 @@
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
+#include "SafeHub.h"
 #include "TravelMgr.h"
 #include "Value/ArenaCoordValues.h"
 
@@ -129,6 +130,13 @@ namespace
         uint32 maxLevelBonus = 8;  // hard cap 8 (owner rule: never more than 8 levels above the player)
         uint32 ilvlPerTier = 5;
         uint32 deathTierLoss = 1;
+        // safe hub (BotTactics.SafeHub.*; also drives playerbots' world-PvP target picks through ai::pvp::safehub)
+        bool safeHubEnable = true;
+        float safeHubRadius = 70.0f;
+        uint32 safeHubCacheMs = 6000;
+        uint32 safeHubGraceMs = 3000;
+        uint32 safeHubDefendMs = 10000;
+        bool dissolveOnOutcome = true;  // BotTactics.Warband.DissolveOnOutcome
         // team play of an engaged band (BotTactics.Warband.Team.*)
         struct Team
         {
@@ -235,6 +243,14 @@ namespace
         c.maxLevelBonus = std::min<uint32>(8, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxLevelBonus", 8));
         c.ilvlPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.IlvlPerTier", 5);
         c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
+        c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", true);
+        c.safeHubRadius = std::clamp(sConfigMgr->GetOption<float>("BotTactics.SafeHub.Radius", 70.0f), 10.0f, 150.0f);
+        c.safeHubCacheMs =
+            std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.SafeHub.CacheSec", 6), 1, 30) * IN_MILLISECONDS;
+        c.safeHubGraceMs = sConfigMgr->GetOption<uint32>("BotTactics.SafeHub.GraceMs", 3000);
+        c.safeHubDefendMs = sConfigMgr->GetOption<uint32>("BotTactics.SafeHub.DefendSec", 10) * IN_MILLISECONDS;
+        ai::pvp::safehub::Configure(c.safeHubEnable, c.safeHubRadius, c.safeHubCacheMs);
+        c.dissolveOnOutcome = sConfigMgr->GetOption<bool>("BotTactics.Warband.DissolveOnOutcome", true);
         {
             auto& t = c.team;
             std::string const p = "BotTactics.Warband.Team.";
@@ -269,6 +285,8 @@ namespace
                  cfg.enable, cfg.bandSize, cfg.levelRange, cfg.formIntervalSec, cfg.formChancePct, cfg.maxBots,
                  cfg.maxBandsPerZone, cfg.lifetimeMin, cfg.lifetimeMax, cfg.huntRadius, cfg.huntChancePct,
                  cfg.bandVsBandPct, cfg.flagTarget);
+        LOG_INFO("module", "[Warband] safe hub: enable={} radius={} yd cache={}ms grace={}ms defend={}ms",
+                 cfg.safeHubEnable, cfg.safeHubRadius, cfg.safeHubCacheMs, cfg.safeHubGraceMs, cfg.safeHubDefendMs);
         LOG_INFO("module",
                  "[Warband] notoriety config: enable={} maxTier={} levelPerTier={} maxLevelBonus={} ilvlPerTier={} "
                  "deathTierLoss={}",
@@ -342,6 +360,13 @@ namespace
         ObjectGuid peeler;
         ObjectGuid peelTarget;
         uint64 retreatUntilMs = 0;
+        // safe hub: prey in a town / rest area -> hold (after the grace if engaged) until he leaves it
+        uint64 hubSinceMs = 0;
+        bool hubHeld = false;
+        uint64 preyStruckMs = 0;  // last time the prey hit us while we were not attacking him
+        // outcome: set when an engaged player hunt is decided (defeat / win); FastTick dissolves the band
+        std::string finish;
+        bool preyGroupWiped = false;
         // health
         uint64 wipedSinceMs = 0;
         uint64 leaderDeadSinceMs = 0;
@@ -373,6 +398,32 @@ namespace
             return false;
         std::lock_guard<std::mutex> lock(g_activeLock);
         return g_activeSet.count(bot->GetGUID().GetRawValue()) != 0;
+    }
+    // Members of a band whose engaged hunt ended (defeat or win) must not pick that player again on their own
+    // (playerbots world PvP, through ai::pvp::safehub::SetTargetVeto) for TargetCooldownMin. Read on map threads.
+    std::mutex g_vetoLock;
+    std::unordered_map<uint64, std::pair<uint64, uint64>> g_veto;  // bot raw guid -> (player raw guid, until game ms)
+    uint64 GameMsNow() { return uint64(GameTime::GetGameTimeMS().count()); }
+    bool TargetVetoHook(Player* bot, Player* target)
+    {
+        std::lock_guard<std::mutex> lock(g_vetoLock);
+        auto it = g_veto.find(bot->GetGUID().GetRawValue());
+        return it != g_veto.end() && it->second.first == target->GetGUID().GetRawValue() &&
+               it->second.second > GameMsNow();
+    }
+    void AddVeto(std::vector<ObjectGuid> const& bots, ObjectGuid player, uint64 durationMs)
+    {
+        uint64 until = GameMsNow() + durationMs;
+        std::lock_guard<std::mutex> lock(g_vetoLock);
+        for (ObjectGuid const& g : bots)
+            g_veto[g.GetRawValue()] = {player.GetRawValue(), until};
+    }
+    void PruneVeto()
+    {
+        uint64 now = GameMsNow();
+        std::lock_guard<std::mutex> lock(g_vetoLock);
+        for (auto it = g_veto.begin(); it != g_veto.end();)
+            it = it->second.second <= now ? g_veto.erase(it) : std::next(it);
     }
     std::vector<RealPlayerInfo> g_realPlayers;              // snapshot of the last sweep
     uint32 g_formedTotal = 0, g_huntsTotal = 0, g_killsTotal = 0;
@@ -508,22 +559,16 @@ namespace
         ++e.survived;
         SaveNotoriety(t->GetGUID().GetCounter(), e);
         if (IsRealPlayer(t))
-        {
-            if (e.tier > old)
-                ChatHandler(t->GetSession())
-                    .SendSysMessage(Acore::StringFormat(
-                        "|cffffd700You survived the war-band. Your notoriety rises to {}.|r", e.tier));
-            else
-                ChatHandler(t->GetSession())
-                    .SendSysMessage(Acore::StringFormat(
-                        "|cffffd700You survived the war-band. Your notoriety stays at its maximum ({}).|r", e.tier));
-        }
+            ChatHandler(t->GetSession())
+                .SendSysMessage(Acore::StringFormat(
+                    "|cffffd700War-band defeated! Notoriety {} -> {}{} (next band: +{} levels, +{} item levels).|r", old,
+                    e.tier, e.tier > old ? "" : " (maximum)", TierLevelBonus(e.tier), e.tier * cfg.ilvlPerTier));
         LOG_INFO("module", "[Warband] notoriety {} survived band #{} ({}): tier {} -> {} (survived {}, deaths {})",
                  t->GetName(), bandId, why, old, e.tier, e.survived, e.deaths);
     }
 
     // The player was killed by the band.
-    void NotorietyKilled(ObjectGuid g, uint32 bandId)
+    void NotorietyKilled(ObjectGuid g, uint32 bandId, bool groupWiped = false)
     {
         if (!cfg.notoEnable || g.IsEmpty())
             return;
@@ -533,10 +578,12 @@ namespace
         ++e.deaths;
         SaveNotoriety(g.GetCounter(), e);
         Player* t = ObjectAccessor::FindPlayer(g);
-        if (t && IsRealPlayer(t) && e.tier < old)
+        if (t && IsRealPlayer(t))
             ChatHandler(t->GetSession())
                 .SendSysMessage(Acore::StringFormat(
-                    "|cffffd700The war-band got you. Your notoriety falls to {}.|r", e.tier));
+                    "|cffffd700{} Notoriety {} -> {} (next band: +{} levels). No band will hunt you for {} min.|r",
+                    groupWiped ? "Your group fell to the war-band." : "You fell to the war-band.", old, e.tier,
+                    TierLevelBonus(e.tier), cfg.targetCooldownMin));
         std::string name = t ? t->GetName() : "";
         if (name.empty() && !sCharacterCache->GetCharacterNameByGuid(g, name))
             name = g.ToString();
@@ -1151,6 +1198,16 @@ namespace
         return false;
     }
 
+    // Safe hub (resting / sanctuary / guard, flight master, innkeeper or spirit healer within SafeHub.Radius). The
+    // coordinator runs on the world thread, so it only reads the cache that the player's own map thread refreshes
+    // (BotTacticsSafeHubPlayer below); it never searches a grid itself.
+    std::atomic<bool> g_safeHubWanted{false};  // refresh the real players' cache only while bands exist
+
+    bool InSafeHub(Player* t)
+    {
+        return cfg.safeHubEnable && t && ai::pvp::safehub::Peek(t->GetGUID(), 3 * cfg.safeHubCacheMs);
+    }
+
     void WarnPlayer(Player* t, std::string const& msg)
     {
         if (!cfg.warnTarget || !t || !IsRealPlayer(t))
@@ -1188,6 +1245,9 @@ namespace
         b.huntStartMs = g_now;
         b.lastSteerMs = 0;
         b.lastFlagMs = g_now;
+        b.hubSinceMs = 0;
+        b.hubHeld = false;
+        b.preyStruckMs = 0;
         g_playerCooldown[t->GetGUID().GetRawValue()] =
             g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
 
@@ -1281,7 +1341,7 @@ namespace
             if (judge && cfg.notoEnable)
             {
                 if (success)
-                    NotorietyKilled(b.targetPlayer, b.id);
+                    NotorietyKilled(b.targetPlayer, b.id, b.preyGroupWiped);
                 else if (b.engaged)
                 {
                     Player* t = ObjectAccessor::FindPlayer(b.targetPlayer);
@@ -1292,6 +1352,18 @@ namespace
         }
         if (success)
             ++g_killsTotal;
+        // A decided player hunt (the band engaged and won, retreated, wiped or ran out of time): the band is done
+        // (dissolved by FastTick) and its members leave that player alone for TargetCooldownMin.
+        if (!b.targetPlayer.IsEmpty() && (b.engaged || success))
+        {
+            AddVeto(b.members, b.targetPlayer, uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS);
+            b.finish = (success ? "won: " : "defeated: ") + reason;
+            if (!cfg.notoEnable && judge)  // else the notoriety message says it (no message on GM / shutdown ends)
+                if (Player* t = ObjectAccessor::FindPlayer(b.targetPlayer); t && IsRealPlayer(t))
+                    ChatHandler(t->GetSession())
+                        .SendSysMessage(success ? "|cffffd700You fell to the war-band.|r"
+                                                : "|cffffd700War-band defeated!|r");
+        }
         uint32 otherBand = b.targetBand;
         b.state = b.engaged || success ? BandState::Resting : BandState::Roaming;
         b.restUntilMs = g_now + uint64(cfg.bandRestMin) * MINUTE * IN_MILLISECONDS;
@@ -1302,6 +1374,9 @@ namespace
         b.engaged = false;
         b.regroupStartMs = 0;
         b.regrouped = false;
+        b.hubSinceMs = 0;
+        b.hubHeld = false;
+        b.preyStruckMs = 0;
         if (Player* leader = ObjectAccessor::FindPlayer(b.leader))
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
             {
@@ -1353,6 +1428,11 @@ namespace
             Player* t = ObjectAccessor::FindPlayer(rp.guid);
             if (!PlayerHuntable(t))
                 continue;
+            if (InSafeHub(t))  // never start a hunt on a player in a town / rest area
+            {
+                Dbg(Acore::StringFormat("#{} skips {}: in a safe hub", b.id, t->GetName()));
+                continue;
+            }
             float d = leader->GetExactDist(t);
             if (d <= bestDist)
             {
@@ -1733,13 +1813,12 @@ namespace
         float z = leader->GetPositionZ();
         leader->UpdateGroundPositionZ(x, y, z);
         uint32 mapId = leader->GetMapId();
-        ObjectGuid preyGuid = b.targetPlayer;
 
         LOG_INFO("module", "[Warband] #{} {} retreats ({}), {} member(s) alive; leader {} runs {:.0f} yd away",
                  b.id, TeamName(b.team), why, uint32(own.size()), leader->GetName(), cfg.team.retreatYards);
-        EndHunt(b, "retreat: " + why, false);  // Resting for BandRestMin; an engaged prey survived it
-        if (!preyGuid.IsEmpty())  // may be hunted again once the band has rested
-            g_playerCooldown[preyGuid.GetRawValue()] = g_now + uint64(cfg.bandRestMin) * MINUTE * IN_MILLISECONDS;
+        // Defeat: the prey survived (tier up) and gets TargetCooldownMin before the next band (set by EndHunt; this
+        // used to be overwritten with BandRestMin, which let the same band re-hunt him the moment its rest ended).
+        EndHunt(b, "retreat: " + why, false);
 
         for (Player* p : own)
         {
@@ -1821,6 +1900,79 @@ namespace
         }
     }
 
+    // The prey is in a safe hub: drop the team plan, stop every member and hold out of the hub (the leader backs
+    // off to SafeHub.Radius + 40 yd when it is closer, else stands still; the members follow it).
+    void BreakOffForHub(Band& b, Player* leader, Player* tp, std::vector<Player*> const& own)
+    {
+        bool const wasEngaged = b.engaged;
+        b.hubHeld = true;
+        b.engaged = false;
+        BtTeam::Withdraw(b.id);
+        b.focus = ObjectGuid::Empty;
+        b.preyHealer = ObjectGuid::Empty;
+        b.peeler = ObjectGuid::Empty;
+        b.peelTarget = ObjectGuid::Empty;
+        b.ccBots.clear();
+        b.nextFocusEvalMs = 0;
+        b.engagedAtMs = 0;
+        b.openerUntilGameMs = 0;
+
+        for (Player* p : own)
+        {
+            PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+            if (!ai)
+                continue;
+            Unit* v = p->GetVictim();
+            if (v && v->IsPlayer())
+                p->AttackStop();
+            if (p->GetTarget() == tp->GetGUID())
+                p->SetSelection(ObjectGuid::Empty);
+            AiObjectContext* ctx = ai->GetAiObjectContext();
+            Unit* cur = ctx->GetValue<Unit*>("current target")->Get();
+            if (cur && cur->IsPlayer())
+                ctx->GetValue<Unit*>("current target")->Set(nullptr);
+            if (!p->IsInCombat())
+                ai->ChangeEngine(BOT_STATE_NON_COMBAT);
+        }
+
+        float const dist = leader->GetExactDist(tp);
+        float const keep = cfg.safeHubRadius + 40.0f;
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+        {
+            if (ai->HasStrategy("grind", BOT_STATE_NON_COMBAT))
+                ai->ChangeStrategy("-grind", BOT_STATE_NON_COMBAT);
+            if (leader->IsAlive() && dist < keep)
+            {
+                float dx = leader->GetPositionX() - tp->GetPositionX();
+                float dy = leader->GetPositionY() - tp->GetPositionY();
+                float len = std::sqrt(dx * dx + dy * dy);
+                if (len < 1.0f)
+                {
+                    float o = leader->GetOrientation() + 3.14159265f;
+                    dx = std::cos(o);
+                    dy = std::sin(o);
+                    len = 1.0f;
+                }
+                float x = tp->GetPositionX() + dx / len * keep;
+                float y = tp->GetPositionY() + dy / len * keep;
+                float z = leader->GetPositionZ();
+                leader->UpdateGroundPositionZ(x, y, z);
+                ai->rpgInfo.ChangeToGoGrind(WorldPosition(leader->GetMapId(), x, y, z));
+            }
+            else
+            {
+                ai->rpgInfo.ChangeToIdle();
+                if (leader->IsAlive() && !leader->IsInCombat())
+                {
+                    leader->StopMoving();
+                    leader->GetMotionMaster()->Clear();
+                }
+            }
+        }
+        LOG_INFO("module", "[Warband] #{} {} {} {}: he is in a safe hub ({:.0f} yd), holding until he leaves", b.id,
+                 TeamName(b.team), wasEngaged ? "breaks off from" : "will not engage", tp->GetName(), dist);
+    }
+
     // Hunting bands: steering and engagement (every FAST_TICK_MS).
     void HuntTick(Band& b)
     {
@@ -1837,7 +1989,21 @@ namespace
             if (!tp || !tp->IsInWorld() || tp->GetMapId() != leader->GetMapId())
                 return EndHunt(b, "target gone", false);
             if (!tp->IsAlive())
-                return EndHunt(b, b.engaged ? "target killed" : "target died", b.engaged);
+            {
+                // Win. A party wipe = every member of his group within PreyRadius is dead too.
+                b.preyGroupWiped = false;
+                if (Group* g = tp->GetGroup())
+                {
+                    b.preyGroupWiped = true;
+                    for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+                        if (Player* m = ref->GetSource())
+                            if (m != tp && m->IsInWorld() && m->GetMapId() == tp->GetMapId() && m->IsAlive() &&
+                                m->GetExactDist(tp) <= cfg.team.preyRadius)
+                                b.preyGroupWiped = false;
+                }
+                return EndHunt(b, b.engaged ? (b.preyGroupWiped ? "party wiped" : "target killed") : "target died",
+                               b.engaged);
+            }
             if (!b.forced && (tp->IsInFlight() || !LocationAllowed(tp)))
                 return EndHunt(b, "target escaped (flight / safe area)", false);
             enemies.push_back(tp);
@@ -1863,15 +2029,21 @@ namespace
             if (Player* p = ObjectAccessor::FindPlayer(g))
                 if (p->IsInWorld() && p->IsAlive() && p->GetMapId() == leader->GetMapId())
                     own.push_back(p);
-        if (own.empty())
-            return EndHunt(b, "band wiped", false);
+        if (own.empty())  // everyone dead at once: defeated, even if some get resurrected later
+        {
+            EndHunt(b, "band wiped", false);
+            if (b.finish.empty())
+                b.finish = "defeated: band wiped";
+            return;
+        }
 
         float dist = leader->GetExactDist(tp);
         uint64 timeoutMs = uint64(cfg.huntTimeoutSec) * IN_MILLISECONDS;
         if (b.engaged && leader->IsInCombat())
             timeoutMs *= 2;  // let a running fight finish
-        if (g_now - b.huntStartMs > timeoutMs)
-            return EndHunt(b, "timeout", false);
+        if (g_now - b.huntStartMs > timeoutMs)  // a prey that sat it out in a safe hub earns no notoriety
+            return b.hubHeld ? EndHunt(b, "timeout (prey stayed in a safe hub)", false, false)
+                             : EndHunt(b, "timeout", false);
         if (!b.forced && dist > 2.0f * cfg.huntRadius)
             return EndHunt(b, Acore::StringFormat("target out of range ({:.0f} yd)", dist), false);
 
@@ -1881,6 +2053,38 @@ namespace
             b.lastFlagMs = g_now;
             for (Player* e : enemies)
                 FlagPlayer(e);
+        }
+
+        // Safe hub: never start on a prey in a town / rest area; an engaged band breaks off after SafeHub.GraceMs
+        // unless he struck us first within SafeHub.DefendSec. The hunt resumes when he leaves (until its timeout).
+        if (!b.targetPlayer.IsEmpty() && !b.forced && cfg.safeHubEnable)
+        {
+            if ((!b.engaged || b.hubHeld) && ai::pvp::safehub::IsAttackingBotOrGroup(tp, leader))
+                b.preyStruckMs = g_now;
+            bool const defending = b.preyStruckMs && g_now - b.preyStruckMs < cfg.safeHubDefendMs;
+            if (InSafeHub(tp) && !defending)
+            {
+                if (!b.hubSinceMs)
+                    b.hubSinceMs = g_now;
+                if (b.hubHeld)
+                    return;  // holding: no steering, no attacks
+                if (!b.engaged || g_now - b.hubSinceMs >= cfg.safeHubGraceMs)
+                    return BreakOffForHub(b, leader, tp, own);
+                // engaged, still within the grace: keep fighting
+            }
+            else
+            {
+                if (b.hubHeld)
+                {
+                    b.hubHeld = false;
+                    b.lastSteerMs = 0;  // steer again right away
+                    b.regroupStartMs = 0;
+                    b.regrouped = false;
+                    LOG_INFO("module", "[Warband] #{} {} resumes the hunt on {} ({})", b.id, TeamName(b.team),
+                             tp->GetName(), defending ? "he attacked the band" : "he left the safe hub");
+                }
+                b.hubSinceMs = 0;
+            }
         }
 
         // Someone already fighting the prey (they struck first, or a member got in range): everyone goes in now.
@@ -2141,6 +2345,7 @@ namespace
         FormationPass();
 
         // Expire old bookkeeping.
+        PruneVeto();
         for (auto it = g_playerCooldown.begin(); it != g_playerCooldown.end();)
             it = it->second <= g_now ? g_playerCooldown.erase(it) : std::next(it);
         for (auto it = g_playerDiedToBand.begin(); it != g_playerDiedToBand.end();)
@@ -2156,7 +2361,14 @@ namespace
         for (uint32 id : ids)
             if (Band* b = FindBand(id))
                 if (b->state == BandState::Hunting)
+                {
                     HuntTick(*b);
+                    // Decided player hunt (defeat or win): the band is done, its members go their own way.
+                    if (Band* d = FindBand(id); d && !d->finish.empty() && cfg.dissolveOnOutcome)
+                        Dissolve(id, d->finish, false);
+                    else if (d)
+                        d->finish.clear();
+                }
     }
 
     // ------------------------------------------------------------------------------------------------ helpers for commands
@@ -2264,9 +2476,13 @@ public:
         if (!g_loaded)
             LoadConfig();
         if (!PlayerbotAI::forceActiveHook)
+        {
             PlayerbotAI::forceActiveHook = &ForceActiveHook;
+            ai::pvp::safehub::SetTargetVeto(&TargetVetoHook);
+        }
         if (!g_notoLoaded && cfg.notoEnable)
             LoadNotoriety();
+        g_safeHubWanted.store(g_enabled && cfg.safeHubEnable && !g_bands.empty(), std::memory_order_relaxed);
         if (!g_enabled)
         {
             if (!g_bands.empty())
@@ -2292,6 +2508,22 @@ public:
 private:
     uint32 _fastMs = 0;
     uint32 _sweepMs = 0;
+};
+
+// Map thread of each player: keeps the safe-hub cache of the real players fresh (the search itself runs at most
+// once per SafeHub.CacheSec per player) for the world-thread coordinator. Bots are skipped.
+class BotTacticsSafeHubPlayer : public PlayerScript
+{
+public:
+    BotTacticsSafeHubPlayer() : PlayerScript("BotTacticsSafeHubPlayer", {PLAYERHOOK_ON_UPDATE}) {}
+
+    void OnPlayerUpdate(Player* player, uint32 /*diff*/) override
+    {
+        if (!g_safeHubWanted.load(std::memory_order_relaxed) || !player || !player->IsInWorld() ||
+            !IsRealPlayer(player))
+            return;
+        ai::pvp::safehub::IsInSafeHub(player, player);
+    }
 };
 
 class BotTacticsWarbandCommand : public CommandScript
@@ -2571,5 +2803,6 @@ public:
 void AddSC_bot_tactics_warbands()
 {
     new BotTacticsWarbandWorld();
+    new BotTacticsSafeHubPlayer();
     new BotTacticsWarbandCommand();
 }
