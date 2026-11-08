@@ -74,7 +74,7 @@ namespace BrainImpl
         // priest
         P_SHIELD = 17, P_WEAKSOUL = 6788, P_PENANCE = 47540, P_FLASH = 2061, P_RENEW = 139, P_POM = 33076,
         P_POM_BUFF = 41635, P_SCREAM = 8122, P_PAINSUP = 33206, P_DISPEL = 527, P_FEARWARD = 6346, P_FIEND = 34433,
-        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589,
+        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375,
         // misc
         PVP_TRINKET = 42292, EMFH = 59752, WOTF = 7744,
         // enemy auras
@@ -626,6 +626,8 @@ namespace BrainImpl
         if (Dist(c.bot, where) > si->GetMaxRange(false, c.bot) - 1.0f || !Los(c.bot, where))
             return false;
         Face(c.bot, where);
+        if ((si->CalcCastTime(c.bot) > 0 || si->IsChanneled()) && MovingNow(c.bot))
+            StopMove(c);
         if (c.bot->CastSpell(where->GetPositionX(), where->GetPositionY(), where->GetPositionZ(), id, false) ==
             SPELL_CAST_OK)
         {
@@ -690,6 +692,9 @@ namespace BrainImpl
                 Face(bot, t);
             return;
         }
+        // armed on another unit (e.g. one our team just feared): drop it before anything else
+        if (cur)
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
         float d = Dist(bot, t);
         if (d < 5.5f || d > 34.0f || !Los(bot, t))
             return;
@@ -808,6 +813,18 @@ namespace BrainImpl
         Player* tgt = DamageTarget(c);
         Player* onMe = MeleeOn(c, bot, 8.0f);
         Player* onHealer = c.healer && c.healer != bot ? MeleeOn(c, c.healer, 6.0f) : nullptr;
+        // Our team just put the shot target into a breakable CC: stop shooting it (cast and Auto Shot).
+        if (Spell* sp = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            if (Unit* st = sp->m_targets.GetUnitTarget())
+                if (st != bot && InBreakableCc(st))
+                {
+                    bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                    Act(c, "cancel shot (target in our cc)");
+                }
+        if (Spell* ar = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+            if (Unit* st = ar->m_targets.GetUnitTarget())
+                if (InBreakableCc(st))
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
         bool casting = Casting(bot);
 
         // off-GCD reflexes first ------------------------------------------------------------
@@ -892,9 +909,14 @@ namespace BrainImpl
         uint32 dh = Rank(c, H_DRAGONHAWK);
         uint32 vip = Rank(c, H_VIPER);
         float mana = bot->GetMaxPower(POWER_MANA) ? 100.0f * bot->GetPower(POWER_MANA) / bot->GetMaxPower(POWER_MANA) : 100.0f;
-        if (!onMe && vip && mana < 8.0f && !bot->HasAura(vip) && Cast(c, bot, H_VIPER, "aspect of the viper"))
+        // Viper while low (earlier when there is nothing to shoot, e.g. a bubbled healer), Dragonhawk back at 50%
+        // (or at 25% for a kill target in execute range).
+        bool killWin = tgt && Hp(tgt) < 35.0f;
+        bool wantViper = vip && (mana < 12.0f || (!tgt && mana < 45.0f)) && !killWin;
+        if (wantViper && !onMe && !bot->HasAura(vip) && Cast(c, bot, H_VIPER, "aspect of the viper"))
             return;
-        if (dh && !bot->HasAura(dh) && (mana > 40.0f || !bot->HasAura(vip)) && Cast(c, bot, H_DRAGONHAWK, "aspect of the dragonhawk"))
+        if (dh && !bot->HasAura(dh) && !wantViper && (mana > 50.0f || !bot->HasAura(vip) || (killWin && mana > 25.0f)) &&
+            Cast(c, bot, H_DRAGONHAWK, "aspect of the dragonhawk"))
             return;
 
         // Movement and attack mode by state -----------------------------------------------------------
@@ -1213,6 +1235,13 @@ namespace BrainImpl
             return;
         if (lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
             return;
+
+        // Mass Dispel a Divine Shield / Ice Block (the only answer to it) when we are not about to be interrupted
+        if (lh > 45.0f && CastSafe(c, 1700))
+            for (Player* e : c.enemies)
+                if ((e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK)) && Dist(bot, e) < 28.0f &&
+                    CastAt(c, e, P_MASSDISPEL, "mass dispel immunity"))
+                    return;
 
         // utility when healthy -------------------------------------------------------------------------------
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));

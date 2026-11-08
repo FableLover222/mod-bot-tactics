@@ -1,0 +1,5 @@
+# Stage 1 check: brain hunter+disc vs Ret+UDK and Disc+Sub, both sides
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 16 na lanes=8
+arena 2v2 paladin:2,dk:2 hunter:1,priest:0 16 1 32 na lanes=8
+arena 2v2 hunter:1,priest:0 priest:0,rogue:2 16 1 16 na lanes=8
+arena 2v2 priest:0,rogue:2 hunter:1,priest:0 16 1 32 na lanes=8

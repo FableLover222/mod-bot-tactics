@@ -389,6 +389,8 @@ namespace Replay
                     RunEpisode(m, u, ls, t0, o, "ranged_idle", 2000, (s, prev) =>
                     {
                         if (s.Dead || s.HardCc || s.Sil > 0 || s.As || s.Cs != 0 || s.Ch != 0) return null;
+                        // Stage 1: inside the 5.5 yd Auto Shot dead zone a meleeing hunter is not idle (melee contact)
+                        if (s.Aa && s.D >= 0 && s.D < 5.5) return null;
                         if (prev != null && actSet.GetViewBetween(prev.T + 1, s.T).Count > 0) return null;
                         if (s.Tg == null || !m.Enemy(u.Id, s.Tg) || s.Los != 1 || s.D < 0 || s.D > range) return null;
                         Sample tg = m.At(s.Tg, s.T);
