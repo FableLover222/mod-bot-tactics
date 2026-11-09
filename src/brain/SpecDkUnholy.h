@@ -1,0 +1,102 @@
+/*
+ * mod-bot-tactics - PvP brain: Unholy death knight = MELEE role + KIT_UNHOLY + this rotation.
+ * Diseases (Icy Touch at range, Plague Strike), Scourge Strike, Blood Strike, Death Coil as runic power dump (and
+ * self heal under Lichborne), Bone Shield / Horn of Winter upkeep, ghoul on the target with Gnaw on enemy casts and
+ * the enemy healer in the kill window, Death Pact when low, Empower Rune Weapon when dry in the kill window.
+ */
+
+namespace BrainImpl
+{
+    bool UnholyMaintain(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!bot->HasAura(D_UNHOLY_PRES) && bot->HasSpell(D_UNHOLY_PRES) && Cast(c, bot, D_UNHOLY_PRES, "unholy presence"))
+            return true;
+        uint32 bone = Rank(c, D_BONESHIELD);
+        if (bone && !bot->HasAura(bone) && Cast(c, bot, D_BONESHIELD, "bone shield"))
+            return true;
+        uint32 horn = Rank(c, D_HORN);
+        if (horn && !bot->HasAura(horn) && Cast(c, bot, D_HORN, "horn of winter"))
+            return true;
+        Pet* pet = bot->GetPet();
+        if ((!pet || !pet->IsAlive()) && t && Dist(bot, t) > 10.0f && Cast(c, bot, D_RAISEDEAD, "raise dead"))
+            return true;
+        return false;
+    }
+
+    // Ghoul: Gnaw (stun) an enemy cast in reach of the ghoul, or the enemy healer / kill target in the kill window.
+    bool GhoulGnaw(Ctx& c, Player* t, bool killWindow)
+    {
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->HasSpell(D_GNAW) || pet->HasSpellCooldown(D_GNAW) || Controlled(pet))
+            return false;
+        Unit* best = nullptr;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || InBreakableCc(e) || pet->GetDistance(e) > 5.0f)
+                continue;
+            bool casting = e->GetCurrentSpell(CURRENT_GENERIC_SPELL) || e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if ((casting && IsHealerP(e)) || (killWindow && (e == t || IsHealerP(e))))
+                best = e;
+        }
+        if (best && BtPvp::DrAllows(best, D_GNAW) && pet->CastSpell(best, D_GNAW, false) == SPELL_CAST_OK)
+        {
+            Act(c, "ghoul gnaw");
+            return false;  // pet ability: not our GCD
+        }
+        return false;
+    }
+
+    bool UnholyTricks(Ctx& c, Player* t, bool killWindow)
+    {
+        Player* bot = c.bot;
+        GhoulGnaw(c, t, killWindow);
+        Pet* pet = bot->GetPet();
+        if (Hp(bot) < 30.0f && pet && pet->IsAlive() && Cast(c, bot, D_DEATHPACT, "death pact"))
+            return true;
+        // feared / charmed teammate magic is not ours to dispel; Lichborne + Death Coil self heal when low
+        if (bot->HasAura(D_LICHBORNE) && Hp(bot) < 60.0f && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+            return true;
+        if (killWindow && t && Dist(bot, t) < 6.0f && Casting(bot) == false)
+        {
+            bool runesDry = true;
+            for (uint8 i = 0; i < MAX_RUNES; ++i)
+                if (bot->GetRuneCooldown(i) == 0)
+                    runesDry = false;
+            if (runesDry && Cast(c, bot, D_ERW, "empower rune weapon"))
+                return false;  // off-GCD
+        }
+        return false;
+    }
+
+    bool UnholyRotation(Ctx& c, Player* t, bool killWindow)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        bool ff = t->HasAura(D_FROST_FEVER, bot->GetGUID());
+        bool bp = t->HasAura(D_BLOOD_PLAGUE, bot->GetGUID());
+        uint32 rp = bot->GetPower(POWER_RUNIC_POWER) / 10;
+        // Death Coil when runic power caps / the target is out of reach
+        if ((rp >= 80 || (rp >= 40 && !bot->IsWithinMeleeRange(t))) && Cast(c, t, D_COIL, "death coil"))
+            return true;
+        if (!ff && Cast(c, t, D_ICY, "icy touch"))
+            return true;
+        if (!bp && Cast(c, t, D_PLAGUE, "plague strike"))
+            return true;
+        if (ff && bp && Cast(c, t, D_SCOURGE, "scourge strike"))
+            return true;
+        if (Cast(c, t, D_BLOODSTRIKE, "blood strike"))
+            return true;
+        if (rp >= 40 && Cast(c, t, D_COIL, "death coil (dump)"))
+            return true;
+        if (!ff || !bp)
+            return false;
+        // nothing else: refresh a disease early with spare runes
+        if (Cast(c, t, D_ICY, "icy touch (spare)"))
+            return true;
+        return false;
+    }
+
+    MeleeSpec const SPEC_DK_UNHOLY = {&KIT_UNHOLY, &UnholyRotation, &UnholyMaintain, &UnholyTricks};
+}  // namespace BrainImpl

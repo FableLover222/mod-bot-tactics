@@ -2160,7 +2160,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             return false;
         }
     }
-    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 255)) : -1;
+    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 1023)) : -1;
 
     std::string mapErr;
     if (UsableMaps(mapKey, true, mapErr).empty())
@@ -2303,7 +2303,9 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             // Legacy AI per side (A/B bench vs the v22 class logic): mask bit 2 = A, bit 3 = B.
             PlayerbotAI::SetLegacyPvp(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 4 : 8)));
             // Stage 1 PvP brain per side: mask bit 4 (16) = A, bit 5 (32) = B.
-            Brain::SetOverride(gd, pvpMask < 0 ? -1 : ((pvpMask & (s == 0 ? 16 : 32)) ? 1 : 0));
+            // Stage 2 role brain (melee specs: Arms / Unholy / Ret ...) also: mask 256 = A, 512 = B (override 2).
+            Brain::SetOverride(gd, pvpMask < 0 ? -1
+                                              : ((pvpMask & (s == 0 ? 16 : 32)) ? ((pvpMask & (s == 0 ? 256 : 512)) ? 2 : 1) : 0));
             // Test option: mask 64 (A) / 128 (B) = that side's playerbots focus DPS first (e.g. train the hunter).
             BotTactics::SetTargetModeOverride(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 64 : 128)) ? 3 : -1);
             if (!ObjectAccessor::FindConnectedPlayer(gd))
@@ -2355,7 +2357,7 @@ bool ArenaBench::HandleScenario(ChatHandler* handler, std::string const& args)
         uint32 v = 0;
         if (w[k].rfind("mask=", 0) == 0 && w[k].size() > 5 &&
             std::all_of(w[k].begin() + 5, w[k].end(), [](unsigned char c) { return std::isdigit(c); }))
-            scnMask = int(std::min<unsigned long>(std::stoul(w[k].substr(5)), 255));
+            scnMask = int(std::min<unsigned long>(std::stoul(w[k].substr(5)), 1023));
         else if (ParseLanesToken(w[k], v, bad) && !bad)
             lanes = v;
         else if (!w[k].empty() && std::all_of(w[k].begin(), w[k].end(), [](unsigned char c) { return std::isdigit(c); }))

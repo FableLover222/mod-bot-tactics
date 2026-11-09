@@ -1,0 +1,276 @@
+/*
+ * mod-bot-tactics - PvP brain: HEALER role layer (Disc priest today).
+ *
+ * Owns: cancelling a cast that is about to be interrupted (a cast of the spec's bait school is let through: the
+ * fake cast), heal-target choice, state (Heal / SelfSurvive / LosBreak / Reposition), movement (proactive pillar
+ * spot, pillar to pillar when trained, LOS break vs a caster, run to the partner, keep distance from a slowed melee),
+ * the interrupt-aware cast gate, walking into range of an immunity break, and the "team is safe" gate for damage.
+ * The spec supplies its emergency instants, heals, utility and damage.
+ */
+
+namespace BrainImpl
+{
+    struct HealerSpec
+    {
+        Kit const* kit;
+        uint32 baitSchoolMask;  // a cast of this school is the bait (fake cast): never cancelled for an interrupt
+        // instants before movement (saves, shields, peels, dispels, bait); true = used the GCD
+        bool (*Emergency)(Ctx& c, Player* low, Player* onMe, Player* partner);
+        // heals (and the no-empty-GCD filler while trained); wantStill = we are standing (cast-time heals ok)
+        bool (*Heal)(Ctx& c, Player* low, Player* onMe, Player* partner, bool wantStill);
+        // utility while healthy (enemy buff dispel, self buffs, mana)
+        bool (*Utility)(Ctx& c, Player* low, Player* partner, Player* dt);
+        // damage when the team is safe
+        bool (*Damage)(Ctx& c, Player* dt, float lh, bool wantStill);
+    };
+
+    bool CastSafe(Ctx& c, uint32 castMs)
+    {
+        // a melee next to us whose interrupt is on cooldown cannot stop the cast: heal through it
+        return !InterruptThreat(c, castMs);
+    }
+
+    // Healer positioning score of a point (lower = better): keep LOS / range to our partner, break LOS to enemy
+    // casters and the enemy healer (pillar play), stay out of enemy melee reach, short walk. trained = a melee is on
+    // us: points that do not gain distance from it are penalised, the enemy healer's LOS weighs more (its melee
+    // follows us out of its heals).
+    float SpotScore(Ctx& c, Player* partner, Player* trainer, float x, float y, float z, float walk)
+    {
+        float sc = walk * 0.35f;
+        if (partner && partner != c.bot)
+        {
+            if (!LosFromPoint(partner, x, y, z))
+                sc += 30.0f;
+            float dp = partner->GetDistance2d(x, y);
+            if (dp > 28.0f)
+                sc += 12.0f + (dp - 28.0f);
+        }
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e))
+                continue;
+            float de = e->GetDistance2d(x, y);
+            if (IsMeleeP(e))
+            {
+                if (e == trainer)
+                {
+                    float now = Dist(c.bot, e);
+                    if (de < now + 2.0f)
+                        sc += 10.0f;
+                }
+                else if (de < 8.0f)
+                    sc += 10.0f;
+                continue;
+            }
+            if (de < 40.0f && LosFromPoint(e, x, y, z))
+                sc += IsHealerP(e) ? (trainer ? 9.0f : 5.0f) : 7.0f;
+        }
+        return sc;
+    }
+
+    // Best nearby spot by SpotScore (4 / 8 / 12 yd rings); returns true when it beats staying put by `margin`.
+    bool PillarSpot(Ctx& c, Player* partner, Player* trainer, float margin, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float cur = SpotScore(c, partner, trainer, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 0.0f);
+        float best = cur;
+        bool found = false;
+        for (float r : {4.0f, 8.0f, 12.0f})
+            for (int k = 0; k < 12; ++k)
+            {
+                float a = float(k) * float(M_PI) / 6.0f;
+                float x = bot->GetPositionX() + std::cos(a) * r;
+                float y = bot->GetPositionY() + std::sin(a) * r;
+                float z;
+                if (!PointOk(bot, x, y, z))
+                    continue;
+                float sc = SpotScore(c, partner, trainer, x, y, z, r);
+                if (sc < best)
+                {
+                    best = sc;
+                    ox = x;
+                    oy = y;
+                    oz = z;
+                    found = true;
+                }
+            }
+        return found && best + margin < cur;
+    }
+
+    void HealerTick(Ctx& c, HealerSpec const& sp)
+    {
+        Kit const& k = *sp.kit;
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        Player* onMe = MeleeOn(c, bot, 7.0f);
+        Player* partner = c.partner;
+
+        // Cancel a cast that is about to be interrupted (enemy with a ready interrupt got in reach).
+        if (Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        {
+            int32 left = cs->GetCastTimeRemaining();
+            // a bait-school cast is the fake cast: let them kick it, it only locks that school
+            bool bait = sp.baitSchoolMask && cs->GetSpellInfo()->GetSchoolMask() == sp.baitSchoolMask;
+            if (!bait && left > 250 && InterruptThreat(c, uint32(left)))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (interrupt threat)");
+            }
+            else
+                return;
+        }
+        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        {
+            if (InterruptThreat(c, 600) && Hp(bot) > 30.0f)
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, "cancel channel (interrupt threat)");
+            }
+            else
+                return;
+        }
+
+        // heal target: lowest ally
+        Player* low = bot;
+        for (Player* a : c.allies)
+            if (Hp(a) < Hp(low))
+                low = a;
+        float lh = Hp(low);
+
+        // state ---------------------------------------------------------------------------------------
+        Player* casterOnMe = nullptr;
+        for (Player* e : c.enemies)
+            if (!IsMeleeP(e) && !IsHealerP(e) && e->GetVictim() == bot && Dist(e, bot) < 40.0f && Los(e, bot))
+                casterOnMe = e;
+        if (onMe)
+            SetState(c, St::SelfSurvive);
+        else if (casterOnMe && Hp(bot) < 70.0f)
+            SetState(c, St::LosBreak);
+        else if (partner && (Dist(bot, partner) > 28.0f || !Los(bot, partner)))
+            SetState(c, St::Reposition);
+        else
+            SetState(c, St::Heal);
+
+        // emergencies (instant, usable while moving) -------------------------------------------------------
+        if (sp.Emergency && sp.Emergency(c, low, onMe, partner))
+            return;
+
+        // movement by state ----------------------------------------------------------------------------
+        uint32 breakId = k.immunityBreak ? Rank(c, k.immunityBreak) : 0;
+        bool wantStill = false;
+        switch (s.st)
+        {
+            case St::SelfSurvive:
+            {
+                // trained: pillar to pillar - keep LOS to the partner (his peels), drag the melee out of its healer's
+                // LOS, gain distance when it is slowed; run to the partner when he is far
+                float d = Dist(bot, onMe);
+                float x, y, z;
+                if (partner && (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
+                {
+                    if (AwayPoint(c, onMe, 7.0f, partner, x, y, z))
+                        MoveTo(c, x, y, z, "kite to partner");
+                }
+                else
+                {
+                    if (!s.losValid || c.now - s.losPickMs > 1200)
+                    {
+                        s.losValid = PillarSpot(c, partner, onMe, 3.0f, s.lx, s.ly, s.lz);
+                        s.losPickMs = c.now;
+                    }
+                    if (s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                        MoveTo(c, s.lx, s.ly, s.lz, "kite pillar to pillar");
+                    else if ((Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
+                        MoveTo(c, x, y, z, "kite slowed melee");
+                    else if (s.moving && MovingNow(bot))
+                        StopMove(c);
+                }
+                break;
+            }
+            case St::LosBreak:
+            {
+                if (!s.losValid || c.now - s.losPickMs > 1500)
+                {
+                    s.losValid = LosBreakPoint(c, casterOnMe, partner, s.lx, s.ly, s.lz);
+                    s.losPickMs = c.now;
+                }
+                if (s.losValid)
+                    MoveTo(c, s.lx, s.ly, s.lz, "los break (pillar)");
+                break;
+            }
+            case St::Reposition:
+            {
+                if (partner)
+                    MoveTo(c, partner->GetPositionX(), partner->GetPositionY(), partner->GetPositionZ(), "to partner");
+                break;
+            }
+            default:
+            {
+                // walk into immunity-break range of a bubbled enemy
+                Player* bubbled = nullptr;
+                for (Player* e : c.enemies)
+                    if ((e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK)) && (Dist(bot, e) >= 27.0f || !Los(bot, e)))
+                        bubbled = e;
+                if (bubbled && breakId && lh > 45.0f && !OnCd(bot, breakId))
+                {
+                    MoveTo(c, bubbled->GetPositionX(), bubbled->GetPositionY(), bubbled->GetPositionZ(), "to mass dispel range");
+                    break;
+                }
+                // keep away from enemy melee that is not on us; otherwise stand still and cast
+                Player* closeMelee = MeleeOn(c, bot, 12.0f);
+                float x, y, z;
+                // proactive pillar play while the team is safe: a spot with LOS to the partner and out of the enemy
+                // casters' / healer's LOS (re-evaluated every 2 s, moved to only when clearly better)
+                if (lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
+                {
+                    s.losValid = PillarSpot(c, partner, nullptr, 6.0f, s.lx, s.ly, s.lz);
+                    s.losPickMs = c.now;
+                }
+                if (lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                    MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
+                else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
+                    MoveTo(c, x, y, z, "keep distance");
+                else
+                {
+                    wantStill = true;
+                    if (s.moving && MovingNow(bot))
+                        StopMove(c);
+                }
+                break;
+            }
+        }
+
+        // heals ------------------------------------------------------------------------------------------
+        if (sp.Heal && sp.Heal(c, low, onMe, partner, wantStill))
+            return;
+
+        // Immunity break (Mass Dispel a Divine Shield / Ice Block) when we are not about to be interrupted
+        if (breakId && lh > 45.0f && CastSafe(c, 1700))
+            for (Player* e : c.enemies)
+                if (e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK))
+                {
+                    if (Dist(bot, e) < 28.0f && Los(bot, e))
+                    {
+                        if (CastAt(c, e, k.immunityBreak, "mass dispel immunity"))
+                            return;
+                    }
+                    else if (!onMe && !OnCd(bot, breakId))
+                    {
+                        MoveTo(c, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), "to mass dispel range");
+                        return;
+                    }
+                }
+
+        // utility when healthy -------------------------------------------------------------------------------
+        Player* dt = DamageTarget(c);
+        if (sp.Utility && sp.Utility(c, low, partner, dt))
+            return;
+
+        // Damage when the team is safe (owner): nobody below 60%, no melee on us, mana to spare. Healing above
+        // always came first.
+        float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        bool safe = lh >= 60.0f && !MeleeOn(c, bot, 8.0f) && mana > 30.0f;
+        if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
+            return;
+    }
+}  // namespace BrainImpl

@@ -1,0 +1,937 @@
+/*
+ * mod-bot-tactics - PvP brain, shared core (see Brain.h): switches, world model, primitives, team coach.
+ *
+ * Layout (header-only, all included once at the end of BotTacticsModule.cpp through BrainImpl.h):
+ *   Core.h        world model (allies / enemies / roles / CC / interrupt threats), primitives (face-then-cast,
+ *                 movement owner, attack-mode owner, pets, trinket), team coach (kill target, our-CC set)
+ *   ClassData.h   per-class ability tables (Kit): interrupts, CC, slows, gap closers, defensives, peels, tricks
+ *   RoleRanged.h  ranged layer: kite / stand, range + LOS keeping, healer LOS, peels, shoot on the move
+ *   RoleHealer.h  healer layer: fake casts, interrupt-aware casting, pillars / LOS, trained play, safe damage
+ *   RoleMelee.h   melee layer: stick, gap closers, slows, interrupts, healer CC swap, peel, defensives
+ *   Spec*.h       per spec: kit + rotation hooks only
+ *
+ * Runs on the thread that updates the bot (map update); per-bot / per-team state lives in mutex-guarded maps, a
+ * 2v2 arena is one map so both team members are updated by the same thread.
+ */
+
+#include "brain/Brain.h"
+
+#include "AiFactory.h"
+#include "Battleground.h"
+#include "Config.h"
+#include "GameTime.h"
+#include "Item.h"
+#include "Log.h"
+#include "Map.h"
+#include "MotionMaster.h"
+#include "MoveSpline.h"
+#include "ObjectAccessor.h"
+#include "Pet.h"
+#include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
+#include "SharedDefines.h"
+#include "Spell.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Timer.h"
+
+#include "Pvp/BtPvp.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <mutex>
+#include <sstream>
+#include <unordered_map>
+#include <vector>
+
+// Defined in mod-playerbots PlayerbotAI.cpp (no header change: one global function pointer).
+extern bool (*g_btBrainHook)(Player* bot, PlayerbotAI* ai, uint32 elapsed);
+
+namespace BrainImpl
+{
+    // ------------------------------------------------------------------------------------------------
+    // switches
+    // ------------------------------------------------------------------------------------------------
+    std::atomic<bool> g_enabled{false};
+    std::mutex g_ovLock;
+    std::unordered_map<uint64, int> g_overrides;
+    std::atomic<uint32> g_activeTicks{0};
+
+    int OverrideOf(uint64 raw)
+    {
+        std::lock_guard<std::mutex> lock(g_ovLock);
+        auto it = g_overrides.find(raw);
+        return it == g_overrides.end() ? -1 : it->second;
+    }
+
+    constexpr uint32 TICK_MS = 100;
+
+    // Stage 2 specs (melee role) are claimed only with override 2 (bench mask 256 / 512) or BotTactics.Brain.Melee.
+    std::atomic<bool> g_meleeEnabled{false};
+
+    // True when the brain has a spec executor for this player (defined in BrainImpl.h, spec registry).
+    bool BrainDriven(Player* p);
+
+    // ------------------------------------------------------------------------------------------------
+    // spells (rank 1 ids; the bot's highest known rank is resolved per bot)
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32
+    {
+        // hunter
+        H_AUTO = 75, H_SERPENT = 1978, H_ARCANE = 3044, H_STEADY = 56641, H_AIMED = 19434, H_CHIMERA = 53209,
+        H_KILL = 53351, H_SILENCE = 34490, H_SCATTER = 19503, H_CONC = 5116, H_WINGCLIP = 2974, H_RAPTOR = 2973,
+        H_DISENGAGE = 781, H_DETER = 19263, H_FROSTTRAP = 13809, H_FREEZEARROW = 60192, H_RAPID = 3045,
+        H_READINESS = 23989, H_MASTERSCALL = 53271, H_DRAGONHAWK = 61846, H_VIPER = 34074, H_HAWK = 13165,
+        H_VIPERSTING = 3034,
+        // priest
+        P_SHIELD = 17, P_WEAKSOUL = 6788, P_PENANCE = 47540, P_FLASH = 2061, P_RENEW = 139, P_POM = 33076,
+        P_POM_BUFF = 41635, P_SCREAM = 8122, P_PAINSUP = 33206, P_DISPEL = 527, P_FEARWARD = 6346, P_FIEND = 34433,
+        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092, P_SMITE = 585,
+        // misc
+        PVP_TRINKET = 42292, EMFH = 59752, WOTF = 7744,
+        // enemy auras
+        A_DIVINE_SHIELD = 642, A_HOF = 1044, A_BERSERKER_RAGE = 18499, A_LICHBORNE = 49039, A_ICE_BLOCK = 45438,
+        A_DETERRENCE = 19263, A_BLADESTORM = 46924, A_CLOAK = 31224
+    };
+
+    // Player interrupts (all ranks) - the world model reads their real cooldowns.
+    uint32 const INTERRUPTS[] = {6552, 6554, 72, 1671, 1672, 29704, 1766, 1767, 1768, 1769, 38768, 47528,
+                                 2139, 57994, 34490, 47476, 15487};
+
+    // ------------------------------------------------------------------------------------------------
+    // state
+    // ------------------------------------------------------------------------------------------------
+    enum class St : uint8
+    {
+        None,
+        // hunter
+        Ranged, Kite, MeleeContact, Peel, Defensive,
+        // disc
+        Heal, SelfSurvive, Reposition, LosBreak,
+        // both
+        Controlled, Approach,
+        // melee
+        Stick, HealerCc, PeelMate, Survive
+    };
+
+    char const* StName(St s)
+    {
+        switch (s)
+        {
+            case St::Ranged: return "Ranged";
+            case St::Kite: return "Kite";
+            case St::MeleeContact: return "MeleeContact";
+            case St::Peel: return "Peel";
+            case St::Defensive: return "Defensive";
+            case St::Heal: return "Heal";
+            case St::SelfSurvive: return "SelfSurvive";
+            case St::Reposition: return "Reposition";
+            case St::LosBreak: return "LosBreak";
+            case St::Controlled: return "Controlled";
+            case St::Approach: return "Approach";
+            case St::Stick: return "Stick";
+            case St::HealerCc: return "HealerCc";
+            case St::PeelMate: return "PeelMate";
+            case St::Survive: return "Survive";
+            default: return "None";
+        }
+    }
+
+    struct BotState
+    {
+        uint8 cls = 0;
+        uint8 tab = 255;
+        uint32 instance = 0;
+        uint32 accum = 0;
+        St st = St::None;
+        uint32 stSince = 0;
+        std::unordered_map<uint32, uint32> rank;
+        // movement owner
+        bool moving = false;
+        float mx = 0, my = 0, mz = 0;
+        uint32 moveMs = 0;
+        uint32 losPickMs = 0;
+        float lx = 0, ly = 0, lz = 0;
+        bool losValid = false;
+        uint32 lastShieldMs = 0;
+        uint32 lastBaitMs = 0;
+        uint32 lastScreamTry = 0;
+        uint32 kiteUntil = 0;
+        // melee
+        ObjectGuid swapTo;       // local target override (unreachable kill target / healer CC swap)
+        uint32 swapUntil = 0;
+        uint32 noLosSince = 0;   // kill target out of LOS since (0 = in LOS)
+        uint32 lastStanceMs = 0;
+        uint32 lastGapMs = 0;
+        uint32 lastPeelMs = 0;
+        uint32 lastAntiFearMs = 0;
+    };
+
+    struct Coach
+    {
+        ObjectGuid kill;
+        uint32 killSince = 0;
+        uint32 updMs = 0;
+        uint32 lastSeen = 0;
+        // CC announced by a teammate (e.g. Psychic Scream in ~0.5 s): damage dealers stop hitting it now
+        ObjectGuid ccPending;
+        // last position where each enemy was seen (stealth memory)
+        struct Seen
+        {
+            float x = 0, y = 0, z = 0;
+            uint32 ms = 0;
+        };
+        std::unordered_map<uint64, Seen> seen;
+        uint32 ccPendingMs = 0;
+    };
+
+    std::mutex g_stLock;
+    std::unordered_map<uint64, BotState> g_states;
+    std::unordered_map<uint64, Coach> g_coaches;  // key = instance id << 1 | team
+
+    BotState& StateOf(Player* bot)
+    {
+        std::lock_guard<std::mutex> lock(g_stLock);
+        return g_states[bot->GetGUID().GetRawValue()];
+    }
+
+    Coach& CoachOf(uint32 instance, TeamId team)
+    {
+        std::lock_guard<std::mutex> lock(g_stLock);
+        return g_coaches[(uint64(instance) << 1) | uint64(team == TEAM_HORDE ? 1 : 0)];
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // world model
+    // ------------------------------------------------------------------------------------------------
+    struct Ctx
+    {
+        Player* bot = nullptr;
+        PlayerbotAI* ai = nullptr;
+        Battleground* bg = nullptr;
+        BotState* s = nullptr;
+        Coach* co = nullptr;
+        uint32 now = 0;
+        std::vector<Player*> allies;   // alive, includes the bot
+        std::vector<Player*> enemies;  // alive and visible
+        Player* healer = nullptr;      // our healer (alive) or nullptr
+        Player* partner = nullptr;     // first other ally
+        // enemies we cannot see (stealth): last known position + ms since seen (world model memory, <= 10 s)
+        struct Ghost
+        {
+            Player* p;
+            float x, y, z;
+            uint32 age;
+        };
+        std::vector<Ghost> hidden;
+    };
+
+    float Hp(Unit* u) { return u ? u->GetHealthPct() : 100.0f; }
+
+    // Role cache (spec lookups walk the talent tree): bit 1 = known, 2 = healer, 4 = melee. Refreshed every 60 s.
+    struct RoleRec
+    {
+        uint8 role = 0;
+        uint32 ms = 0;
+    };
+    std::unordered_map<uint64, RoleRec> g_roles;
+
+    uint8 RoleOf(Player* p)
+    {
+        uint32 now = getMSTime();
+        uint64 raw = p->GetGUID().GetRawValue();
+        {
+            std::lock_guard<std::mutex> lock(g_stLock);
+            auto it = g_roles.find(raw);
+            if (it != g_roles.end() && now - it->second.ms < 60000)
+                return it->second.role;
+        }
+        uint8 r = 1;
+        if (PlayerbotAI::IsHeal(p, true))
+            r |= 2;
+        if (PlayerbotAI::IsMelee(p, true))
+            r |= 4;
+        std::lock_guard<std::mutex> lock(g_stLock);
+        g_roles[raw] = RoleRec{r, now};
+        return r;
+    }
+
+    bool IsHealerP(Player* p) { return p && (RoleOf(p) & 2); }
+    bool IsMeleeP(Player* p) { return p && (RoleOf(p) & 4); }
+
+    bool Controlled(Unit* u) { return BtPvp::IsControlled(u); }
+
+    bool Rooted(Unit* u) { return u->HasAuraType(SPELL_AURA_MOD_ROOT) || u->HasUnitState(UNIT_STATE_ROOT); }
+
+    bool Slowed(Unit* u) { return Rooted(u) || u->GetSpeedRate(MOVE_RUN) < 0.85f; }
+
+    // Remaining ms of the longest hard control (stun / fear / incapacitate / confuse) on u; 0 = none.
+    int32 HardCcLeft(Unit* u)
+    {
+        int32 best = 0;
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            Aura const* a = kv.second->GetBase();
+            SpellInfo const* si = a->GetSpellInfo();
+            if (kv.second->IsPositive())
+                continue;
+            bool cc = false;
+            for (SpellEffectInfo const& eff : si->GetEffects())
+            {
+                switch (eff.ApplyAuraName)
+                {
+                    case SPELL_AURA_MOD_STUN:
+                    case SPELL_AURA_MOD_FEAR:
+                    case SPELL_AURA_MOD_CONFUSE:
+                    case SPELL_AURA_MOD_CHARM:
+                    case SPELL_AURA_MOD_PACIFY_SILENCE:
+                        cc = true;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            if (!cc && !(si->GetAllEffectsMechanicMask() & ((1ULL << MECHANIC_POLYMORPH) | (1ULL << MECHANIC_SAPPED) |
+                                                             (1ULL << MECHANIC_DISORIENTED) | (1ULL << MECHANIC_FREEZE) |
+                                                             (1ULL << MECHANIC_HORROR))))
+                continue;
+            best = std::max(best, a->GetDuration());
+        }
+        return best;
+    }
+
+    // Breakable CC (fear / disorient / incapacitate that ends on damage) on u: nobody on our team damages it.
+    bool InBreakableCc(Unit* u)
+    {
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            if (kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (!BtPvp::BreaksOnDamage(si))
+                continue;
+            if (BtPvp::IsCcSpell(si) || si->HasAura(SPELL_AURA_MOD_FEAR) || si->HasAura(SPELL_AURA_MOD_CONFUSE) ||
+                si->HasAura(SPELL_AURA_MOD_STUN))
+                return true;
+        }
+        return false;
+    }
+
+    bool DamageImmune(Unit* u)
+    {
+        return u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK) || u->HasAura(A_DETERRENCE);
+    }
+
+    bool PhysImmune(Unit* u)
+    {
+        if (u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK))
+            return true;
+        for (uint32 bop : {1022u, 5599u, 10278u})
+            if (u->HasAura(bop))
+                return true;
+        return false;
+    }
+
+    bool FearImmune(Unit* u)
+    {
+        return u->HasAura(A_BERSERKER_RAGE) || u->HasAura(P_FEARWARD) || u->HasAura(A_LICHBORNE) ||
+               u->HasAura(A_BLADESTORM) || u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK);
+    }
+
+    bool Los(Unit* a, Unit* b) { return a->IsWithinLOSInMap(b); }
+
+    float Dist(Unit* a, Unit* b) { return a->GetDistance(b); }
+
+    // Enemy melee standing on u (within `r` yd), not hard-controlled.
+    Player* MeleeOn(Ctx& c, Unit* u, float r)
+    {
+        Player* best = nullptr;
+        float bd = r;
+        for (Player* e : c.enemies)
+        {
+            if (!IsMeleeP(e) || Controlled(e))
+                continue;
+            float d = Dist(e, u);
+            if (d <= bd)
+            {
+                bd = d;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    // Enemy whose ready interrupt can reach us before a cast of castMs ends.
+    Player* InterruptThreat(Ctx& c, uint32 castMs)
+    {
+        Player* bot = c.bot;
+        for (Player* e : c.enemies)
+        {
+            int32 cc = HardCcLeft(e);
+            if (cc >= int32(castMs))
+                continue;
+            for (uint32 id : INTERRUPTS)
+            {
+                if (!e->HasSpell(id))
+                    continue;
+                if (e->GetSpellCooldownDelay(id) > castMs / 2)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+                float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
+                float closing = 0.0f;
+                if (!Rooted(e) && r <= 6.0f)
+                    closing = (Slowed(e) ? 2.5f : 6.0f) * float(castMs) / 1000.0f;
+                float d = Dist(e, bot);
+                if (d > r + 1.5f + closing)
+                    continue;
+                if (d > 6.0f && !Los(e, bot))
+                    continue;
+                return e;
+            }
+        }
+        // stealthed enemies: from where we last saw them, they can have walked (stealth speed ~5 yd/s) since
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (g.age > 10000)
+                continue;
+            for (uint32 id : INTERRUPTS)
+            {
+                if (!g.p->HasSpell(id) || g.p->GetSpellCooldownDelay(id) > castMs / 2)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+                float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
+                float reach = r + 1.5f + 5.0f * float(g.age + castMs) / 1000.0f;
+                if (bot->GetDistance(g.x, g.y, g.z) <= std::min(reach, 25.0f))
+                    return g.p;
+            }
+        }
+        return nullptr;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // primitives
+    // ------------------------------------------------------------------------------------------------
+    void Act(Ctx& c, std::string const& what)
+    {
+        c.ai->lastExecAction = what;
+        c.ai->lastExecTrigger = std::string("brain ") + StName(c.s->st);
+        c.ai->lastExecMs = getMSTime();
+    }
+
+    void SetState(Ctx& c, St st)
+    {
+        if (c.s->st == st)
+            return;
+        c.s->st = st;
+        c.s->stSince = c.now;
+        Act(c, std::string("state ") + StName(st));
+    }
+
+    uint32 Rank(Ctx& c, uint32 first)
+    {
+        auto it = c.s->rank.find(first);
+        if (it != c.s->rank.end())
+            return it->second;
+        uint32 id = sSpellMgr->GetLastSpellInChain(first);
+        if (!id)
+            id = first;
+        uint32 found = 0;
+        for (int guard = 0; id && guard < 20; ++guard)
+        {
+            if (c.bot->HasSpell(id))
+            {
+                found = id;
+                break;
+            }
+            uint32 prev = sSpellMgr->GetPrevSpellInChain(id);
+            if (prev == id)
+                break;
+            id = prev;
+        }
+        c.s->rank[first] = found;
+        return found;
+    }
+
+    bool Casting(Player* bot)
+    {
+        return bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+    }
+
+    bool OnCd(Player* bot, uint32 id) { return !id || bot->HasSpellCooldown(id); }
+
+    bool Ready(Ctx& c, uint32 id)
+    {
+        if (!id)
+            return false;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (!si)
+            return false;
+        if (c.bot->HasSpellCooldown(id))
+            return false;
+        if (si->StartRecoveryTime && c.bot->GetGlobalCooldownMgr().HasGlobalCooldown(si))
+            return false;
+        int32 cost = si->CalcPowerCost(c.bot, si->GetSchoolMask());
+        if (cost > 0 && int32(c.bot->GetPower(Powers(si->PowerType))) < cost)
+            return false;
+        return true;
+    }
+
+    bool MovingNow(Player* bot) { return bot->isMoving() || !bot->movespline->Finalized(); }
+
+    void StopMove(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->GetMotionMaster()->MoveIdle();
+        }
+        // always: after Clear() the spline can still be running (isMoving() already false) and carry us on
+        bot->StopMoving();
+        bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_MASK_MOVING);
+        c.s->moving = false;
+    }
+
+    void Face(Player* bot, Unit* t)
+    {
+        if (!t || t == bot)
+            return;
+        bot->SetOrientation(bot->GetAngle(t));
+        if (!bot->IsRooted())
+            bot->SendMovementFlagUpdate(true);
+    }
+
+    // Movement owner: re-issues a point only when the destination changed.
+    void MoveTo(Ctx& c, float x, float y, float z, char const* why)
+    {
+        BotState& s = *c.s;
+        if (Rooted(c.bot) || Controlled(c.bot))
+            return;
+        bool idle = c.bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE;
+        float dd = (s.mx - x) * (s.mx - x) + (s.my - y) * (s.my - y);
+        if (s.moving && !idle && dd < 4.0f && c.now - s.moveMs < 1500)
+            return;
+        // a moving destination (kite points follow us): re-path at most every 400 ms
+        if (s.moving && !idle && dd < 36.0f && c.now - s.moveMs < 400)
+            return;
+        c.bot->GetMotionMaster()->Clear();
+        c.bot->GetMotionMaster()->MovePoint(0, x, y, z);
+        s.moving = true;
+        s.mx = x;
+        s.my = y;
+        s.mz = z;
+        s.moveMs = c.now;
+        Act(c, std::string("move ") + why);
+    }
+
+    void Chase(Ctx& c, Unit* t, char const* why)
+    {
+        if (Rooted(c.bot) || Controlled(c.bot))
+            return;
+        MotionMaster* mm = c.bot->GetMotionMaster();
+        if (mm->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && c.bot->GetVictim() == t)
+            return;
+        mm->Clear();
+        mm->MoveChase(t);
+        c.s->moving = true;
+        c.s->moveMs = c.now;
+        Act(c, std::string("chase ") + why);
+    }
+
+    // Walkable-ish point: ground found close to our height and a clear line from us.
+    bool PointOk(Player* bot, float x, float y, float& z)
+    {
+        Map* map = bot->GetMap();
+        float h = map->GetHeight(bot->GetPhaseMask(), x, y, bot->GetPositionZ() + 4.0f, true, 30.0f);
+        if (h <= INVALID_HEIGHT + 1.0f || std::fabs(h - bot->GetPositionZ()) > 3.5f)
+            return false;
+        z = h;
+        return map->isInLineOfSight(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ() + 1.5f, x, y,
+                                    h + 1.5f, bot->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+    }
+
+    bool LosFromPoint(Unit* u, float x, float y, float z)
+    {
+        return u->GetMap()->isInLineOfSight(u->GetPositionX(), u->GetPositionY(), u->GetPositionZ() + 2.0f, x, y,
+                                            z + 2.0f, u->GetPhaseMask(), LINEOFSIGHT_ALL_CHECKS,
+                                            VMAP::ModelIgnoreFlags::Nothing);
+    }
+
+    // A point `dist` yd away from `from`, bent towards `toward` (may be null). Tries several angles.
+    bool AwayPoint(Ctx& c, Unit* from, float dist, Unit* toward, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float base = from->GetAngle(bot);  // direction from the enemy through us
+        if (toward && Dist(bot, toward) > 6.0f)
+        {
+            float ta = bot->GetAngle(toward);
+            // blend: half way between "away" and "towards partner" unless that leads back into the enemy
+            float diff = Position::NormalizeOrientation(ta - base);
+            if (diff > float(M_PI))
+                diff -= 2.0f * float(M_PI);
+            if (std::fabs(diff) < float(M_PI) * 0.6f)
+                base = Position::NormalizeOrientation(base + diff * 0.6f);
+        }
+        static float const offs[] = {0.0f, 0.5f, -0.5f, 1.0f, -1.0f, 1.5f, -1.5f, 2.0f, -2.0f};
+        for (float o : offs)
+        {
+            float a = Position::NormalizeOrientation(base + o);
+            float x = bot->GetPositionX() + std::cos(a) * dist;
+            float y = bot->GetPositionY() + std::sin(a) * dist;
+            float z;
+            if (PointOk(bot, x, y, z))
+            {
+                ox = x;
+                oy = y;
+                oz = z;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A nearby point out of `enemy`'s LOS, preferring one that keeps LOS to `keep` (our partner).
+    bool LosBreakPoint(Ctx& c, Unit* enemy, Unit* keep, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float bestScore = 1e9f;
+        bool found = false;
+        for (float r : {4.0f, 7.0f, 10.0f, 14.0f})
+            for (int k = 0; k < 16; ++k)
+            {
+                float a = float(k) * float(M_PI) / 8.0f;
+                float x = bot->GetPositionX() + std::cos(a) * r;
+                float y = bot->GetPositionY() + std::sin(a) * r;
+                float z;
+                if (!PointOk(bot, x, y, z))
+                    continue;
+                if (LosFromPoint(enemy, x, y, z))
+                    continue;
+                float score = r;
+                if (keep && keep != bot && !LosFromPoint(keep, x, y, z))
+                    score += 12.0f;
+                // stay away from enemy melee
+                for (Player* e : c.enemies)
+                    if (IsMeleeP(e) && e->GetDistance2d(x, y) < 6.0f)
+                        score += 8.0f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    ox = x;
+                    oy = y;
+                    oz = z;
+                    found = true;
+                }
+            }
+        return found;
+    }
+
+    // Face-then-cast in the same tick. Stops movement first when the spell has a cast time or needs facing.
+    bool Cast(Ctx& c, Unit* tgt, uint32 first, char const* what, bool allowInterruptOwn = false)
+    {
+        uint32 id = Rank(c, first);
+        if (!id || !Ready(c, id))
+            return false;
+        Player* bot = c.bot;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (!tgt)
+            tgt = bot;
+        if (!allowInterruptOwn && Casting(bot))
+            return false;
+        bool hostile = tgt != bot && bot->IsHostileTo(tgt);
+        if (tgt != bot)
+        {
+            float maxR = si->GetMaxRange(!hostile, bot);
+            float minR = si->GetMinRange(!hostile);
+            if (maxR <= 6.0f)
+            {
+                if (!bot->IsWithinMeleeRange(tgt))
+                    return false;
+            }
+            else
+            {
+                float d = Dist(bot, tgt);
+                if (d > maxR - 0.5f || (minR > 0.0f && d < minR))
+                    return false;
+            }
+            if (!Los(bot, tgt))
+                return false;
+        }
+        bool hasCastTime = si->CalcCastTime(bot) > 0 || si->IsChanneled();
+        bool needFace = tgt != bot && (hostile || (si->FacingCasterFlags & SPELL_FACING_FLAG_INFRONT));
+        if (needFace && !bot->HasInArc(float(M_PI) * 0.8f, tgt))
+        {
+            if (MovingNow(bot))
+                StopMove(c);
+            Face(bot, tgt);
+        }
+        else if (hasCastTime && MovingNow(bot))
+            StopMove(c);
+        if (hostile)
+            bot->SetSelection(tgt->GetGUID());
+        SpellCastResult r = bot->CastSpell(tgt, id, false);
+        if (r == SPELL_CAST_OK)
+        {
+            Act(c, what);
+            return true;
+        }
+        return false;
+    }
+
+    bool CastAt(Ctx& c, Unit* where, uint32 first, char const* what)
+    {
+        uint32 id = Rank(c, first);
+        if (!id || !Ready(c, id) || Casting(c.bot))
+            return false;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (Dist(c.bot, where) > si->GetMaxRange(false, c.bot) - 1.0f || !Los(c.bot, where))
+            return false;
+        Face(c.bot, where);
+        if ((si->CalcCastTime(c.bot) > 0 || si->IsChanneled()) && MovingNow(c.bot))
+            StopMove(c);
+        if (c.bot->CastSpell(where->GetPositionX(), where->GetPositionY(), where->GetPositionZ(), id, false) ==
+            SPELL_CAST_OK)
+        {
+            Act(c, what);
+            return true;
+        }
+        return false;
+    }
+
+    // PvP trinket / racial when hard-controlled and it matters.
+    bool BreakCc(Ctx& c)
+    {
+        Player* bot = c.bot;
+        int32 left = HardCcLeft(bot);
+        if (left < 2500)
+            return false;
+        bool matters = Hp(bot) < 65.0f || (c.partner && Hp(c.partner) < 50.0f) || left > 5000;
+        if (!matters)
+            return false;
+        if (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) &&
+            bot->CastSpell(bot, EMFH, false) == SPELL_CAST_OK)
+        {
+            Act(c, "every man for himself");
+            return true;
+        }
+        for (uint8 slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
+        {
+            Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!it)
+                continue;
+            ItemTemplate const* proto = it->GetTemplate();
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                if (proto->Spells[i].SpellId == int32(PVP_TRINKET))
+                {
+                    if (bot->HasSpellCooldown(PVP_TRINKET))
+                        return false;
+                    if (bot->CastSpell(bot, PVP_TRINKET, false, it) == SPELL_CAST_OK)
+                    {
+                        Act(c, "pvp trinket");
+                        return true;
+                    }
+                    return false;
+                }
+        }
+        return false;
+    }
+
+    // Attack mode owner (hunter): Auto Shot on target at range, melee in contact, nothing otherwise.
+    void AutoShot(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+        if (!t)
+        {
+            if (cur)
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            return;
+        }
+        if (cur && cur->m_targets.GetUnitTarget() == t)
+        {
+            if (!bot->HasInArc(float(M_PI) * 0.8f, t) && !MovingNow(bot))
+                Face(bot, t);
+            return;
+        }
+        // armed on another unit (e.g. one our team just feared): drop it before anything else
+        if (cur)
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        float d = Dist(bot, t);
+        if (d < 5.5f || d > 34.0f || !Los(bot, t))
+            return;
+        if (MovingNow(bot))
+            StopMove(c);  // Auto Shot fires only standing; facing the target on a running spline = backpedal
+        if (bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) || bot->GetVictim() != t)
+            bot->Attack(t, false);
+        Face(bot, t);
+        bot->SetSelection(t->GetGUID());
+        if (bot->CastSpell(t, H_AUTO, false) == SPELL_CAST_OK)
+            Act(c, "auto shot on");
+    }
+
+    void MeleeOnTarget(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        if (bot->GetVictim() != t || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+        {
+            bot->SetSelection(t->GetGUID());
+            bot->Attack(t, true);
+            Act(c, "melee attack");
+        }
+        // an off-target shot (Silencing Shot on the healer) moved the selection: back to the melee target
+        if (bot->GetTarget() != t->GetGUID())
+            bot->SetSelection(t->GetGUID());
+        if (!bot->HasInArc(float(M_PI) * 0.8f, t) && !MovingNow(bot))
+            Face(bot, t);
+    }
+
+    void PetAttack(Ctx& c, Unit* t)
+    {
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
+            return;
+        if (!t)
+        {
+            if (pet->GetVictim())
+            {
+                pet->AttackStop();
+                pet->GetCharmInfo()->SetIsCommandAttack(false);
+                c.ai->PetFollow();
+            }
+            return;
+        }
+        if (pet->GetVictim() == t)
+            return;
+        CharmInfo* ci = pet->GetCharmInfo();
+        pet->ClearUnitState(UNIT_STATE_FOLLOW);
+        if (pet->GetVictim())
+            pet->AttackStop();
+        ci->SetIsCommandAttack(true);
+        ci->SetIsAtStay(false);
+        ci->SetIsFollowing(false);
+        ci->SetIsCommandFollow(false);
+        ci->SetIsReturning(false);
+        pet->AI()->AttackStart(t);
+    }
+
+    // Pets / guardians never break our CC: the hunter pet goes passive while any enemy is in our breakable CC
+    // (commanded attacks still work), any pet or guardian (Shadowfiend) hitting a CC'd unit is pulled off.
+    void ControlPets(Ctx& c)
+    {
+        bool ourCc = false;
+        for (Player* e : c.enemies)
+            if (InBreakableCc(e) || (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500))
+                ourCc = true;
+        Pet* pet = c.bot->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            ReactStates want = ourCc ? REACT_PASSIVE : REACT_DEFENSIVE;
+            if (pet->GetReactState() != want)
+                pet->SetReactState(want);
+        }
+        std::vector<Unit*> ctl(c.bot->m_Controlled.begin(), c.bot->m_Controlled.end());
+        for (Unit* u : ctl)
+        {
+            if (!u || !u->IsAlive())
+                continue;
+            Unit* v = u->GetVictim();
+            if (v && (InBreakableCc(v) || (c.co->ccPending == v->GetGUID() && c.now - c.co->ccPendingMs < 1500)))
+            {
+                u->AttackStop();
+                if (CharmInfo* ci = u->GetCharmInfo())
+                    ci->SetIsCommandAttack(false);
+                u->GetMotionMaster()->Clear();
+                u->GetMotionMaster()->MoveFollow(c.bot, 2.0f, float(M_PI));
+                Act(c, "pull pet off our cc");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // team coach
+    // ------------------------------------------------------------------------------------------------
+    void UpdateCoach(Ctx& c)
+    {
+        Coach& co = *c.co;
+        if (c.now - co.updMs < 400 && co.updMs)
+            return;
+        co.updMs = c.now;
+        Player* cur = co.kill ? ObjectAccessor::FindPlayer(co.kill) : nullptr;
+        bool curOk = cur && std::find(c.enemies.begin(), c.enemies.end(), cur) != c.enemies.end();
+        Player* best = nullptr;
+        float bestScore = -1e9f;
+        // teammates the brain does not drive (playerbots class logic or a human) lead the focus: follow their target
+        std::vector<Unit*> mateTargets;
+        std::vector<Player*> brainMelee;  // our brain melee: the kill target should be one they can reach
+        for (Player* a : c.allies)
+        {
+            bool brainUnit = BrainDriven(a);
+            if (brainUnit && IsMeleeP(a))
+                brainMelee.push_back(a);
+            if (brainUnit || IsHealerP(a))
+                continue;
+            Unit* v = a->GetVictim();
+            if (!v)
+                v = ObjectAccessor::GetUnit(*a, a->GetTarget());
+            if (v)
+                mateTargets.push_back(v);
+        }
+        for (Player* e : c.enemies)
+        {
+            float sc = 100.0f - Hp(e);
+            if (std::find(mateTargets.begin(), mateTargets.end(), e) != mateTargets.end())
+                sc += 80.0f;
+            if (!IsHealerP(e))
+                sc += 30.0f;
+            if (e == cur)
+                sc += 20.0f;  // sticky
+            if (DamageImmune(e) || PhysImmune(e))
+                sc -= 200.0f;
+            if (InBreakableCc(e))
+                sc -= 100.0f;
+            // melee teams: reach matters (an enemy around a pillar / far away costs the uptime of both melee)
+            if (!brainMelee.empty())
+            {
+                float closest = 60.0f;
+                for (Player* m : brainMelee)
+                    closest = std::min(closest, Dist(m, e) + (Los(m, e) ? 0.0f : 10.0f));
+                sc -= std::min(closest, 40.0f) * 0.6f;
+            }
+            if (sc > bestScore)
+            {
+                bestScore = sc;
+                best = e;
+            }
+        }
+        if (best && (!curOk || best != cur))
+        {
+            co.kill = best->GetGUID();
+            co.killSince = c.now;
+        }
+    }
+
+    // The unit our damage dealers hit now: the kill target unless it is in our breakable CC / immune.
+    Player* DamageTarget(Ctx& c)
+    {
+        Player* k = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+        if (k && std::find(c.enemies.begin(), c.enemies.end(), k) == c.enemies.end())
+            k = nullptr;
+        auto pending = [&](Player* e) { return c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500; };
+        if (k && !InBreakableCc(k) && !DamageImmune(k) && !pending(k))
+            return k;
+        Player* alt = nullptr;
+        for (Player* e : c.enemies)
+            if (e != k && !InBreakableCc(e) && !DamageImmune(e) && !pending(e))
+                if (!alt || Dist(c.bot, e) < Dist(c.bot, alt))
+                    alt = e;
+        return alt;
+    }
+
+}  // namespace BrainImpl
+

@@ -85,6 +85,14 @@ BotTactics.Recorder.Enable = 1
 #    Default: 0 - off
 BotTactics.Brain.Enable = 0
 
+#    BotTactics.Brain.Melee
+#        Stage 2 role brain: with Brain.Enable also drives the melee specs (Arms warrior, Unholy DK, Ret paladin)
+#        through the melee role layer. The arena bench sets it per side with pvp mask bits 256 (A) / 512 (B)
+#        on top of 16 / 32.
+#    Default: 0 - off
+
+BotTactics.Brain.Melee = 0
+
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
 #        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off
