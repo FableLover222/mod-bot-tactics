@@ -74,7 +74,7 @@ namespace BrainImpl
         // priest
         P_SHIELD = 17, P_WEAKSOUL = 6788, P_PENANCE = 47540, P_FLASH = 2061, P_RENEW = 139, P_POM = 33076,
         P_POM_BUFF = 41635, P_SCREAM = 8122, P_PAINSUP = 33206, P_DISPEL = 527, P_FEARWARD = 6346, P_FIEND = 34433,
-        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375,
+        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092,
         // misc
         PVP_TRINKET = 42292, EMFH = 59752, WOTF = 7744,
         // enemy auras
@@ -136,6 +136,7 @@ namespace BrainImpl
         float lx = 0, ly = 0, lz = 0;
         bool losValid = false;
         uint32 lastShieldMs = 0;
+        uint32 lastBaitMs = 0;
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
     };
@@ -148,6 +149,13 @@ namespace BrainImpl
         uint32 lastSeen = 0;
         // CC announced by a teammate (e.g. Psychic Scream in ~0.5 s): damage dealers stop hitting it now
         ObjectGuid ccPending;
+        // last position where each enemy was seen (stealth memory)
+        struct Seen
+        {
+            float x = 0, y = 0, z = 0;
+            uint32 ms = 0;
+        };
+        std::unordered_map<uint64, Seen> seen;
         uint32 ccPendingMs = 0;
     };
 
@@ -182,6 +190,14 @@ namespace BrainImpl
         std::vector<Player*> enemies;  // alive and visible
         Player* healer = nullptr;      // our healer (alive) or nullptr
         Player* partner = nullptr;     // first other ally
+        // enemies we cannot see (stealth): last known position + ms since seen (world model memory, <= 10 s)
+        struct Ghost
+        {
+            Player* p;
+            float x, y, z;
+            uint32 age;
+        };
+        std::vector<Ghost> hidden;
     };
 
     float Hp(Unit* u) { return u ? u->GetHealthPct() : 100.0f; }
@@ -345,6 +361,22 @@ namespace BrainImpl
                 if (d > 6.0f && !Los(e, bot))
                     continue;
                 return e;
+            }
+        }
+        // stealthed enemies: from where we last saw them, they can have walked (stealth speed ~5 yd/s) since
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (g.age > 10000)
+                continue;
+            for (uint32 id : INTERRUPTS)
+            {
+                if (!g.p->HasSpell(id) || g.p->GetSpellCooldownDelay(id) > castMs / 2)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+                float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
+                float reach = r + 1.5f + 5.0f * float(g.age + castMs) / 1000.0f;
+                if (bot->GetDistance(g.x, g.y, g.z) <= std::min(reach, 25.0f))
+                    return g.p;
             }
         }
         return nullptr;
@@ -756,6 +788,39 @@ namespace BrainImpl
         pet->AI()->AttackStart(t);
     }
 
+    // Pets / guardians never break our CC: the hunter pet goes passive while any enemy is in our breakable CC
+    // (commanded attacks still work), any pet or guardian (Shadowfiend) hitting a CC'd unit is pulled off.
+    void ControlPets(Ctx& c)
+    {
+        bool ourCc = false;
+        for (Player* e : c.enemies)
+            if (InBreakableCc(e) || (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500))
+                ourCc = true;
+        Pet* pet = c.bot->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            ReactStates want = ourCc ? REACT_PASSIVE : REACT_DEFENSIVE;
+            if (pet->GetReactState() != want)
+                pet->SetReactState(want);
+        }
+        std::vector<Unit*> ctl(c.bot->m_Controlled.begin(), c.bot->m_Controlled.end());
+        for (Unit* u : ctl)
+        {
+            if (!u || !u->IsAlive())
+                continue;
+            Unit* v = u->GetVictim();
+            if (v && (InBreakableCc(v) || (c.co->ccPending == v->GetGUID() && c.now - c.co->ccPendingMs < 1500)))
+            {
+                u->AttackStop();
+                if (CharmInfo* ci = u->GetCharmInfo())
+                    ci->SetIsCommandAttack(false);
+                u->GetMotionMaster()->Clear();
+                u->GetMotionMaster()->MoveFollow(c.bot, 2.0f, float(M_PI));
+                Act(c, "pull pet off our cc");
+            }
+        }
+    }
+
     // ------------------------------------------------------------------------------------------------
     // team coach
     // ------------------------------------------------------------------------------------------------
@@ -769,9 +834,26 @@ namespace BrainImpl
         bool curOk = cur && std::find(c.enemies.begin(), c.enemies.end(), cur) != c.enemies.end();
         Player* best = nullptr;
         float bestScore = -1e9f;
+        // teammates the brain does not drive (playerbots class logic or a human) lead the focus: follow their target
+        std::vector<Unit*> mateTargets;
+        for (Player* a : c.allies)
+        {
+            uint8 cls = a->getClass();
+            bool brainUnit = (cls == CLASS_HUNTER || cls == CLASS_PRIEST) && GET_PLAYERBOT_AI(a) &&
+                             (cls == CLASS_HUNTER ? AiFactory::GetPlayerSpecTab(a) == 1 : AiFactory::GetPlayerSpecTab(a) == 0);
+            if (brainUnit || IsHealerP(a))
+                continue;
+            Unit* v = a->GetVictim();
+            if (!v)
+                v = ObjectAccessor::GetUnit(*a, a->GetTarget());
+            if (v)
+                mateTargets.push_back(v);
+        }
         for (Player* e : c.enemies)
         {
             float sc = 100.0f - Hp(e);
+            if (std::find(mateTargets.begin(), mateTargets.end(), e) != mateTargets.end())
+                sc += 80.0f;
             if (!IsHealerP(e))
                 sc += 30.0f;
             if (e == cur)
@@ -884,27 +966,50 @@ namespace BrainImpl
         {
             float d = Dist(bot, onMe);
             bool slowed = Slowed(onMe);
-            if (d <= 5.0f && !slowed && Cast(c, onMe, H_WINGCLIP, "wing clip"))
-                return;
-            if (!slowed && Cast(c, onMe, H_CONC, "concussive shot self-peel"))
-                return;
-            if (d <= 5.0f && Cast(c, bot, H_FROSTTRAP, "frost trap"))
-                return;
-            if (d <= 5.0f && Slowed(onMe) && Hp(bot) < 80.0f && !Rooted(bot))
-            {
-                Face(bot, onMe);
-                if (Cast(c, bot, H_DISENGAGE, "disengage"))
+            int nMelee = 0;
+            bool dkOnMe = false;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && Dist(e, bot) <= 8.0f)
                 {
-                    s.kiteUntil = c.now + 1500;
-                    return;
+                    ++nMelee;
+                    if (e->getClass() == CLASS_DEATH_KNIGHT)
+                        dkOnMe = true;
                 }
-            }
-            // Hamstrung ourselves: Master's Call frees us
-            if (Slowed(bot) && d <= 6.0f && Cast(c, bot, H_MASTERSCALL, "master's call self"))
+            bool deter = bot->HasAura(A_DETERRENCE);
+            // Two melee or a DK on us: Deterrence early, then kite to the healer / a pillar.
+            if ((nMelee >= 2 || dkOnMe) && Hp(bot) < 70.0f && !deter && Cast(c, bot, H_DETER, "deterrence (2 melee / dk)"))
+            {
+                s.kiteUntil = c.now + 5000;
                 return;
-            // Kite only when it gains distance: the melee is rooted, or clearly slower than us.
-            bool gains = !Rooted(bot) && (Rooted(onMe) || bot->GetSpeed(MOVE_RUN) > onMe->GetSpeed(MOVE_RUN) * 1.2f);
-            if (gains && (d >= 2.5f || c.now < s.kiteUntil))
+            }
+            if (!deter)
+            {
+                // contact only to land Wing Clip (no cooldown), then Disengage and kite
+                if (d <= 5.0f && !slowed && Cast(c, onMe, H_WINGCLIP, "wing clip"))
+                    return;
+                if (!slowed && d > 5.5f && Cast(c, onMe, H_CONC, "concussive shot self-peel"))
+                    return;
+                if (d <= 5.0f && Cast(c, bot, H_FROSTTRAP, "frost trap"))
+                    return;
+                if (d <= 6.0f && (slowed || nMelee >= 2) && !Rooted(bot) && Ready(c, Rank(c, H_DISENGAGE)))
+                {
+                    if (MovingNow(bot))
+                        StopMove(c);
+                    Face(bot, onMe);
+                    if (Cast(c, bot, H_DISENGAGE, "disengage"))
+                    {
+                        s.kiteUntil = c.now + 2500;
+                        return;
+                    }
+                }
+                // Hamstrung / chained ourselves: Master's Call frees us
+                if (Slowed(bot) && d <= 6.0f && Cast(c, bot, H_MASTERSCALL, "master's call self"))
+                    return;
+            }
+            // Kite when it gains distance (melee slowed/rooted, or we are faster), during Deterrence and right
+            // after Disengage; melee contact only as the fallback when we cannot get away.
+            bool gains = !Rooted(bot) && (Rooted(onMe) || bot->GetSpeed(MOVE_RUN) > onMe->GetSpeed(MOVE_RUN) * 1.15f);
+            if (deter || gains || c.now < s.kiteUntil)
                 SetState(c, St::Kite);
             else
                 SetState(c, St::MeleeContact);
@@ -1072,7 +1177,8 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     bool CastSafe(Ctx& c, uint32 castMs)
     {
-        return !InterruptThreat(c, castMs) && !MeleeOn(c, c.bot, 5.0f);
+        // a melee next to us whose interrupt is on cooldown cannot stop the cast: heal through it
+        return !InterruptThreat(c, castMs);
     }
 
     bool DispelUseful(Unit* u, bool friendly)
@@ -1115,7 +1221,9 @@ namespace BrainImpl
         if (Spell* sp = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
         {
             int32 left = sp->GetCastTimeRemaining();
-            if (left > 250 && InterruptThreat(c, uint32(left)))
+            // a shadow cast is the bait (fake cast): let them kick it, it only locks Shadow
+            bool bait = sp->GetSpellInfo()->GetSchoolMask() == SPELL_SCHOOL_MASK_SHADOW;
+            if (!bait && left > 250 && InterruptThreat(c, uint32(left)))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
@@ -1162,7 +1270,10 @@ namespace BrainImpl
             return;
         if (onMe && Hp(bot) < 90.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return;
+        // no fear on a unit carrying a DoT / bleed (ours: Piercing Shots, Serpent Sting): it breaks at once,
+        // unless we are low and need the seconds anyway
         if (onMe && Dist(bot, onMe) <= 7.0f && !FearImmune(onMe) && !InBreakableCc(onMe) &&
+            (!BtPvp::HasDamageOverTime(onMe) || Hp(bot) < 40.0f) &&
             BtPvp::DrAllows(onMe, Rank(c, P_SCREAM)) && (Hp(bot) < 85.0f || c.now - s.stSince > 1500))
         {
             // announce the fear so the hunter stops shooting the target (in-flight shots break it), then fear
@@ -1195,6 +1306,14 @@ namespace BrainImpl
         // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
         if (onMe && Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "renew self"))
             return;
+        // Fake cast: the melee on us holds a ready interrupt. Bait it with a shadow cast (Mind Blast on it): a kick
+        // locks only Shadow, and Penance / Flash Heal are safe until the interrupt is back.
+        if (onMe && lh < 90.0f && c.now - s.lastBaitMs > 4000 && !InBreakableCc(onMe) && InterruptThreat(c, 1600) == onMe &&
+            Cast(c, onMe, P_MINDBLAST, "bait mind blast (fake cast)"))
+        {
+            s.lastBaitMs = c.now;
+            return;
+        }
 
         // movement by state ----------------------------------------------------------------------------
         bool wantStill = false;
@@ -1278,6 +1397,16 @@ namespace BrainImpl
             return;
         if (lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
             return;
+        // trained and nothing else to press: no empty GCD - top ourselves up, else hit the melee with Mind Blast
+        if (onMe && CastSafe(c, 2000))
+        {
+            if (Hp(bot) < 98.0f && Cast(c, bot, P_PENANCE, "penance self (trained)"))
+                return;
+            if (Hp(bot) < 92.0f && Cast(c, bot, P_FLASH, "flash heal self (trained)"))
+                return;
+            if (!InBreakableCc(onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
+                return;
+        }
 
         // Mass Dispel a Divine Shield / Ice Block (the only answer to it) when we are not about to be interrupted
         if (lh > 45.0f && CastSafe(c, 1700))
@@ -1369,10 +1498,24 @@ namespace BrainImpl
                     c.healer = p;
             }
             else if (bot->CanSeeOrDetect(p))
+            {
                 c.enemies.push_back(p);
+                Coach::Seen& sn = c.co->seen[p->GetGUID().GetRawValue()];
+                sn.x = p->GetPositionX();
+                sn.y = p->GetPositionY();
+                sn.z = p->GetPositionZ();
+                sn.ms = c.now;
+            }
+            else
+            {
+                auto it = c.co->seen.find(p->GetGUID().GetRawValue());
+                if (it != c.co->seen.end())
+                    c.hidden.push_back({p, it->second.x, it->second.y, it->second.z, c.now - it->second.ms});
+            }
         }
 
         UpdateCoach(c);
+        ControlPets(c);
 
         if (Controlled(bot))
         {
