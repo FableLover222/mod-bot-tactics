@@ -895,12 +895,52 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     // hunter executor
     // ------------------------------------------------------------------------------------------------
+    // Hunter instant shots (all usable on the move: Cast() turns to a target behind us for one tick). Shared by the
+    // kiting state and the standing rotation. Returns true when one went out.
+    bool Instants(Ctx& c, Unit* t, float mana, bool kiting)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        float th = Hp(t);
+        if (th < 20.0f && Cast(c, t, H_KILL, kiting ? "kill shot (moving)" : "kill shot"))
+            return true;
+        // Scatter the enemy healer while the kill target is low (healer CC), never our kill target
+        for (Player* e : c.enemies)
+            if (e != t && IsHealerP(e) && th < 40.0f && Dist(bot, e) <= 15.0f && !InBreakableCc(e) &&
+                BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter healer (kill window)"))
+                return true;
+        if (Cast(c, t, H_CHIMERA, kiting ? "chimera shot (moving)" : "chimera shot"))
+            return true;
+        if (Cast(c, t, H_AIMED, kiting ? "aimed shot (moving)" : "aimed shot"))
+            return true;
+        // Viper Sting the enemy healer (no damage: never breaks CC)
+        for (Player* e : c.enemies)
+            if (IsHealerP(e) && e->GetMaxPower(POWER_MANA) && e->GetPower(POWER_MANA) * 100 / e->GetMaxPower(POWER_MANA) > 25 &&
+                !e->HasAura(Rank(c, H_VIPERSTING)) && Dist(bot, e) < 33.0f && mana > 25.0f &&
+                Cast(c, e, H_VIPERSTING, "viper sting healer"))
+                return true;
+        // Serpent Sting only on a target our healer will not fear (non-melee)
+        Player* tp = t->ToPlayer();
+        if (tp && !IsMeleeP(tp) && !t->HasAura(Rank(c, H_SERPENT), bot->GetGUID()) &&
+            Cast(c, t, H_SERPENT, kiting ? "serpent sting (moving)" : "serpent sting"))
+            return true;
+        if (Cast(c, t, H_ARCANE, kiting ? "arcane shot (moving)" : "arcane shot"))
+            return true;
+        return false;
+    }
+
     void HunterTick(Ctx& c)
     {
         Player* bot = c.bot;
         BotState& s = *c.s;
         Player* tgt = DamageTarget(c);
         Player* onMe = MeleeOn(c, bot, 8.0f);
+        // a free melee running at us is handled like one on us (Concussive at range, keep kiting) until it is slowed
+        if (!onMe)
+            if (Player* ch = MeleeOn(c, bot, 13.0f))
+                if (ch->GetVictim() == bot && !Slowed(ch))
+                    onMe = ch;
         Player* onHealer = c.healer && c.healer != bot ? MeleeOn(c, c.healer, 6.0f) : nullptr;
         // Our team just put the shot target into a breakable CC: stop shooting it (cast and Auto Shot).
         if (Spell* sp = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
@@ -991,6 +1031,17 @@ namespace BrainImpl
                     return;
                 if (d <= 5.0f && Cast(c, bot, H_FROSTTRAP, "frost trap"))
                     return;
+                // two melee: take the second one out (Scatter, then Freezing Arrow on it) and kite the first
+                if (nMelee >= 2)
+                    for (Player* e : c.enemies)
+                    {
+                        if (e == onMe || !IsMeleeP(e) || Controlled(e) || Dist(e, bot) > 15.0f || e == tgt)
+                            continue;
+                        if (BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter second melee"))
+                            return;
+                        if (!FearImmune(e) && CastAt(c, e, H_FREEZEARROW, "freezing arrow second melee"))
+                            return;
+                    }
                 if (d <= 6.0f && (slowed || nMelee >= 2) && !Rooted(bot) && Ready(c, Rank(c, H_DISENGAGE)))
                 {
                     if (MovingNow(bot))
@@ -1006,14 +1057,12 @@ namespace BrainImpl
                 if (Slowed(bot) && d <= 6.0f && Cast(c, bot, H_MASTERSCALL, "master's call self"))
                     return;
             }
-            // Kite when it gains distance (melee slowed/rooted, or we are faster), during Deterrence and right
-            // after Disengage; melee contact only as the fallback when we cannot get away.
-            bool gains = !Rooted(bot) && (Rooted(onMe) || bot->GetSpeed(MOVE_RUN) > onMe->GetSpeed(MOVE_RUN) * 1.15f);
-            // vs two melee / a DK never stand and trade: run to the healer (his Scream catches both) even without gain
-            if (deter || gains || c.now < s.kiteUntil || nMelee >= 2 || dkOnMe)
-                SetState(c, St::Kite);
-            else
+            // Core model (owner): always mobile. Kite and shoot on the move; melee contact is a tool (Wing Clip above),
+            // a state only while we are rooted and cannot move.
+            if (Rooted(bot) && !deter)
                 SetState(c, St::MeleeContact);
+            else
+                SetState(c, St::Kite);
         }
         else if (!onHealer)
             SetState(c, tgt ? St::Ranged : St::Approach);
@@ -1041,31 +1090,37 @@ namespace BrainImpl
         {
             case St::MeleeContact:
             {
-                // no backpedal: fight in melee, wing clip / raptor strike, gap tools above
-                if (Dist(bot, onMe) > 4.0f)
-                    Chase(c, onMe, "melee contact");
-                else if (MovingNow(bot) && bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE)
-                    StopMove(c);
+                // rooted: we cannot move - melee + Raptor Strike in reach, otherwise shoot (gap tools above)
+                if (Dist(bot, onMe) > 5.0f)
+                {
+                    tgt = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
+                    break;
+                }
                 MeleeOnTarget(c, onMe);
                 PetAttack(c, onMe);
-                if (Cast(c, onMe, H_RAPTOR, "raptor strike"))
+                if (Cast(c, onMe, H_RAPTOR, "raptor strike (rooted)"))
                     return;
                 return;
             }
             case St::Kite:
             {
                 float d = Dist(bot, onMe);
-                if (d < 9.0f || c.now < s.kiteUntil)
+                bool meleeFree = !Slowed(onMe) && !Controlled(onMe);
+                if (d < 10.0f || c.now < s.kiteUntil || (meleeFree && d < 14.0f))
                 {
                     float x, y, z;
+                    Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
+                    if (shotT)
+                        PetAttack(c, shotT);
                     // keep Auto Shot armed: it fires at the next stop
-                    Unit* shotT = tgt ? tgt : onMe;
-                    if (!bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && d >= 5.5f)
+                    if (shotT && !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && Dist(bot, shotT) >= 5.5f)
                         AutoShot(c, shotT);
+                    // shoot on the move: one instant per GCD (Cast turns to the target for one tick if it is behind)
+                    if (!casting && shotT && !bot->HasAura(A_DETERRENCE) && Instants(c, shotT, mana, true))
+                        return;
                     if (AwayPoint(c, onMe, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
                     {
                         MoveTo(c, x, y, z, "kite");
-                        // all shots need facing: keep moving while the melee is close
                         return;
                     }
                     // cornered: fight where we stand
@@ -1076,7 +1131,7 @@ namespace BrainImpl
                 // far enough: stop, shoot (stop-and-go)
                 if (MovingNow(bot))
                     StopMove(c);
-                tgt = tgt ? tgt : onMe;
+                tgt = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
                 break;
             }
             default:
@@ -1149,27 +1204,7 @@ namespace BrainImpl
         bool pressured = onMe != nullptr;
         if (!pressured && th < 75.0f && !Rooted(bot) && Cast(c, bot, H_RAPID, "rapid fire"))
             return;
-        if (th < 20.0f && Cast(c, tgt, H_KILL, "kill shot"))
-            return;
-        // Scatter the enemy healer while the kill target is low (healer CC), never our kill target
-        for (Player* e : c.enemies)
-            if (e != tgt && IsHealerP(e) && th < 40.0f && Dist(bot, e) <= 15.0f && !InBreakableCc(e) &&
-                BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter healer (kill window)"))
-                return;
-        if (Cast(c, tgt, H_CHIMERA, "chimera shot"))
-            return;
-        if (Cast(c, tgt, H_AIMED, "aimed shot"))
-            return;
-        // Viper Sting the enemy healer (no damage: never breaks CC)
-        for (Player* e : c.enemies)
-            if (IsHealerP(e) && e->GetMaxPower(POWER_MANA) && e->GetPower(POWER_MANA) * 100 / e->GetMaxPower(POWER_MANA) > 25 &&
-                !e->HasAura(Rank(c, H_VIPERSTING)) && Dist(bot, e) < 33.0f && !pressured && mana > 25.0f &&
-                Cast(c, e, H_VIPERSTING, "viper sting healer"))
-                return;
-        // Serpent Sting only on a target that will not be feared / frozen by us (not near our healer)
-        if (!tgt->HasAura(Rank(c, H_SERPENT), bot->GetGUID()) && !IsMeleeP(tgt) && Cast(c, tgt, H_SERPENT, "serpent sting"))
-            return;
-        if (Cast(c, tgt, H_ARCANE, "arcane shot"))
+        if (Instants(c, tgt, mana, false))
             return;
         // Steady Shot only when nothing can reach / interrupt us
         if (!pressured && !MeleeOn(c, bot, 15.0f) && !InterruptThreat(c, 1600) && !MovingNow(bot) &&

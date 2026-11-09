@@ -174,6 +174,7 @@ namespace FrImpl
         int lastHitBy = -1;        // unit index of the last interrupt / silence / stun caster on this unit
         uint64 lastHitMs = 0;
         uintptr_t lastBrkAura = 0;
+        uint64 dmgDone = 0;        // damage dealt to the other side this match (sample field "dd")
     };
 
     struct frLRec
@@ -553,6 +554,10 @@ namespace FrImpl
         {
             frInt(o, "ir", ir);
             frInt(o, "ik", ik);
+        }
+        if (r.dmgDone)
+        {
+            frInt(o, "dd", int64(r.dmgDone));
         }
 
         // bot decision
@@ -1053,6 +1058,7 @@ public:
         frURec& ar = L.u[ai % frMAXU];
         if (L.u[vi % frMAXU].side == ar.side)
             return;
+        ar.dmgDone += damage;
         for (AuraType type : {SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN, SPELL_AURA_TRANSFORM})
             for (AuraEffect const* eff : victim->GetAuraEffectsByType(type))
             {
