@@ -943,11 +943,6 @@ namespace BrainImpl
             if (Player* ch = MeleeOn(c, bot, 13.0f))
                 if (ch->GetVictim() == bot && !Slowed(ch))
                     onMe = ch;
-        // hysteresis: once kiting, keep the chasing melee as "on us" out to 12 yd (no Kite/Ranged flapping at 8 yd,
-        // which re-armed Auto Shot every tick and turned the bot backwards on a running spline)
-        if (!onMe && s.st == St::Kite)
-            if (Player* ch = MeleeOn(c, bot, 12.0f))
-                onMe = ch;
         Player* onHealer = c.healer && c.healer != bot ? MeleeOn(c, c.healer, 6.0f) : nullptr;
         // Our team just put the shot target into a breakable CC: stop shooting it (cast and Auto Shot).
         if (Spell* sp = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
@@ -1135,9 +1130,7 @@ namespace BrainImpl
             {
                 float d = Dist(bot, onMe);
                 bool meleeFree = !Slowed(onMe) && !Controlled(onMe);
-                // 9.5 / 10.5 yd band: keep the current mode (running or standing) in between
-                bool running = s.moving && MovingNow(bot);
-                if (d < (running ? 10.5f : 9.5f) || c.now < s.kiteUntil || (meleeFree && d < 14.0f))
+                if (d < 10.0f || c.now < s.kiteUntil || (meleeFree && d < 14.0f))
                 {
                     float x, y, z;
                     Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
