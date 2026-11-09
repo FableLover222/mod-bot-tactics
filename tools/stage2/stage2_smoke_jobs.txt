@@ -1,0 +1,3 @@
+# Stage 2 smoke: melee brain mirror (A = brain Ret+UDK, mask 16|256), Arms+Disc brain mirror
+arena 2v2 paladin:2,dk:2 paladin:2,dk:2 8 1 272 any lanes=8
+arena 2v2 warrior:0,priest:0 warrior:0,priest:0 8 1 272 any lanes=8

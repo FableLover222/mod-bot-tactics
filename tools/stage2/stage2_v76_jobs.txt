@@ -1,0 +1,11 @@
+# Stage 2 v76: melee gate (brain Ret+UDK vs old-AI Ret+UDK, both sides), Arms+Disc mirror, hunter+disc regression
+arena 2v2 paladin:2,dk:2 paladin:2,dk:2 32 1 272 any lanes=8
+arena 2v2 paladin:2,dk:2 paladin:2,dk:2 32 1 544 any lanes=8
+arena 2v2 warrior:0,priest:0 warrior:0,priest:0 16 1 272 any lanes=8
+arena 2v2 warrior:0,priest:0 warrior:0,priest:0 16 1 544 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 16 any lanes=8
+arena 2v2 paladin:2,dk:2 hunter:1,priest:0 16 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 priest:0,rogue:2 16 1 16 any lanes=8
+arena 2v2 priest:0,rogue:2 hunter:1,priest:0 16 1 32 any lanes=8
