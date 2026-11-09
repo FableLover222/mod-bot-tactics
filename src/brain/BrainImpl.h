@@ -733,6 +733,8 @@ namespace BrainImpl
         float d = Dist(bot, t);
         if (d < 5.5f || d > 34.0f || !Los(bot, t))
             return;
+        if (MovingNow(bot))
+            StopMove(c);  // Auto Shot fires only standing; facing the target on a running spline = backpedal
         if (bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING) || bot->GetVictim() != t)
             bot->Attack(t, false);
         Face(bot, t);
@@ -1134,9 +1136,7 @@ namespace BrainImpl
                     Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
                     if (shotT)
                         PetAttack(c, shotT);
-                    // keep Auto Shot armed: it fires at the next stop
-                    if (shotT && !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && Dist(bot, shotT) >= 5.5f)
-                        AutoShot(c, shotT);
+                    // (Auto Shot is armed at the next stop: arming needs facing, which would turn us backwards on the run)
                     // shoot on the move: one instant per GCD (Cast turns to the target for one tick if it is behind)
                     if (!casting && shotT && !bot->HasAura(A_DETERRENCE) && Instants(c, shotT, mana, true))
                         return;
@@ -1214,7 +1214,7 @@ namespace BrainImpl
             MoveTo(c, c.healer->GetPositionX(), c.healer->GetPositionY(), c.healer->GetPositionZ(), "to healer los");
             return;
         }
-        else if (s.moving && MovingNow(bot) && s.st != St::Kite)
+        else if (MovingNow(bot) && s.st != St::Kite)  // a kite spline left running would carry us backwards while we face the target
             StopMove(c);
 
         AutoShot(c, tgt);
