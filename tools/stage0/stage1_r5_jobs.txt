@@ -1,0 +1,14 @@
+# Round 5: gate on mixed maps (any = random of na/bem/rol), Ret+UDK, Disc+Sub, enemies forced to focus the hunter (64/128), mask-0 ref
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 16 any lanes=8
+arena 2v2 paladin:2,dk:2 hunter:1,priest:0 16 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 priest:0,rogue:2 16 1 16 any lanes=8
+arena 2v2 priest:0,rogue:2 hunter:1,priest:0 16 1 32 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 144 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 16 1 96 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 144 any lanes=8
+arena 2v2 paladin:2,dk:2 hunter:1,priest:0 16 1 96 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 0 any lanes=8

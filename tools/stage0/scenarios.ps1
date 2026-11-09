@@ -11,6 +11,7 @@ param(
     [int]$JobTimeoutMin = 15,
     [switch]$EvalOnly,
     [string]$Since = '',
+    [int]$Lanes = 0,
     [int]$Mask = -1   # arena bench pvp mask for the scenarios (48 = Stage 1 PvP brain on both sides)
 )
 $All = @('hunter_vs_warrior_contact', 'hunter_vs_slowed_warrior', 'healer_under_dk', 'cc_no_overlap', 'peel_for_healer',
@@ -26,7 +27,7 @@ $startAll = if ($Since) { [datetime]$Since } else { Get-Date }
 if (-not $EvalOnly) {
     foreach ($n in $names) {
         $before = @(Get-Content $log).Count
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'ws_console.ps1') "bench scenario $n $Reps$(if ($Mask -ge 0) { " mask=$Mask" })" -ServerDir $ServerDir | Out-Null
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'ws_console.ps1') "bench scenario $n $Reps$(if ($Mask -ge 0) { " mask=$Mask" })$(if ($Lanes -gt 0) { " lanes=$Lanes" })" -ServerDir $ServerDir | Out-Null
         $deadline = (Get-Date).AddMinutes($JobTimeoutMin)
         $summary = $null
         while ((Get-Date) -lt $deadline -and -not $summary) {

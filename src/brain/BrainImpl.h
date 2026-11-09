@@ -74,7 +74,7 @@ namespace BrainImpl
         // priest
         P_SHIELD = 17, P_WEAKSOUL = 6788, P_PENANCE = 47540, P_FLASH = 2061, P_RENEW = 139, P_POM = 33076,
         P_POM_BUFF = 41635, P_SCREAM = 8122, P_PAINSUP = 33206, P_DISPEL = 527, P_FEARWARD = 6346, P_FIEND = 34433,
-        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092,
+        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092, P_SMITE = 585,
         // misc
         PVP_TRINKET = 42292, EMFH = 59752, WOTF = 7744,
         // enemy auras
@@ -1274,6 +1274,73 @@ namespace BrainImpl
         return false;
     }
 
+    // Healer positioning score of a point (lower = better): keep LOS / range to our partner, break LOS to enemy
+    // casters and the enemy healer (pillar play), stay out of enemy melee reach, short walk. trained = a melee is on
+    // us: points that do not gain distance from it are penalised, the enemy healer's LOS weighs more (its melee
+    // follows us out of its heals).
+    float SpotScore(Ctx& c, Player* partner, Player* trainer, float x, float y, float z, float walk)
+    {
+        float sc = walk * 0.35f;
+        if (partner && partner != c.bot)
+        {
+            if (!LosFromPoint(partner, x, y, z))
+                sc += 30.0f;
+            float dp = partner->GetDistance2d(x, y);
+            if (dp > 28.0f)
+                sc += 12.0f + (dp - 28.0f);
+        }
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e))
+                continue;
+            float de = e->GetDistance2d(x, y);
+            if (IsMeleeP(e))
+            {
+                if (e == trainer)
+                {
+                    float now = Dist(c.bot, e);
+                    if (de < now + 2.0f)
+                        sc += 10.0f;
+                }
+                else if (de < 8.0f)
+                    sc += 10.0f;
+                continue;
+            }
+            if (de < 40.0f && LosFromPoint(e, x, y, z))
+                sc += IsHealerP(e) ? (trainer ? 9.0f : 5.0f) : 7.0f;
+        }
+        return sc;
+    }
+
+    // Best nearby spot by SpotScore (4 / 8 / 12 yd rings); returns true when it beats staying put by `margin`.
+    bool PillarSpot(Ctx& c, Player* partner, Player* trainer, float margin, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float cur = SpotScore(c, partner, trainer, bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 0.0f);
+        float best = cur;
+        bool found = false;
+        for (float r : {4.0f, 8.0f, 12.0f})
+            for (int k = 0; k < 12; ++k)
+            {
+                float a = float(k) * float(M_PI) / 6.0f;
+                float x = bot->GetPositionX() + std::cos(a) * r;
+                float y = bot->GetPositionY() + std::sin(a) * r;
+                float z;
+                if (!PointOk(bot, x, y, z))
+                    continue;
+                float sc = SpotScore(c, partner, trainer, x, y, z, r);
+                if (sc < best)
+                {
+                    best = sc;
+                    ox = x;
+                    oy = y;
+                    oz = z;
+                    found = true;
+                }
+            }
+        return found && best + margin < cur;
+    }
+
     void PriestTick(Ctx& c)
     {
         Player* bot = c.bot;
@@ -1388,18 +1455,29 @@ namespace BrainImpl
         {
             case St::SelfSurvive:
             {
-                // run towards the hunter (peel) when he is far, else kite only a slowed / controlled melee
+                // trained: pillar to pillar - keep LOS to the hunter (his peels), drag the melee out of its healer's
+                // LOS, gain distance when it is slowed; run to the hunter when he is far
                 float d = Dist(bot, onMe);
                 float x, y, z;
-                if (hunter && Dist(bot, hunter) > 10.0f)
+                if (hunter && (Dist(bot, hunter) > 18.0f || !Los(bot, hunter)))
                 {
                     if (AwayPoint(c, onMe, 7.0f, hunter, x, y, z))
                         MoveTo(c, x, y, z, "kite to partner");
                 }
-                else if ((Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, hunter, x, y, z))
-                    MoveTo(c, x, y, z, "kite slowed melee");
-                else if (s.moving && MovingNow(bot))
-                    StopMove(c);
+                else
+                {
+                    if (!s.losValid || c.now - s.losPickMs > 1200)
+                    {
+                        s.losValid = PillarSpot(c, hunter, onMe, 3.0f, s.lx, s.ly, s.lz);
+                        s.losPickMs = c.now;
+                    }
+                    if (s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                        MoveTo(c, s.lx, s.ly, s.lz, "kite pillar to pillar");
+                    else if ((Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, hunter, x, y, z))
+                        MoveTo(c, x, y, z, "kite slowed melee");
+                    else if (s.moving && MovingNow(bot))
+                        StopMove(c);
+                }
                 break;
             }
             case St::LosBreak:
@@ -1434,7 +1512,16 @@ namespace BrainImpl
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
                 Player* closeMelee = MeleeOn(c, bot, 12.0f);
                 float x, y, z;
-                if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, hunter, x, y, z))
+                // proactive pillar play while the team is safe: a spot with LOS to the hunter and out of the enemy
+                // casters' / healer's LOS (re-evaluated every 2 s, moved to only when clearly better)
+                if (lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
+                {
+                    s.losValid = PillarSpot(c, hunter, nullptr, 6.0f, s.lx, s.ly, s.lz);
+                    s.losPickMs = c.now;
+                }
+                if (lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                    MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
+                else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, hunter, x, y, z))
                     MoveTo(c, x, y, z, "keep distance");
                 else
                 {
@@ -1504,6 +1591,35 @@ namespace BrainImpl
             return;
         if (lh > 92.0f && hunter && !hunter->HasAura(P_WEAKSOUL) && MeleeOn(c, hunter, 8.0f) && Cast(c, hunter, P_SHIELD, "pw:shield partner"))
             return;
+
+        // Damage when the team is safe (owner): nobody below 60%, no melee on us, mana to spare. Healing above
+        // always came first. SW:P on the enemies (on a melee only when our Scream is far from ready or it is the last
+        // enemy - a DoT breaks the fear), Mind Blast and Smite on the kill target.
+        bool safe = lh >= 60.0f && !MeleeOn(c, bot, 8.0f) && mana > 30.0f;
+        if (safe)
+        {
+            bool lastOne = c.enemies.size() == 1;
+            bool screamFar = OnCd(bot, Rank(c, P_SCREAM)) && bot->GetSpellCooldownDelay(Rank(c, P_SCREAM)) > 8000;
+            uint32 swp = Rank(c, P_SWP);
+            for (Player* e : c.enemies)
+            {
+                if (InBreakableCc(e) || DamageImmune(e) || e->HasAura(swp, bot->GetGUID()))
+                    continue;
+                if (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500)
+                    continue;
+                if (IsMeleeP(e) && !lastOne && !screamFar)
+                    continue;
+                if (Dist(bot, e) < 30.0f && Cast(c, e, P_SWP, lastOne ? "sw:pain (last enemy)" : "sw:pain"))
+                    return;
+            }
+            if (dt && !InBreakableCc(dt))
+            {
+                if (CastSafe(c, 1600) && Cast(c, dt, P_MINDBLAST, lastOne ? "mind blast (last enemy)" : "mind blast (team safe)"))
+                    return;
+                if (lh >= 75.0f && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_SMITE, lastOne ? "smite (last enemy)" : "smite (team safe)"))
+                    return;
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------------

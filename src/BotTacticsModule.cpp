@@ -246,8 +246,16 @@ namespace
 
     // Arena focus-target mode hook for mod-playerbots ArenaKillTargetValue: bots with the feature
     // on (global or bench override) use BotTactics.Arena.TargetMode; others follow playerbots config.
+    std::unordered_map<uint64, int> g_targetModeOverrides;  // guarded by g_overridesLock
+
     int ArenaTargetModeHook(Player* p)
     {
+        {
+            std::lock_guard<std::mutex> lock(g_overridesLock);
+            auto it = g_targetModeOverrides.find(p->GetGUID().GetRawValue());
+            if (it != g_targetModeOverrides.end())
+                return it->second;
+        }
         int o = OverrideOf(p->GetGUID().GetRawValue());
         bool enabled = o >= 0 ? o == 1 : g_pvpEnabled;
         return enabled ? g_arenaTargetMode : -1;
@@ -302,6 +310,15 @@ namespace BotTactics
     }
 
     int GetPvpOverride(ObjectGuid guid) { return OverrideOf(guid.GetRawValue()); }
+
+    void SetTargetModeOverride(ObjectGuid guid, int mode)
+    {
+        std::lock_guard<std::mutex> lock(g_overridesLock);
+        if (mode < 0)
+            g_targetModeOverrides.erase(guid.GetRawValue());
+        else
+            g_targetModeOverrides[guid.GetRawValue()] = mode;
+    }
 }
 
 class BotTacticsWorld : public WorldScript

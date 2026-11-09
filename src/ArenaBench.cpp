@@ -872,6 +872,7 @@ namespace
             BotTactics::SetPvpOverride(gd, -1);
             PlayerbotAI::SetLegacyPvp(gd, false);
             Brain::SetOverride(gd, -1);
+            BotTactics::SetTargetModeOverride(gd, -1);
             if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
                 if (p->InBattleground())
                     LOG_INFO("module", "[Bench] arena: {} still in a battleground at logout", p->GetName());
@@ -2035,7 +2036,7 @@ namespace
 
     std::string Usage()
     {
-        return "Usage: .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-63: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI, 16=A 32=B PvP brain] "
+        return "Usage: .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-255: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI, 16=A 32=B PvP brain, 64=A 128=B focus DPS first] "
                "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab[p]], "
                "one per player, e.g. rogue:0,priest:0 or rogue:0p,priest:0p. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
@@ -2159,7 +2160,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             return false;
         }
     }
-    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 63)) : -1;
+    int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 255)) : -1;
 
     std::string mapErr;
     if (UsableMaps(mapKey, true, mapErr).empty())
@@ -2303,6 +2304,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             PlayerbotAI::SetLegacyPvp(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 4 : 8)));
             // Stage 1 PvP brain per side: mask bit 4 (16) = A, bit 5 (32) = B.
             Brain::SetOverride(gd, pvpMask < 0 ? -1 : ((pvpMask & (s == 0 ? 16 : 32)) ? 1 : 0));
+            // Test option: mask 64 (A) / 128 (B) = that side's playerbots focus DPS first (e.g. train the hunter).
+            BotTactics::SetTargetModeOverride(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 64 : 128)) ? 3 : -1);
             if (!ObjectAccessor::FindConnectedPlayer(gd))
                 sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
             guids += std::string(guids.empty() || guids.back() == ':' ? "" : " ") + (s == 0 ? "A" : "B") +
@@ -2352,7 +2355,7 @@ bool ArenaBench::HandleScenario(ChatHandler* handler, std::string const& args)
         uint32 v = 0;
         if (w[k].rfind("mask=", 0) == 0 && w[k].size() > 5 &&
             std::all_of(w[k].begin() + 5, w[k].end(), [](unsigned char c) { return std::isdigit(c); }))
-            scnMask = int(std::min<unsigned long>(std::stoul(w[k].substr(5)), 63));
+            scnMask = int(std::min<unsigned long>(std::stoul(w[k].substr(5)), 255));
         else if (ParseLanesToken(w[k], v, bad) && !bad)
             lanes = v;
         else if (!w[k].empty() && std::all_of(w[k].begin(), w[k].end(), [](unsigned char c) { return std::isdigit(c); }))

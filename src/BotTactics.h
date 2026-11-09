@@ -20,6 +20,9 @@ namespace BotTactics
     // Current override (-1 = none). War-bands skip bots another subsystem (bench, gate duels) has overridden.
     int GetPvpOverride(ObjectGuid guid);
 
+    // Bench test option: force the playerbots arena kill-target mode for one bot (3 = DPS first), -1 = none.
+    void SetTargetModeOverride(ObjectGuid guid, int mode);
+
     // True while the duel bench (Bench.cpp) runs; the arena bench refuses to start meanwhile.
     bool DuelBenchRunning();
 }
