@@ -1,0 +1,7 @@
+# v75 check: kiting under pressure (enemies focus the hunter), both sides, HPal+Arms and Ret+UDK
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 16 1 144 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 16 1 96 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 144 any lanes=8
+arena 2v2 paladin:2,dk:2 hunter:1,priest:0 16 1 96 any lanes=8
+arena 2v2 hunter:1,priest:0 paladin:0,warrior:0 32 1 16 any lanes=8
+arena 2v2 paladin:0,warrior:0 hunter:1,priest:0 32 1 32 any lanes=8
