@@ -1009,7 +1009,8 @@ namespace BrainImpl
             // Kite when it gains distance (melee slowed/rooted, or we are faster), during Deterrence and right
             // after Disengage; melee contact only as the fallback when we cannot get away.
             bool gains = !Rooted(bot) && (Rooted(onMe) || bot->GetSpeed(MOVE_RUN) > onMe->GetSpeed(MOVE_RUN) * 1.15f);
-            if (deter || gains || c.now < s.kiteUntil)
+            // vs two melee / a DK never stand and trade: run to the healer (his Scream catches both) even without gain
+            if (deter || gains || c.now < s.kiteUntil || nMelee >= 2 || dkOnMe)
                 SetState(c, St::Kite);
             else
                 SetState(c, St::MeleeContact);
@@ -1032,6 +1033,10 @@ namespace BrainImpl
             return;
 
         // Movement and attack mode by state -----------------------------------------------------------
+        // Kite / MeleeContact need the melee; a state kept from an earlier tick (peel / immune branches) without it
+        // falls back to ranged (v68 crash: onMe null in Kite).
+        if (!onMe && (s.st == St::Kite || s.st == St::MeleeContact))
+            SetState(c, tgt ? St::Ranged : St::Approach);
         switch (s.st)
         {
             case St::MeleeContact:
@@ -1308,12 +1313,15 @@ namespace BrainImpl
             return;
         // Fake cast: the melee on us holds a ready interrupt. Bait it with a shadow cast (Mind Blast on it): a kick
         // locks only Shadow, and Penance / Flash Heal are safe until the interrupt is back.
-        if (onMe && lh < 90.0f && c.now - s.lastBaitMs > 4000 && !InBreakableCc(onMe) && InterruptThreat(c, 1600) == onMe &&
-            Cast(c, onMe, P_MINDBLAST, "bait mind blast (fake cast)"))
-        {
-            s.lastBaitMs = c.now;
-            return;
-        }
+        // Any interrupter in reach (warrior on us, DK with Mind Freeze at range) is baited the same way.
+        if (lh < 85.0f && c.now - s.lastBaitMs > 4000)
+            if (Player* thr = InterruptThreat(c, 1600))
+                if (std::find(c.enemies.begin(), c.enemies.end(), thr) != c.enemies.end() && !InBreakableCc(thr) &&
+                    Cast(c, thr, P_MINDBLAST, "bait mind blast (fake cast)"))
+                {
+                    s.lastBaitMs = c.now;
+                    return;
+                }
 
         // movement by state ----------------------------------------------------------------------------
         bool wantStill = false;
