@@ -174,7 +174,7 @@ namespace FrImpl
         int lastHitBy = -1;        // unit index of the last interrupt / silence / stun caster on this unit
         uint64 lastHitMs = 0;
         uintptr_t lastBrkAura = 0;
-        uint64 dmgDone = 0;        // damage dealt to the other side this match (sample field "dd")
+        uint64 dmgDone = 0;        // damage dealt to the other side this match (sample field "dmg")
     };
 
     struct frLRec
@@ -557,7 +557,7 @@ namespace FrImpl
         }
         if (r.dmgDone)
         {
-            frInt(o, "dd", int64(r.dmgDone));
+            frInt(o, "dmg", int64(r.dmgDone));
         }
 
         // bot decision

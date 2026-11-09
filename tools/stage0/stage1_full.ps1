@@ -2,6 +2,7 @@
 param([Parameter(Mandatory = $true)][string]$Ver, [switch]$SkipOther, [switch]$SkipScenarios)
 $b = 'E:\WoW\Server\AC-bench'
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\WoW\scripts\stop_bench.ps1 | Out-Null
+Get-Process worldserver -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$b*" } | Stop-Process -Force
 Copy-Item "E:\WoW\build\staging\$Ver\*" $b\ -Force
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\WoW\scripts\start_bench.ps1 | Out-Null
 (Get-Process worldserver | Where-Object { $_.Path -like "$b\*" }).PriorityClass = 'BelowNormal'
@@ -16,6 +17,6 @@ if (-not $SkipOther) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\WoW\scripts\replay_anomalies.ps1 -Dir "$b\logs\replays" -Since $t1 -Out "$b\logs\stage1_${Ver}_other_anomalies.md" -NoPerMatch
 }
 if (-not $SkipScenarios) {
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\WoW\scripts\scenarios.ps1 -Reps 5 -Mask 48
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File E:\WoW\scripts\scenarios.ps1 -Reps 5 -Mask 48 -JobTimeoutMin 6
 }
 Write-Output "STAGE1 FULL DONE $Ver"

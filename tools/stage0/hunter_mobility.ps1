@@ -8,7 +8,7 @@ $src = @"
 using System; using System.IO; using System.Collections.Generic; using System.Text.RegularExpressions; using System.Globalization;
 public static class HM {
   static Regex rU = new Regex("\"u\":\"([^\"]+)\""), rT = new Regex("\"t\":(\\d+)"), rX = new Regex("\"x\":(-?[0-9.]+)"), rY = new Regex("\"y\":(-?[0-9.]+)"),
-    rHp = new Regex("\"hp\":(\\d+)"), rDd = new Regex("\"dd\":(\\d+)"), rMv = new Regex("\"mv\":\""),
+    rHp = new Regex("\"hp\":(\\d+)"), rDd = new Regex("\"(?:dd|dmg)\":(\\d+)"), rMv = new Regex("\"mv\":\""),
     rUnit = new Regex("\\{[^{}]*\"id\":\"([AB]\\d)\"[^{}]*\"spec\":\"([a-z]+:\\d)\"[^{}]*\\}|\\{[^{}]*\"spec\":\"([a-z]+:\\d)\"[^{}]*\"id\":\"([AB]\\d)\"[^{}]*\\}");
   static double D(string s) { return double.Parse(s, CultureInfo.InvariantCulture); }
   static bool Melee(string sp) { return sp.StartsWith("warrior") || sp.StartsWith("rogue") || sp.StartsWith("dk") || sp == "paladin:2" || sp == "shaman:1" || sp == "druid:1"; }

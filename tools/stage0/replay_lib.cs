@@ -283,7 +283,7 @@ namespace Replay
                 var s = new Sample();
                 s.T = t; s.U = Sx(d, "u");
                 if (s.U == null) continue;
-                s.Dead = d.ContainsKey("dd");
+                s.Dead = d.ContainsKey("dd") && !d.ContainsKey("x"); // dead samples carry only t,u,dd (v70 live samples had "dd" = damage done)
                 s.X = Dbl(d, "x", 0); s.Y = Dbl(d, "y", 0); s.Z = Dbl(d, "z", 0); s.O = Dbl(d, "o", 0);
                 s.Hp = I(d, "hp", s.Dead ? 0 : 100); s.Pw = I(d, "pw", 0); s.Tg = Sx(d, "tg");
                 s.D = Dbl(d, "d", -1); s.Dh = Dbl(d, "dh", -1); s.Los = I(d, "los", -1); s.Inf = I(d, "inf", -1); s.Lh = I(d, "lh", -1);

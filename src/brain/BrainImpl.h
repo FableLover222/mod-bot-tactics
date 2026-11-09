@@ -976,6 +976,28 @@ namespace BrainImpl
                 return;
         }
 
+        // Guide (MM duel notes): pre-Deterrence when a gap-closer is coming - a warrior 8-25 yd out with Intercept
+        // ready, or a DK within 30 yd with Death Grip ready (Deterrence deflects the grip) - before it lands, not after.
+        if (!bot->HasAura(A_DETERRENCE) && Hp(bot) < 80.0f && Ready(c, Rank(c, H_DETER)))
+            for (Player* e : c.enemies)
+            {
+                if (Controlled(e) || (e->GetVictim() != bot && e->GetTarget() != bot->GetGUID()))
+                    continue;
+                float de = Dist(e, bot);
+                auto ready = [&](uint32 id) { return e->HasSpell(id) && e->GetSpellCooldownDelay(id) == 0; };
+                bool intercept = e->getClass() == CLASS_WARRIOR && de >= 8.0f && de <= 25.0f && ready(20252);
+                bool grip = e->getClass() == CLASS_DEATH_KNIGHT && de >= 5.0f && de <= 30.0f && ready(49576);
+                if ((intercept || grip) && Cast(c, bot, H_DETER, intercept ? "pre-deterrence (intercept)" : "pre-deterrence (death grip)"))
+                {
+                    s.kiteUntil = c.now + 5000;
+                    return;
+                }
+            }
+        // Readiness only when Deterrence, Disengage and Scatter are all on cooldown (resets the spacing cycle)
+        if (onMe && OnCd(bot, Rank(c, H_DETER)) && OnCd(bot, Rank(c, H_DISENGAGE)) && OnCd(bot, Rank(c, H_SCATTER)) &&
+            Cast(c, bot, H_READINESS, "readiness (spacing tools down)", true))
+            return;
+
         // Defensive --------------------------------------------------------------------------
         if (onMe && Hp(bot) < 35.0f && !bot->HasAura(A_DETERRENCE))
         {
@@ -1202,7 +1224,9 @@ namespace BrainImpl
         // Offensive rotation (GCD) ------------------------------------------------------------------
         float th = Hp(tgt);
         bool pressured = onMe != nullptr;
-        if (!pressured && th < 75.0f && !Rooted(bot) && Cast(c, bot, H_RAPID, "rapid fire"))
+        // guide: Rapid Fire early (it makes a warrior burn Shield Block / Wall), whenever we have space
+        (void)th;
+        if (!pressured && !Rooted(bot) && Cast(c, bot, H_RAPID, "rapid fire"))
             return;
         if (Instants(c, tgt, mana, false))
             return;
