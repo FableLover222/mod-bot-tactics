@@ -147,11 +147,19 @@ namespace BrainImpl
                 attacked = true;
         if (!attacked && hp > 30.0f)
             return false;
-        if (k.immune && hp < 22.0f && !bot->HasAura(R_FORBEARANCE) && Cast(c, bot, k.immune, "immunity (low)"))
+        if (k.immune && hp < 35.0f && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987) && Cast(c, bot, k.immune, "immunity (low)"))
             return true;
-        if (k.defMajor && hp < 40.0f && Cast(c, bot, k.defMajor, "major defensive"))
+        // the save on ourselves (Lay on Hands) when the immunity is gone
+        if (k.allySave && hp < 18.0f && !bot->HasAura(R_FORBEARANCE) &&
+            (!k.immune || OnCd(bot, Rank(c, k.immune)) || bot->HasAura(61987)) && Cast(c, bot, k.allySave, "self save"))
             return true;
-        if (k.defMinor && hp < 45.0f)
+        // a major defensive that shares Forbearance with the immunity (Divine Protection) only once the immunity is
+        // on cooldown (smoke v77: Divine Protection at 40% locked Divine Shield out)
+        bool sharesForbearance = k.immune == R_BUBBLE;
+        if (k.defMajor && hp < 40.0f && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
+            Cast(c, bot, k.defMajor, "major defensive"))
+            return true;
+        if (k.defMinor && hp < 50.0f)
         {
             // Enraged Regeneration needs an enrage: Bloodrage / Berserker Rage first
             if (Cast(c, bot, k.defMinor, "self heal"))
@@ -226,7 +234,8 @@ namespace BrainImpl
             if (IsMeleeP(e) && !Controlled(e) && Dist(e, healer) <= 6.0f)
                 ++nOn;
         float hh = Hp(healer);
-        if (hh > 65.0f && nOn < 2)
+        // v79: peel earlier (Arms + Disc mirror: our priest died first in 11 of 16; 65% was too late vs a Mortal Strike)
+        if (hh > 85.0f && nOn < 2)
             return false;
         SetState(c, St::PeelMate);
         if (k.allySave && hh < 18.0f && Cast(c, healer, k.allySave, "save healer"))
@@ -262,7 +271,7 @@ namespace BrainImpl
             }
         }
         // peel by pressure: our healer is in trouble, hit its attacker for a few seconds
-        if (hh < 45.0f && att != tgt && !InBreakableCc(att) && !DamageImmune(att))
+        if (hh < 65.0f && att != tgt && Dist(bot, att) < 30.0f && !InBreakableCc(att) && !DamageImmune(att))
         {
             s.swapTo = att->GetGUID();
             s.swapUntil = c.now + 4000;
@@ -275,7 +284,10 @@ namespace BrainImpl
     bool HealerCcSwap(Ctx& c, Kit const& k, Player* tgt)
     {
         Player* bot = c.bot;
+        // no enemy healer (e.g. Ret + DK): the off-target is CC'd instead while we burst the kill target
         Player* eh = EnemyHealer(c);
+        if (!eh && c.enemies.size() == 2)
+            eh = c.enemies[0] == tgt ? c.enemies[1] : c.enemies[0];
         if (!eh || eh == tgt || Controlled(eh) || InBreakableCc(eh) || DamageImmune(eh))
             return false;
         for (uint32 cc : k.ccHealer)
@@ -303,6 +315,31 @@ namespace BrainImpl
         return false;
     }
 
+    // Interrupt reflex with the warrior stance dance (Pummel is Berserker-only): heals / CC / long casts in reach.
+    bool MeleeInterrupt(Ctx& c, Kit const& k)
+    {
+        if (!k.interrupt[0])
+            return false;
+        for (Player* e : c.enemies)
+        {
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp)
+                sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!sp)
+                continue;
+            SpellInfo const* esi = sp->GetSpellInfo();
+            bool channel = esi->IsChanneled();
+            if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 200))
+                continue;
+            if (!IsHealerP(e) && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
+                continue;
+            for (uint32 id : k.interrupt)
+                if (id && CastM(c, e, id, IsHealerP(e) ? "interrupt heal" : "interrupt cast"))
+                    return true;
+        }
+        return false;
+    }
+
     void MeleeTick(Ctx& c, MeleeSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -313,7 +350,7 @@ namespace BrainImpl
         Player* tgt = MeleeTarget(c);
 
         // reflexes (off-GCD first) -------------------------------------------------------------------
-        if (InterruptReflex(c, k, "interrupt cast"))
+        if (MeleeInterrupt(c, k))
             return;
         if (AntiFear(c, k))
             return;
@@ -360,6 +397,10 @@ namespace BrainImpl
         // kill window: healer CC, burst, immunity break ---------------------------------------------------
         if (killWindow && HealerCcSwap(c, k, tgt))
             return;
+        // kill-window stun on the kill target (Hammer of Justice); not into a stun immunity / full DR
+        if (killWindow && k.stun && !Controlled(tgt) && !tgt->HasAura(D_IBF) && !PhysImmune(tgt) &&
+            BtPvp::DrAllows(tgt, Rank(c, k.stun)) && Cast(c, tgt, k.stun, "stun kill target"))
+            return;
         if (k.immunityBreak)
             for (Player* e : c.enemies)
                 if ((e->HasAura(A_DIVINE_SHIELD) || e->HasAura(A_ICE_BLOCK)) && Dist(bot, e) < 28.0f &&
@@ -386,7 +427,7 @@ namespace BrainImpl
                 return;
             }
         }
-        if (k.freedomSelf && Slowed(bot) && !inMelee && d > 6.0f && Cast(c, bot, k.freedomSelf, "freedom self"))
+        if (k.freedomSelf && Slowed(bot) && (!inMelee || (tgt->isMoving() && d > 3.0f)) && Cast(c, bot, k.freedomSelf, "freedom self"))
             return;
         // keep the target snared (it cannot kite us); not on a target with Hand of Freedom / in our CC
         if (!Slowed(tgt) && !tgt->HasAura(A_HOF) && !InBreakableCc(tgt))
@@ -412,15 +453,17 @@ namespace BrainImpl
         PetAttack(c, tgt);
         Chase(c, tgt, "stick");
 
-        // burst in the kill window (never AoE next to our breakable CC)
-        if (killWindow && inMelee && !DamageImmune(tgt))
+        // burst once engaged (v78: a 2v2 melee fight lasts ~40 s, the 2-3 min cooldowns go out on contact; the old AI
+        // uses Avenging Wrath twice as often) - never AoE next to our breakable CC
+        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f))
             for (uint32 b : k.burst)
             {
                 if (!b)
                     continue;
                 if ((b == W_BLADESTORM) && OurCcNear(c, 10.0f))
                     continue;
-                if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 50.0f))
+                // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
+                if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !killWindow))
                     continue;
                 if (CastM(c, b == D_GARGOYLE ? (Unit*)tgt : (Unit*)bot, b, "burst (kill window)"))
                     return;

@@ -533,7 +533,10 @@ namespace BrainImpl
         if (Rooted(c.bot) || Controlled(c.bot))
             return;
         MotionMaster* mm = c.bot->GetMotionMaster();
-        if (mm->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && c.bot->GetVictim() == t)
+        // a chase that cannot path (pillar / no LOS) leaves us standing: re-issue it after 1.2 s without movement
+        // (v78 Arms mirror: 6 timeouts with our warrior frozen 15-30 yd from the last enemy)
+        if (mm->GetCurrentMovementGeneratorType() == CHASE_MOTION_TYPE && c.bot->GetVictim() == t &&
+            (MovingNow(c.bot) || c.bot->IsWithinMeleeRange(t) || c.now - c.s->moveMs < 1200))
             return;
         mm->Clear();
         mm->MoveChase(t);
@@ -890,11 +893,18 @@ namespace BrainImpl
             if (!IsHealerP(e))
                 sc += 30.0f;
             if (e == cur)
-                sc += 20.0f;  // sticky
+                sc += 35.0f;  // sticky (v77: was 20 - the hunter ping-ponged Ret / DK at 7.8 swaps per minute)
             if (DamageImmune(e) || PhysImmune(e))
                 sc -= 200.0f;
             if (InBreakableCc(e))
                 sc -= 100.0f;
+            // v79: defensive depth (melee mirror: every kill was a Ret; the DK has IBF / AMS / Lichborne / Pact).
+            // A paladin whose bubble is locked (Forbearance / Avenging Wrath marker) is the softest target; a DK in
+            // Icebound Fortitude is the hardest.
+            if (e->getClass() == CLASS_PALADIN && !IsHealerP(e))
+                sc += (e->HasAura(25771) || e->HasAura(61987)) ? 25.0f : 10.0f;
+            if (e->HasAura(48792))
+                sc -= 25.0f;
             // melee teams: reach matters (an enemy around a pillar / far away costs the uptime of both melee)
             if (!brainMelee.empty())
             {

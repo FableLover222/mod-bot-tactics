@@ -10,7 +10,8 @@ namespace BrainImpl
     bool UnholyMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
-        if (!bot->HasAura(D_UNHOLY_PRES) && bot->HasSpell(D_UNHOLY_PRES) && Cast(c, bot, D_UNHOLY_PRES, "unholy presence"))
+        // a presence is always up (prep sets one); none = Blood (+15% damage, the old AI's choice too)
+        if (!bot->HasAura(D_UNHOLY_PRES) && !bot->HasAura(48266) && !bot->HasAura(48263) && Cast(c, bot, 48266, "blood presence"))
             return true;
         uint32 bone = Rank(c, D_BONESHIELD);
         if (bone && !bot->HasAura(bone) && Cast(c, bot, D_BONESHIELD, "bone shield"))
@@ -33,7 +34,7 @@ namespace BrainImpl
         Unit* best = nullptr;
         for (Player* e : c.enemies)
         {
-            if (Controlled(e) || InBreakableCc(e) || pet->GetDistance(e) > 5.0f)
+            if (Controlled(e) || InBreakableCc(e) || e->HasAura(D_IBF) || pet->GetDistance(e) > 5.0f)
                 continue;
             bool casting = e->GetCurrentSpell(CURRENT_GENERIC_SPELL) || e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
             if ((casting && IsHealerP(e)) || (killWindow && (e == t || IsHealerP(e))))
@@ -44,6 +45,11 @@ namespace BrainImpl
             Act(c, "ghoul gnaw");
             return false;  // pet ability: not our GCD
         }
+        // Claw on the ghoul's victim (autocast is off for bot pets: the ghoul did half the old AI's damage)
+        if (Unit* v = pet->GetVictim())
+            if (pet->HasSpell(47468) && !pet->HasSpellCooldown(47468) && pet->IsWithinMeleeRange(v) && !InBreakableCc(v) &&
+                pet->GetPower(POWER_ENERGY) >= 40)
+                pet->CastSpell(v, 47468, false);
         return false;
     }
 
@@ -54,8 +60,13 @@ namespace BrainImpl
         Pet* pet = bot->GetPet();
         if (Hp(bot) < 30.0f && pet && pet->IsAlive() && Cast(c, bot, D_DEATHPACT, "death pact"))
             return true;
-        // feared / charmed teammate magic is not ours to dispel; Lichborne + Death Coil self heal when low
+        // Lichborne + Death Coil self heal when low (the old AI does it), Ghoul Frenzy on the ghoul
+        if (Hp(bot) < 40.0f && !bot->HasAura(D_LICHBORNE) && bot->GetPower(POWER_RUNIC_POWER) >= 400 &&
+            Cast(c, bot, D_LICHBORNE, "lichborne (self heal)"))
+            return false;  // off-GCD
         if (bot->HasAura(D_LICHBORNE) && Hp(bot) < 60.0f && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+            return true;
+        if (pet && pet->IsAlive() && !pet->HasAura(63560) && pet->GetVictim() && Cast(c, pet, 63560, "ghoul frenzy"))
             return true;
         if (killWindow && t && Dist(bot, t) < 6.0f && Casting(bot) == false)
         {
@@ -85,6 +96,9 @@ namespace BrainImpl
         if (!bp && Cast(c, t, D_PLAGUE, "plague strike"))
             return true;
         if (ff && bp && Cast(c, t, D_SCOURGE, "scourge strike"))
+            return true;
+        // Death and Decay under a target that stands (not next to our breakable CC)
+        if (ff && bp && !t->isMoving() && !OurCcNear(c, 15.0f) && CastAt(c, t, D_DND, "death and decay"))
             return true;
         if (Cast(c, t, D_BLOODSTRIKE, "blood strike"))
             return true;

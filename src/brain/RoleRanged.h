@@ -68,6 +68,16 @@ namespace BrainImpl
                 if (ch->GetVictim() == bot && !Slowed(ch))
                     onMe = ch;
         Player* onHealer = c.healer && c.healer != bot ? MeleeOn(c, c.healer, 6.0f) : nullptr;
+        // two melee on the healer: peel the one we are not killing (CC on the kill target wastes our damage)
+        int nOnHealer = 0;
+        if (onHealer)
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && Dist(e, c.healer) <= 6.0f)
+                {
+                    ++nOnHealer;
+                    if (e != tgt && onHealer == tgt)
+                        onHealer = e;
+                }
         // Our team just put the shot target into a breakable CC: stop shooting it (cast and auto attack).
         if (Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
             if (Unit* st = cs->m_targets.GetUnitTarget())
@@ -127,10 +137,10 @@ namespace BrainImpl
             // freedom on a rooted / snared healer
             if (k.freedomAlly && Slowed(c.healer) && Cast(c, c.healer, k.freedomAlly, "master's call on healer"))
                 return;
-            if (k.ccLongGround && Hp(c.healer) < 55.0f && Hp(onHealer) > 25.0f && BtPvp::DrAllows(onHealer, Rank(c, k.ccLongGround)) &&
+            if (k.ccLongGround && (Hp(c.healer) < 55.0f || (nOnHealer >= 2 && Hp(c.healer) < 75.0f)) && Hp(onHealer) > 25.0f && BtPvp::DrAllows(onHealer, Rank(c, k.ccLongGround)) &&
                 !FearImmune(onHealer) && CastAt(c, onHealer, k.ccLongGround, "freezing arrow peel"))
                 return;
-            if (k.ccShort && Hp(c.healer) < 70.0f && Dist(bot, onHealer) <= 15.0f && BtPvp::DrAllows(onHealer, Rank(c, k.ccShort)) &&
+            if (k.ccShort && (Hp(c.healer) < 70.0f || nOnHealer >= 2) && Dist(bot, onHealer) <= 15.0f && BtPvp::DrAllows(onHealer, Rank(c, k.ccShort)) &&
                 Cast(c, onHealer, k.ccShort, "scatter shot peel"))
                 return;
             if (k.slowRanged && !Slowed(onHealer) && !onHealer->HasAura(A_HOF) && Cast(c, onHealer, k.slowRanged, "concussive shot peel"))

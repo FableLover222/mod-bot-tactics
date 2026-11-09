@@ -146,7 +146,6 @@ namespace BrainImpl
     {
         Kit k;
         k.ccHealer[0] = R_REPENT;
-        k.ccHealer[1] = R_HOJ;
         k.ccShort = R_HOJ;
         k.stun = R_HOJ;
         k.freedomSelf = R_HOF;

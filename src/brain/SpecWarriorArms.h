@@ -19,7 +19,7 @@ namespace BrainImpl
             Act(c, "battle stance");
         }
         // back to battle stance (Overpower / Charge) a while after a berserker-only spell
-        if (form == FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > 6000 && bot->GetPower(POWER_RAGE) <= 250 &&
+        if (form == FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > 3000 && bot->GetPower(POWER_RAGE) <= 250 &&
             bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;
@@ -49,6 +49,9 @@ namespace BrainImpl
                 CastM(c, e, W_DISARM, "disarm"))
                 return true;
         }
+        // Retaliation when a melee beats on us below 50% (battle stance)
+        if (Hp(bot) < 50.0f && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
+            return true;
         // Sweeping Strikes with two enemies in reach (off-GCD)
         int n = 0;
         for (Player* e : c.enemies)
@@ -80,7 +83,7 @@ namespace BrainImpl
         if (CastM(c, t, W_VICTORY, "victory rush"))
             return true;
         // Heroic Strike: next-swing rage dump (off-GCD), keep rage for Mortal Strike / Pummel
-        if (rage >= 55 && bot->IsWithinMeleeRange(t))
+        if (rage >= 40 && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
             Cast(c, t, W_HEROIC, "heroic strike (rage dump)");
         return false;
     }

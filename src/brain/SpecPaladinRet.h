@@ -19,6 +19,10 @@ namespace BrainImpl
         }
         if (!seal && (Cast(c, bot, R_COMMAND, "seal of command") || Cast(c, bot, R_RIGHTEOUS, "seal of righteousness")))
             return true;
+        // Sacred Shield on ourselves while something hits us (absorb + Flash of Light procs)
+        uint32 sacred = Rank(c, R_SACRED);
+        if (sacred && !bot->HasAura(sacred) && MeleeOn(c, bot, 8.0f) && Cast(c, bot, R_SACRED, "sacred shield"))
+            return true;
         float mana = ManaPct(bot);
         if (mana < 35.0f && !MeleeOn(c, bot, 10.0f) && Cast(c, bot, R_PLEA, "divine plea"))
             return true;
