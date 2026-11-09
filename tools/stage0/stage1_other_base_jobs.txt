@@ -1,0 +1,3 @@
+# Stage 1 reference: current playerbots AI (mask 0) on the same build for the other comps
+arena 2v2 hunter:1,priest:0 paladin:2,dk:2 16 1 0 na lanes=8
+arena 2v2 hunter:1,priest:0 priest:0,rogue:2 16 1 0 na lanes=8
