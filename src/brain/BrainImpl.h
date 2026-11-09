@@ -460,8 +460,8 @@ namespace BrainImpl
             bot->GetMotionMaster()->Clear();
             bot->GetMotionMaster()->MoveIdle();
         }
-        if (MovingNow(bot))
-            bot->StopMoving();
+        // always: after Clear() the spline can still be running (isMoving() already false) and carry us on
+        bot->StopMoving();
         bot->m_movementInfo.RemoveMovementFlag(MOVEMENTFLAG_MASK_MOVING);
         c.s->moving = false;
     }
@@ -1136,7 +1136,13 @@ namespace BrainImpl
                     Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
                     if (shotT)
                         PetAttack(c, shotT);
-                    // (Auto Shot is armed at the next stop: arming needs facing, which would turn us backwards on the run)
+                    // (Auto Shot is armed at the next stop: arming needs facing, which would turn us backwards on the run.
+                    // An armed Auto Shot / attack victim keeps the bot turned to the target on a running spline =
+                    // backpedal, so both are dropped for the run.)
+                    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    if (bot->GetVictim())
+                        bot->AttackStop();
                     // shoot on the move: one instant per GCD (Cast turns to the target for one tick if it is behind)
                     if (!casting && shotT && !bot->HasAura(A_DETERRENCE) && Instants(c, shotT, mana, true))
                         return;
