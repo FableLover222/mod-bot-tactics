@@ -62,11 +62,9 @@ namespace BrainImpl
         BotState& s = *c.s;
         Player* tgt = DamageTarget(c);
         Player* onMe = MeleeOn(c, bot, 8.0f);
-        // v82: a melee near us that trains our healer is not "on me" (v81: the priest kited it to us and we kited
-        // away from it 20% of the healer's last 20 s instead of shooting / peeling it)
-        if (onMe && onMe->GetVictim() != bot && onMe->GetTarget() != bot->GetGUID() && c.healer && c.healer != bot &&
-            (onMe->GetVictim() == c.healer || onMe->GetTarget() == c.healer->GetGUID()))
-            onMe = nullptr;
+        // (v82-v84 ignored a melee here that trains our healer: then our Wing Clip / contact never drew the warrior
+        // off the priest - v74 brain: warrior on the priest 29% of its last 20 s, v84: 76%. Any melee within 8 yd
+        // counts again.)
         // a free melee running at us is handled like one on us (slow at range, keep kiting) until it is slowed
         if (!onMe)
             if (Player* ch = MeleeOn(c, bot, 13.0f))
