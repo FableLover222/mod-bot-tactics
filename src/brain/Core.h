@@ -897,8 +897,10 @@ namespace BrainImpl
             // sticky (v77: 35, was 20 - the hunter ping-ponged Ret / DK at 7.8 swaps per minute). v83: 20 on a healer
             // - after a CC on the warrior the kill target moved to the Holy paladin and stayed there (v81 vs
             // HPal+Arms: 12/32, the hunter shot the paladin 60% of the priest's last 20 s; v74 brain 28/32)
+            // v86: teams without brain melee (hunter + Disc) keep the v74 coach exactly (sticky 20, no class terms)
+            bool meleeTeam = !brainMelee.empty();
             if (e == cur)
-                sc += IsHealerP(e) ? 20.0f : 35.0f;
+                sc += meleeTeam ? 35.0f : 20.0f;
             if (DamageImmune(e) || PhysImmune(e))
                 sc -= 200.0f;
             if (InBreakableCc(e))
@@ -906,9 +908,9 @@ namespace BrainImpl
             // v79: defensive depth (melee mirror: every kill was a Ret; the DK has IBF / AMS / Lichborne / Pact).
             // A paladin whose bubble is locked (Forbearance / Avenging Wrath marker) is the softest target; a DK in
             // Icebound Fortitude is the hardest.
-            if (e->getClass() == CLASS_PALADIN && !IsHealerP(e))
+            if (meleeTeam && e->getClass() == CLASS_PALADIN && !IsHealerP(e))
                 sc += (e->HasAura(25771) || e->HasAura(61987)) ? 25.0f : 10.0f;
-            if (e->HasAura(48792))
+            if (meleeTeam && e->HasAura(48792))
                 sc -= 25.0f;
             // melee teams: reach matters (an enemy around a pillar / far away costs the uptime of both melee)
             if (!brainMelee.empty())

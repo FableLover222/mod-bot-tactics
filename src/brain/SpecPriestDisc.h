@@ -39,26 +39,14 @@ namespace BrainImpl
         BotState& s = *c.s;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
-        int onLow = 0, onBot = 0;
-        for (Player* e : c.enemies)
-            if (IsMeleeP(e) && !Controlled(e))
-            {
-                if (Dist(e, low) <= 8.0f)
-                    ++onLow;
-                if (Dist(e, bot) <= 8.0f)
-                    ++onBot;
-            }
-        // earlier vs two melee (v77): at 35% the second melee finished the target before the save mattered
-        // v82: 45% with a melee on the target (v81: the trained priest went 47% -> 0 in 10 s, Pain Suppression 0.3
-        // per death)
-        if ((lh < 35.0f || (lh < 55.0f && onLow >= 2) || (lh < 45.0f && lowAttacked)) && Cast(c, low, P_PAINSUP, "pain suppression"))
+        if (lh < 35.0f && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
         if (onMe && Hp(bot) < 90.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;
         // no fear on a unit carrying a DoT / bleed (ours: Piercing Shots, Serpent Sting): it breaks at once,
         // unless we are low and need the seconds anyway
         if (onMe && Dist(bot, onMe) <= 7.0f && !FearImmune(onMe) && !InBreakableCc(onMe) &&
-            (!BtPvp::HasDamageOverTime(onMe) || Hp(bot) < 40.0f || (onBot >= 2 && Hp(bot) < 80.0f)) &&
+            (!BtPvp::HasDamageOverTime(onMe) || Hp(bot) < 40.0f) &&
             BtPvp::DrAllows(onMe, Rank(c, P_SCREAM)) && (Hp(bot) < 85.0f || c.now - s.stSince > 1500))
         {
             // announce the fear so the hunter stops shooting the target (in-flight shots break it), then fear
@@ -114,10 +102,6 @@ namespace BrainImpl
             return true;
         if (lh < 70.0f && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
             return true;
-        // v80: below 35% heal through a ready interrupt (Penance ticks at once; the gate blocked every Penance /
-        // Flash while a warrior with Pummel stood next to the priest and the target died slowly)
-        if (lh < 35.0f && Cast(c, low, P_PENANCE, "penance (through threat)"))
-            return true;
         // Prayer of Mending on the attacked ally
         bool pomUp = false;
         for (Player* a : c.allies)
@@ -150,8 +134,7 @@ namespace BrainImpl
         float lh = Hp(low);
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         for (Player* e : c.enemies)
-            if (lh >= 70.0f && !MeleeOn(c, bot, 8.0f) && DispelUseful(e, false) && Dist(bot, e) < 30.0f &&
-                Cast(c, e, P_DISPEL, "dispel enemy buff"))
+            if (DispelUseful(e, false) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
         if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;

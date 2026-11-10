@@ -166,23 +166,7 @@ namespace BrainImpl
                 // LOS, gain distance when it is slowed; run to the partner when he is far
                 float d = Dist(bot, onMe);
                 float x, y, z;
-                // v77 (Ret+UDK losses: the priest died kiting two melee it could not outrun, casting 23% of the
-                // time): trained by two melee, or snared, with the partner in reach = stand and cast (the cast
-                // gate still waits out ready interrupts, the bait opens windows)
-                int nOn = 0;
-                for (Player* e : c.enemies)
-                    if (IsMeleeP(e) && !Controlled(e) && Dist(e, bot) <= 8.0f)
-                        ++nOn;
-                // v84: two melee only - "or snared" (v77) froze the priest under a warrior that keeps Hamstring up:
-                // v74 kited (moving 54% of its last 20 s, the warrior on it 29% of the time), v80 stood (7% / 88%)
-                // and hunter+Disc vs HPal+Arms fell from 28/32 to 12/32 on the same opponent build
-                if (nOn >= 2 && partner && Dist(bot, partner) <= 30.0f && Los(bot, partner))
-                {
-                    wantStill = true;
-                    if (s.moving && MovingNow(bot))
-                        StopMove(c);
-                }
-                else if (partner && (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
+                if (partner && (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
                 {
                     if (AwayPoint(c, onMe, 7.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite to partner");
@@ -232,13 +216,6 @@ namespace BrainImpl
                     MoveTo(c, bubbled->GetPositionX(), bubbled->GetPositionY(), bubbled->GetPositionZ(), "to mass dispel range");
                     break;
                 }
-                // v80: last enemy hiding out of our LOS (a healer behind a pillar): go get LOS and add damage
-                if (c.enemies.size() == 1 && lh > 70.0f && (!Los(bot, c.enemies[0]) || Dist(bot, c.enemies[0]) > 30.0f) &&
-                    !InBreakableCc(c.enemies[0]))
-                {
-                    MoveTo(c, c.enemies[0]->GetPositionX(), c.enemies[0]->GetPositionY(), c.enemies[0]->GetPositionZ(), "to last enemy");
-                    break;
-                }
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
                 Player* closeMelee = MeleeOn(c, bot, 12.0f);
                 float x, y, z;
@@ -251,7 +228,7 @@ namespace BrainImpl
                 }
                 if (lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                     MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
-                else if (lh > 60.0f && closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
+                else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
                     MoveTo(c, x, y, z, "keep distance");
                 else
                 {
