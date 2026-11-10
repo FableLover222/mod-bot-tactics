@@ -49,7 +49,9 @@ namespace BrainImpl
                     ++onBot;
             }
         // earlier vs two melee (v77): at 35% the second melee finished the target before the save mattered
-        if ((lh < 35.0f || (lh < 55.0f && onLow >= 2)) && Cast(c, low, P_PAINSUP, "pain suppression"))
+        // v82: 45% with a melee on the target (v81: the trained priest went 47% -> 0 in 10 s, Pain Suppression 0.3
+        // per death)
+        if ((lh < 35.0f || (lh < 55.0f && onLow >= 2) || (lh < 45.0f && lowAttacked)) && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
         if (onMe && Hp(bot) < 90.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;

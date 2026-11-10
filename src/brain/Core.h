@@ -380,6 +380,16 @@ namespace BrainImpl
                     continue;
                 if (e->GetSpellCooldownDelay(id) > castMs / 2)
                     continue;
+                // v82: a warrior's Pummel / Shield Bash needs its stance (Berserker / Defensive) and 10 rage; outside
+                // it a short cast is safe (v81 hunter+Disc vs HPal+Arms: the priest cast 23% of the time next to a
+                // warrior that kicked 0.5 times a minute, and died first in 37 of 40 losses)
+                if (e->getClass() == CLASS_WARRIOR && castMs <= 2000)
+                {
+                    uint32 form = e->GetShapeshiftForm();
+                    bool stanceOk = (id == 72 || id == 1671 || id == 1672 || id == 29704) ? form == FORM_DEFENSIVESTANCE : form == FORM_BERSERKERSTANCE;
+                    if (!stanceOk || e->GetPower(POWER_RAGE) < 100)
+                        continue;
+                }
                 SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
                 float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
                 float closing = 0.0f;
@@ -892,8 +902,11 @@ namespace BrainImpl
                 sc += 80.0f;
             if (!IsHealerP(e))
                 sc += 30.0f;
+            // sticky (v77: 35, was 20 - the hunter ping-ponged Ret / DK at 7.8 swaps per minute). v83: 20 on a healer
+            // - after a CC on the warrior the kill target moved to the Holy paladin and stayed there (v81 vs
+            // HPal+Arms: 12/32, the hunter shot the paladin 60% of the priest's last 20 s; v74 brain 28/32)
             if (e == cur)
-                sc += 35.0f;  // sticky (v77: was 20 - the hunter ping-ponged Ret / DK at 7.8 swaps per minute)
+                sc += IsHealerP(e) ? 20.0f : 35.0f;
             if (DamageImmune(e) || PhysImmune(e))
                 sc -= 200.0f;
             if (InBreakableCc(e))

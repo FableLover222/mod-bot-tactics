@@ -465,6 +465,10 @@ namespace BrainImpl
                 // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
                 if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !killWindow))
                     continue;
+                // v82: with the bubble ready, Avenging Wrath only to finish (v80 mirror: 14 of 15 Ret deaths came
+                // < 30 s after Avenging Wrath, 0 Divine Shields - the 61987 marker had locked it)
+                if (b == R_AVENGING && k.immune && !OnCd(bot, Rank(c, k.immune)) && (Hp(tgt) > 30.0f || Hp(bot) < 70.0f))
+                    continue;
                 if (CastM(c, b == D_GARGOYLE ? (Unit*)tgt : (Unit*)bot, b, "burst (kill window)"))
                     return;
             }
