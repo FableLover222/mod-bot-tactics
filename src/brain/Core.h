@@ -380,16 +380,8 @@ namespace BrainImpl
                     continue;
                 if (e->GetSpellCooldownDelay(id) > castMs / 2)
                     continue;
-                // v82: a warrior's Pummel / Shield Bash needs its stance (Berserker / Defensive) and 10 rage; outside
-                // it a short cast is safe (v81 hunter+Disc vs HPal+Arms: the priest cast 23% of the time next to a
-                // warrior that kicked 0.5 times a minute, and died first in 37 of 40 losses)
-                if (e->getClass() == CLASS_WARRIOR && castMs <= 2000)
-                {
-                    uint32 form = e->GetShapeshiftForm();
-                    bool stanceOk = (id == 72 || id == 1671 || id == 1672 || id == 29704) ? form == FORM_DEFENSIVESTANCE : form == FORM_BERSERKERSTANCE;
-                    if (!stanceOk || e->GetPower(POWER_RAGE) < 100)
-                        continue;
-                }
+                // (v83 tried ignoring a warrior's Pummel outside Berserker stance: the old AI stance-danced and kicked
+                // 1.9 / min instead of 0.4, hunter+Disc vs HPal+Arms fell to 8/32 - a warrior always counts)
                 SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
                 float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
                 float closing = 0.0f;

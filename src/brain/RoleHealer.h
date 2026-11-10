@@ -173,7 +173,10 @@ namespace BrainImpl
                 for (Player* e : c.enemies)
                     if (IsMeleeP(e) && !Controlled(e) && Dist(e, bot) <= 8.0f)
                         ++nOn;
-                if ((nOn >= 2 || Slowed(bot)) && partner && Dist(bot, partner) <= 30.0f && Los(bot, partner))
+                // v84: two melee only - "or snared" (v77) froze the priest under a warrior that keeps Hamstring up:
+                // v74 kited (moving 54% of its last 20 s, the warrior on it 29% of the time), v80 stood (7% / 88%)
+                // and hunter+Disc vs HPal+Arms fell from 28/32 to 12/32 on the same opponent build
+                if (nOn >= 2 && partner && Dist(bot, partner) <= 30.0f && Los(bot, partner))
                 {
                     wantStill = true;
                     if (s.moving && MovingNow(bot))
