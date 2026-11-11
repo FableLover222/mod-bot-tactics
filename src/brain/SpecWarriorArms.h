@@ -53,8 +53,10 @@ namespace BrainImpl
                 CastM(c, e, W_DISARM, "disarm"))
                 return true;
         }
-        // Retaliation when a melee beats on us below 70% (battle stance; v108: was 50%, the old Arms casts it every duel)
-        if (Hp(bot) < 70.0f && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
+        // Retaliation when a melee beats on us below 70% (battle stance; v108: was 50%, the old Arms casts it every duel);
+        // v110: at once vs a melee in contact (a 1v1 warrior fight lasts ~25 s: below 70% it came too late, 0.5 per
+        // fight vs the old Arms 1.0)
+        if ((Hp(bot) < 70.0f || c.enemies.size() == 1) && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
             return true;
         // v108: Intimidating Shout as a defensive when low and a melee is on us (time for Enraged Regeneration / a
         // potion): the rotation does not hit a target in our breakable CC

@@ -177,11 +177,14 @@ namespace BrainImpl
         if (k.antiMagic)
             for (Player* e : c.enemies)
             {
-                if (IsMeleeP(e))
+                // v109: also vs a DK / Ret beating on us (Death Coil, Icy Touch, Scourge Strike shadow, diseases, Judgement,
+                // seals are magic; v106 DK mirror: the old DK cast AMS 1.1 per duel, the brain never)
+                bool magicMelee = e->getClass() == CLASS_DEATH_KNIGHT || e->getClass() == CLASS_PALADIN;
+                if (IsMeleeP(e) && !magicMelee)
                     continue;
                 Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                 bool castAtUs = sp && sp->m_targets.GetUnitTarget() == bot && sp->GetCastTimeRemaining() < 800;
-                if ((castAtUs || (hp < 50.0f && e->GetVictim() == bot)) && Cast(c, bot, k.antiMagic, "anti-magic shell"))
+                if ((castAtUs || (hp < (magicMelee ? 65.0f : 50.0f) && e->GetVictim() == bot)) && Cast(c, bot, k.antiMagic, "anti-magic shell"))
                     return true;
             }
         return false;
