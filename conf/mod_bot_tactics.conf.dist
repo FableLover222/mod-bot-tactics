@@ -13,6 +13,11 @@ BotTactics.Bench.Y = -1932.8
 BotTactics.Bench.Z = 104.6
 BotTactics.Bench.Gap = 8.0
 
+#    BotTactics.Bench.StartGap
+#        During the 3 s duel countdown both fighters are moved this far apart (real duels start 15-30 yd apart;
+#        the duel flag stays at the midpoint). Open-world fights (mask 1024) start at this distance. 0 = stay at Gap.
+BotTactics.Bench.StartGap = 25.0
+
 #    BotTactics.Bench.RoundTimeoutSecs
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
@@ -92,6 +97,20 @@ BotTactics.Brain.Enable = 0
 #    Default: 0 - off
 
 BotTactics.Brain.Melee = 0
+
+#    BotTactics.Brain.Duel
+#    BotTactics.Brain.WorldPvp
+#    BotTactics.Brain.Bg
+#        The brain outside arenas (independent of Brain.Enable, which is arena only): in a running duel (the duel
+#        opponent only), in the open world while the bot itself fights an enemy player (its victim or one of its
+#        attackers is a hostile player or a player's pet; a healer also when a group member next to it does), and in
+#        battlegrounds the same way. Mobs never count; dungeons / raids never; the bot goes back to playerbots
+#        (pet reaction and movement restored) the moment no enemy player is in the fight. Specs as above
+#        (hunter MM, Disc; melee specs only with Brain.Melee = 1). Bench duels: .bench duel ... pvp mask 16 / 32.
+#    Default: 0 - off
+BotTactics.Brain.Duel = 0
+BotTactics.Brain.WorldPvp = 0
+BotTactics.Brain.Bg = 0
 
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots

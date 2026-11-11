@@ -4,6 +4,13 @@
  */
 
 #include "brain/Core.h"
+
+#include "CellImpl.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "Group.h"
+
+#include <unordered_set>
 #include "brain/ClassData.h"
 #include "brain/RoleRanged.h"
 #include "brain/RoleHealer.h"
@@ -77,33 +84,303 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     // entry
     // ------------------------------------------------------------------------------------------------
+    // ------------------------------------------------------------------------------------------------
+    // contexts outside arenas (duel / world PvP / battleground): the brain drives a bot only while it is itself in
+    // a fight with an enemy player; anything else (PvE, questing, following a master) stays with playerbots.
+    // ------------------------------------------------------------------------------------------------
+    enum class Where : uint8
+    {
+        Arena,
+        Bg,
+        Duel,
+        World
+    };
+
+    std::atomic<bool> g_duelOn{false}, g_worldOn{false}, g_bgOn{false};
+    // bots the brain drove outside arenas at their last tick (to hand them back cleanly)
+    std::mutex g_actLock;
+    std::unordered_set<uint64> g_active;
+    std::atomic<uint32> g_activeCount{0};
+    constexpr float WORLD_RANGE = 40.0f;
+
+    bool OwnedByPlayer(Unit* u, Player*& owner)
+    {
+        owner = nullptr;
+        if (!u)
+            return false;
+        if (Player* p = u->ToPlayer())
+            owner = p;
+        else if (Unit* o = u->GetCharmerOrOwner())
+            owner = o->ToPlayer();
+        return owner != nullptr;
+    }
+
+    // An enemy player in a fight with `u`: its victim, or one of its attackers (a pet counts for its owner).
+    bool PlayerFightOf(Player* bot, Unit* u)
+    {
+        Player* o = nullptr;
+        if (OwnedByPlayer(u->GetVictim(), o) && o != bot && bot->IsValidAttackTarget(o))
+            return true;
+        for (Unit* a : u->getAttackers())
+            if (OwnedByPlayer(a, o) && o != bot && bot->IsValidAttackTarget(o))
+                return true;
+        return false;
+    }
+
+    // Hand the bot back to playerbots: restore the pet's reaction, drop our movement so its follow / combat movement
+    // takes over at once.
+    void Release(Player* bot)
+    {
+        BotState& s = StateOf(bot);
+        if (s.petPassive)
+            if (Pet* pet = bot->GetPet())
+                if (pet->IsAlive() && pet->GetReactState() == REACT_PASSIVE)
+                    pet->SetReactState(REACT_DEFENSIVE);
+        s.petPassive = false;
+        if (s.moving)
+        {
+            bot->GetMotionMaster()->Clear();
+            bot->StopMoving();
+        }
+        s.moving = false;
+        s.swapTo.Clear();
+        s.st = St::None;
+    }
+
+    // activations outside arenas by Where (bench / live check: "[Brain] outside arenas" line every 60 s with activity)
+    std::atomic<uint32> g_actCount[4] = {};
+    std::atomic<uint32> g_lastSummaryMs{0};
+
+    void Summary(uint32 now)
+    {
+        uint32 last = g_lastSummaryMs.load(std::memory_order_relaxed);
+        if (now - last < 60000 || !g_lastSummaryMs.compare_exchange_strong(last, now))
+            return;
+        {
+            // bots that logged out while driven: drop them (else every bot keeps taking the release path)
+            std::lock_guard<std::mutex> lock(g_actLock);
+            for (auto it = g_active.begin(); it != g_active.end();)
+                it = ObjectAccessor::FindConnectedPlayer(ObjectGuid(*it)) ? std::next(it) : g_active.erase(it);
+            g_activeCount.store(uint32(g_active.size()), std::memory_order_relaxed);
+        }
+        uint32 d = g_actCount[uint8(Where::Duel)].exchange(0), w = g_actCount[uint8(Where::World)].exchange(0),
+               b = g_actCount[uint8(Where::Bg)].exchange(0);
+        if (d || w || b || g_activeCount.load())
+            LOG_INFO("module", "[Brain] outside arenas: active now {}, fights started in the last 60 s: duel {} world {} bg {}",
+                     g_activeCount.load(), d, w, b);
+    }
+
+    void MarkActive(Player* bot, bool on, Where where = Where::World)
+    {
+        uint64 raw = bot->GetGUID().GetRawValue();
+        bool was;
+        {
+            std::lock_guard<std::mutex> lock(g_actLock);
+            was = g_active.count(raw) != 0;
+            if (on && !was)
+                g_active.insert(raw);
+            else if (!on && was)
+                g_active.erase(raw);
+            g_activeCount.store(uint32(g_active.size()), std::memory_order_relaxed);
+        }
+        if (was && !on)
+            Release(bot);
+        if (on && !was)
+            g_actCount[uint8(where)].fetch_add(1, std::memory_order_relaxed);
+        Summary(getMSTime());
+    }
+
+    // returns false (and hands the bot back if we drove it) - the common exit outside arenas
+    bool Off(Player* bot)
+    {
+        if (g_activeCount.load(std::memory_order_relaxed))
+        {
+            MarkActive(bot, false);
+            Summary(getMSTime());
+        }
+        return false;
+    }
+
     bool Hook(Player* bot, PlayerbotAI* ai, uint32 elapsed)
     {
         Battleground* bg = bot->GetBattleground();
-        if (!bg || !bg->isArena() || bg->GetStatus() != STATUS_IN_PROGRESS)
-            return false;
+        Where where = Where::Arena;
+        if (bg && bg->isArena())
+        {
+            if (bg->GetStatus() != STATUS_IN_PROGRESS)
+                return false;
+        }
+        else
+        {
+            // cheap exits first: this runs for every bot on every AI update
+            if (!g_duelOn.load(std::memory_order_relaxed) && !g_worldOn.load(std::memory_order_relaxed) &&
+                !g_bgOn.load(std::memory_order_relaxed) && !g_anyOverride.load(std::memory_order_relaxed))
+                return g_activeCount.load(std::memory_order_relaxed) ? Off(bot) : false;
+            bool duel = bot->duel && bot->duel->State == DUEL_STATE_IN_PROGRESS && bot->duel->Opponent;
+            if (!duel && !bot->IsInCombat())
+                return Off(bot);
+            if (duel)
+                where = Where::Duel;
+            else if (bg)
+            {
+                if (bg->GetStatus() != STATUS_IN_PROGRESS)
+                    return Off(bot);
+                where = Where::Bg;
+            }
+            else
+            {
+                Map* m = bot->GetMap();
+                if (!m || m->Instanceable())  // dungeons / raids: PvE only
+                    return Off(bot);
+                where = Where::World;
+            }
+        }
         if (!bot->IsAlive() || bot->HasAura(27827))
-            return false;
+            return where == Where::Arena ? false : Off(bot);
         uint64 raw = bot->GetGUID().GetRawValue();
-        int ov = OverrideOf(raw);
-        if (ov == 0 || (ov < 0 && !g_enabled.load(std::memory_order_relaxed)))
-            return false;
-        if (ai->IsLegacyPvp())
-            return false;
+        int ov = g_anyOverride.load(std::memory_order_relaxed) ? OverrideOf(raw) : -1;
+        bool on;
+        switch (where)
+        {
+            case Where::Arena: on = ov > 0 || (ov < 0 && g_enabled.load(std::memory_order_relaxed)); break;
+            case Where::Duel: on = ov > 0 || (ov < 0 && g_duelOn.load(std::memory_order_relaxed)); break;
+            case Where::Bg: on = ov > 0 || (ov < 0 && g_bgOn.load(std::memory_order_relaxed)); break;
+            default: on = ov > 0 || (ov < 0 && g_worldOn.load(std::memory_order_relaxed)); break;
+        }
+        if (!on || ai->IsLegacyPvp())
+            return where == Where::Arena ? false : Off(bot);
+        // outside arenas the spec must be ours (stage 2 = melee needs Brain.Melee or bench override 2)
+        auto specOk = [&]() {
+            SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+            return d0 && (d0->stage < 2 || ov >= 2 || (ov < 0 && g_meleeEnabled.load(std::memory_order_relaxed)));
+        };
+        if (where == Where::Duel && !specOk())
+            return Off(bot);
+
+        // allies / enemies by context ---------------------------------------------------------------
+        std::vector<Player*> allies, enemies, unseen;
+        TeamId team = bot->GetBgTeamId();
+        uint64 coachKey = 0;
+        GameObject* duelFlag = nullptr;
+        if (where == Where::Arena)
+        {
+            coachKey = (uint64(bg->GetInstanceID()) << 1) | uint64(team == TEAM_HORDE ? 1 : 0);
+            for (auto const& kv : bg->GetPlayers())
+            {
+                Player* p = kv.second;
+                if (!p || !p->IsInWorld() || p->GetMap() != bot->GetMap() || !p->IsAlive() || p->HasAura(27827))
+                    continue;
+                if (p->GetBgTeamId() == team)
+                    allies.push_back(p);
+                else if (bot->CanSeeOrDetect(p))
+                    enemies.push_back(p);
+                else
+                    unseen.push_back(p);
+            }
+        }
+        else if (where == Where::Duel)
+        {
+            Player* op = bot->duel->Opponent;
+            if (!op->IsInWorld() || op->GetMap() != bot->GetMap() || !op->IsAlive())
+                return Off(bot);
+            allies.push_back(bot);
+            (bot->CanSeeOrDetect(op) ? enemies : unseen).push_back(op);
+            coachKey = (uint64(3) << 62) | bot->GetGUID().GetCounter();
+            duelFlag = bot->GetMap()->GetGameObject(bot->GetGuidValue(PLAYER_DUEL_ARBITER));
+        }
+        else
+        {
+            // engaged = this bot itself fights an enemy player (its victim / an attacker), or - a healer - a
+            // group member next to it does; mobs never count
+            Group* grp = bot->GetGroup();
+            allies.push_back(bot);
+            if (where == Where::Bg)
+            {
+                for (auto const& kv : bg->GetPlayers())
+                {
+                    Player* p = kv.second;
+                    if (p && p != bot && p->IsInWorld() && p->GetMap() == bot->GetMap() && p->IsAlive() &&
+                        p->GetBgTeamId() == team && bot->IsWithinDistInMap(p, WORLD_RANGE))
+                        allies.push_back(p);
+                }
+            }
+            else if (grp)
+            {
+                for (GroupReference* ref = grp->GetFirstMember(); ref; ref = ref->next())
+                {
+                    Player* p = ref->GetSource();
+                    if (p && p != bot && p->IsInWorld() && p->GetMap() == bot->GetMap() && p->IsAlive() && !p->duel &&
+                        bot->IsWithinDistInMap(p, WORLD_RANGE))
+                        allies.push_back(p);
+                }
+            }
+            bool engaged = PlayerFightOf(bot, bot);
+            if (!engaged && allies.size() > 1 && IsHealerP(bot))
+                for (Player* a : allies)
+                    if (a != bot && PlayerFightOf(bot, a))
+                    {
+                        engaged = true;
+                        break;
+                    }
+            // PvE combat ends here (cheap: victim / attacker sets); the talent-tab lookup only after it
+            if (!engaged || !specOk())
+                return Off(bot);
+            // enemy players in reach that fight one of us (victim / attacker relation, pets for their owners)
+            std::vector<Player*> nearby;
+            Acore::AnyPlayerInObjectRangeCheck check(bot, WORLD_RANGE, true);
+            Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, nearby, check);
+            Cell::VisitObjects(bot, searcher, WORLD_RANGE);
+            for (Player* p : nearby)
+            {
+                if (p == bot || p->HasAura(27827) || !bot->IsValidAttackTarget(p) ||
+                    std::find(allies.begin(), allies.end(), p) != allies.end())
+                    continue;
+                bool fights = false;
+                Player* o = nullptr;
+                for (Player* a : allies)
+                {
+                    if ((OwnedByPlayer(a->GetVictim(), o) && o == p) || (OwnedByPlayer(p->GetVictim(), o) && o == a))
+                        fights = true;
+                    else
+                        for (Unit* at : a->getAttackers())
+                            if (OwnedByPlayer(at, o) && o == p)
+                                fights = true;
+                    if (fights)
+                        break;
+                }
+                if (!fights)
+                    continue;
+                (bot->CanSeeOrDetect(p) ? enemies : unseen).push_back(p);
+            }
+            if (enemies.empty() && unseen.empty())
+                return Off(bot);
+            uint64 who = grp ? grp->GetGUID().GetCounter() : bot->GetGUID().GetCounter();
+            coachKey = (uint64(where == Where::Bg ? 2 : 1) << 62) | (uint64(bot->GetMap()->GetInstanceId() & 0xFFFFF) << 40) |
+                       (uint64(team == TEAM_HORDE ? 1 : 0) << 39) | (who & 0x7FFFFFFFFFull) | (grp ? 0 : (uint64(1) << 38));
+        }
 
         BotState& s = StateOf(bot);
-        if (s.instance != bg->GetInstanceID())
+        uint32 nowMs = getMSTime();
+        // a new fight (arena match, or > 5 s since our last tick outside arenas) starts with a fresh state
+        uint32 inst = where == Where::Arena ? bg->GetInstanceID() : 0;
+        if (s.instance != inst || s.where != uint8(where) || s.coachKey != coachKey ||
+            (where != Where::Arena && nowMs - s.lastTickMs > 5000))
         {
             uint8 cls = bot->getClass();
             s = BotState();
-            s.instance = bg->GetInstanceID();
+            s.instance = inst;
+            s.where = uint8(where);
+            s.coachKey = coachKey;
             s.cls = cls;
             s.tab = AiFactory::GetPlayerSpecTab(bot);
             s.accum = TICK_MS;
         }
         SpecDef const* def = FindSpec(s.cls, s.tab);
-        if (!StageOn(def, ov))
-            return false;
+        if (where == Where::Arena ? !StageOn(def, ov) : !def)
+            return where == Where::Arena ? false : Off(bot);
+        if (where != Where::Arena)
+            MarkActive(bot, true, where);
+        s.lastTickMs = nowMs;
         s.accum += elapsed;
         if (s.accum < TICK_MS)
             return true;
@@ -115,37 +392,37 @@ namespace BrainImpl
         c.ai = ai;
         c.bg = bg;
         c.s = &s;
-        c.now = getMSTime();
-        TeamId team = bot->GetBgTeamId();
-        c.co = &CoachOf(bg->GetInstanceID(), team);
-        for (auto const& kv : bg->GetPlayers())
+        c.now = nowMs;
+        c.world = where != Where::Arena;
+        if (duelFlag)
         {
-            Player* p = kv.second;
-            if (!p || !p->IsInWorld() || p->GetMap() != bot->GetMap() || !p->IsAlive() || p->HasAura(27827))
-                continue;
-            if (p->GetBgTeamId() == team)
-            {
-                c.allies.push_back(p);
-                if (p != bot && !c.partner)
-                    c.partner = p;
-                if (IsHealerP(p))
-                    c.healer = p;
-            }
-            else if (bot->CanSeeOrDetect(p))
-            {
-                c.enemies.push_back(p);
-                Coach::Seen& sn = c.co->seen[p->GetGUID().GetRawValue()];
-                sn.x = p->GetPositionX();
-                sn.y = p->GetPositionY();
-                sn.z = p->GetPositionZ();
-                sn.ms = c.now;
-            }
-            else
-            {
-                auto it = c.co->seen.find(p->GetGUID().GetRawValue());
-                if (it != c.co->seen.end())
-                    c.hidden.push_back({p, it->second.x, it->second.y, it->second.z, c.now - it->second.ms});
-            }
+            c.bounded = true;
+            c.bx = duelFlag->GetPositionX();
+            c.by = duelFlag->GetPositionY();
+        }
+        c.co = &CoachByKey(coachKey);
+        for (Player* p : allies)
+        {
+            c.allies.push_back(p);
+            if (p != bot && !c.partner)
+                c.partner = p;
+            if (IsHealerP(p))
+                c.healer = p;
+        }
+        for (Player* p : enemies)
+        {
+            c.enemies.push_back(p);
+            Coach::Seen& sn = c.co->seen[p->GetGUID().GetRawValue()];
+            sn.x = p->GetPositionX();
+            sn.y = p->GetPositionY();
+            sn.z = p->GetPositionZ();
+            sn.ms = c.now;
+        }
+        for (Player* p : unseen)
+        {
+            auto it = c.co->seen.find(p->GetGUID().GetRawValue());
+            if (it != c.co->seen.end())
+                c.hidden.push_back({p, it->second.x, it->second.y, it->second.z, c.now - it->second.ms});
         }
 
         UpdateCoach(c);
@@ -163,6 +440,19 @@ namespace BrainImpl
         }
         if (s.st == St::Controlled)
             s.st = St::None;
+
+        // duel area guard: knocked / charged / kited past br + 6 yd (flee countdown starts at 50) - walk back in
+        // first; instant casts still go out from the role tick below only once we are inside again
+        if (c.bounded && bot->GetDistance2d(c.bx, c.by) > c.br + 6.0f && !Rooted(bot))
+        {
+            float a = std::atan2(bot->GetPositionY() - c.by, bot->GetPositionX() - c.bx);
+            float x = c.bx + std::cos(a) * (c.br - 10.0f), y = c.by + std::sin(a) * (c.br - 10.0f), z = bot->GetPositionZ();
+            float gz;
+            if (PointOk(bot, x, y, gz))
+                z = gz;
+            MoveTo(c, x, y, z, "back into duel area");
+            return true;
+        }
 
         switch (def->role)
         {
@@ -186,13 +476,19 @@ namespace Brain
     {
         BrainImpl::g_enabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Enable", false);
         BrainImpl::g_meleeEnabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false);
+        // outside arenas (each default 0): duels, open-world PvP, battlegrounds - only while the bot itself fights an
+        // enemy player; PvE / dungeons / no enemy player = playerbots as always
+        BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);
+        BrainImpl::g_worldOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.WorldPvp", false);
+        BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", false);
     }
 
     void Install()
     {
         g_btBrainHook = &BrainImpl::Hook;
-        LOG_INFO("module", "mod-bot-tactics: PvP brain hook installed (BotTactics.Brain.Enable = {}, Melee = {}).",
-                 BrainImpl::g_enabled.load() ? 1 : 0, BrainImpl::g_meleeEnabled.load() ? 1 : 0);
+        LOG_INFO("module", "mod-bot-tactics: PvP brain hook installed (BotTactics.Brain.Enable = {}, Melee = {}, Duel = {}, WorldPvp = {}, Bg = {}).",
+                 BrainImpl::g_enabled.load() ? 1 : 0, BrainImpl::g_meleeEnabled.load() ? 1 : 0, BrainImpl::g_duelOn.load() ? 1 : 0,
+                 BrainImpl::g_worldOn.load() ? 1 : 0, BrainImpl::g_bgOn.load() ? 1 : 0);
     }
 
     bool Enabled() { return BrainImpl::g_enabled; }
@@ -205,12 +501,14 @@ namespace Brain
             BrainImpl::g_overrides.erase(guid.GetRawValue());
         else
             BrainImpl::g_overrides[guid.GetRawValue()] = state;
+        BrainImpl::g_anyOverride = !BrainImpl::g_overrides.empty();
     }
 
     void ClearOverrides()
     {
         std::lock_guard<std::mutex> lock(BrainImpl::g_ovLock);
         BrainImpl::g_overrides.clear();
+        BrainImpl::g_anyOverride = false;
     }
 
     std::string Status()
@@ -222,7 +520,9 @@ namespace Brain
             ov = BrainImpl::g_overrides.size();
         }
         o << "brain " << (BrainImpl::g_enabled ? "on" : "off") << ", melee " << (BrainImpl::g_meleeEnabled ? "on" : "off")
-          << ", overrides " << ov << ", active ticks " << BrainImpl::g_activeTicks.load();
+          << ", duel " << (BrainImpl::g_duelOn ? "on" : "off") << ", world " << (BrainImpl::g_worldOn ? "on" : "off")
+          << ", bg " << (BrainImpl::g_bgOn ? "on" : "off") << ", overrides " << ov << ", active outside arenas "
+          << BrainImpl::g_activeCount.load() << ", active ticks " << BrainImpl::g_activeTicks.load();
         return o.str();
     }
 }

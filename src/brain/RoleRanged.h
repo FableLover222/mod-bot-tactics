@@ -178,11 +178,15 @@ namespace BrainImpl
                         if (k.ccLongGround && !FearImmune(e) && CastAt(c, e, k.ccLongGround, "freezing arrow second melee"))
                             return;
                     }
-                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2) && !Rooted(bot) && Ready(c, Rank(c, k.escape)))
+                float leapFacing = 0.0f;
+                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
+                    LeapFacing(c, onMe, leapFacing))
                 {
                     if (MovingNow(bot))
                         StopMove(c);
-                    Face(bot, onMe);
+                    // turned for the duel area (LeapFacing), not always straight at the melee
+                    bot->SetOrientation(leapFacing);
+                    bot->SetFacingTo(leapFacing);
                     if (Cast(c, bot, k.escape, "disengage"))
                     {
                         s.kiteUntil = c.now + 2500;

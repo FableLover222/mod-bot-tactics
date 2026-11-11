@@ -26,7 +26,9 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Config.h"
+#include "GameObject.h"
 #include "Log.h"
+#include "Map.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -52,6 +54,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include "brain/Brain.h"
+
 #include <cctype>
 #include <ctime>
 #include <fstream>
@@ -219,6 +223,12 @@ namespace
         uint32 done = 0; // rounds recorded by this lane (drives side / challenger alternation)
         uint32 tries = 0;
         bool claimed = false; // holds one slot of the shared round counter
+        bool spread = false;  // moved apart to the start gap during this round's duel countdown
+        bool spotChecked = false; // lane spots checked for ground (a lane over a drop never started a duel)
+        uint32 spotMoves = 0;     // lane shifted along Y because the fighters did not land on the same level
+        uint32 places = 0;        // v97: lane-start placements right before this round's duel request
+        uint32 placeMs = 0;       // L.stMs of the last placement
+        bool recording = false;
         bool loggedOut = false;
         std::string endReason;
     };
@@ -236,6 +246,7 @@ namespace
         uint32 wins[2] = {0, 0};
         uint32 draws = 0;
         uint32 noStart = 0;
+        uint32 fled[2] = {0, 0}; // rounds ended by DUEL_FLED, per side that left the duel area (not counted as a win)
         uint64 sumDurMs = 0;
         uint64 sumDmg[2] = {0, 0};
         uint64 sumHeal[2] = {0, 0};
@@ -246,6 +257,7 @@ namespace
         std::ofstream csv;
         uint32 mapId = 1;
         float x = 16226.0f, y = 16257.0f, z = 13.2f, gap = 24.0f, laneSpacing = 40.0f;
+        float startGap = 25.0f; // distance the fighters are moved to during the 3 s duel countdown (0 = stay at gap)
         uint32 timeoutMs = 150000;
         int pvpMask = -1;
     } g;
@@ -334,6 +346,8 @@ namespace
         return "lane " + std::to_string(l + 1);
     }
 
+    void StopRecording(uint32 l, std::string const& result, uint64 durMs);
+
     // Stops the lane's duel, clears its hooks and logs its fighters out.
     void ReleaseLane(uint32 l)
     {
@@ -353,6 +367,7 @@ namespace
                     p->DuelComplete(DUEL_INTERRUPTED);
             BotTactics::SetPvpOverride(gd, -1);
             PlayerbotAI::SetLegacyPvp(gd, false);
+            Brain::SetOverride(gd, -1);
             sRandomPlayerbotMgr.LogoutPlayerBot(gd);
         }
     }
@@ -370,6 +385,7 @@ namespace
         }
         L.endReason = reason;
         PvpTelemetry::MatchDiscard(l);
+        StopRecording(l, "abort", 0);
         L.st = St::Idle;
         L.stMs = 0;
         ReleaseLane(l);
@@ -382,7 +398,8 @@ namespace
         std::ostringstream out;
         uint32 n = g.round ? g.round : 1;
         out << why << " | pvp mask " << g.pvpMask << " | " << g.spec[0].Label() << " vs " << g.spec[1].Label() << " | rounds " << g.round << " | wins A " << g.wins[0] << " B " << g.wins[1]
-            << " draws " << g.draws << " nostart " << g.noStart << " | avg dur " << (g.sumDurMs / n / 1000.0)
+            << " draws " << g.draws << " nostart " << g.noStart << " fled A " << g.fled[0] << " B " << g.fled[1]
+            << " | avg dur " << (g.sumDurMs / n / 1000.0)
             << "s | avg dmg A " << g.sumDmg[0] / n << " B " << g.sumDmg[1] / n << " | avg heal A " << g.sumHeal[0] / n
             << " B " << g.sumHeal[1] / n << " | interrupts A " << g.sumInt[0] << " B " << g.sumInt[1] << " | cc A "
             << g.sumCc[0] << " B " << g.sumCc[1] << " | trinket A " << g.sumTrinket[0] << " B " << g.sumTrinket[1]
@@ -442,12 +459,82 @@ namespace
                  p->IsBeingTeleportedFar(), p->IsBeingTeleportedNear(), p->IsAlive());
     }
 
+    // Hunter pet back every round. A pet that died or was dismissed in the last round stayed missing for the rest
+    // of the run: the playerbots non-combat "call pet" / "revive pet" (10 s cast) do not fit in the 8 s settle,
+    // and the duel starts in combat mode. Triggered casts: no cast time, no reagents, no cooldown.
+    // Returns true when a pet is out and alive.
+    bool PetReady(Player* p)
+    {
+        if (p->getClass() != CLASS_HUNTER)
+            return true;
+        Pet* pet = p->GetPet();
+        return pet && pet->IsAlive() && pet->IsInWorld();
+    }
+
+    bool RestorePet(Player* p)
+    {
+        if (p->getClass() != CLASS_HUNTER)
+            return true;
+        Pet* pet = p->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            pet->SetFullHealth();
+            pet->SetPower(POWER_FOCUS, pet->GetMaxPower(POWER_FOCUS));
+            return true;
+        }
+        constexpr uint32 SPELL_CALL_PET = 883, SPELL_REVIVE_PET = 982;
+        if (!pet && p->CastSpell(p, SPELL_CALL_PET, true) == SPELL_CAST_OK)
+            return false; // summoned next tick
+        p->CastSpell(p, SPELL_REVIVE_PET, true);
+        return false;
+    }
+
     void TopUp(Player* p)
     {
         p->SetFullHealth();
         p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
         p->RemoveAllSpellCooldown();
+        // bots mount up while they wait (one warrior rode a Great Blue Elekk into a round)
+        if (p->IsMounted())
+        {
+            p->Dismount();
+            p->RemoveAurasByType(SPELL_AURA_MOUNTED);
+        }
+    }
+
+    void StartRecording(uint32 l, Player* a, Player* b)
+    {
+        Lane& L = g.lanes[l];
+        L.recording = false;
+        if (!FightRecorder::Enabled())
+            return;
+        std::vector<FightRecorder::UnitDesc> units;
+        for (int s = 0; s < 2; ++s)
+            units.push_back({L.guid[s], std::string(s == 0 ? "A" : "B") + "1",
+                             g.spec[s].name + ":" + std::to_string(g.spec[s].tab), g.spec[s].cls, g.spec[s].tab,
+                             s == 0 ? 'A' : 'B'});
+        char stamp[32];
+        std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
+        std::string id = "duel_" + g.spec[0].FileTag() + "_vs_" + g.spec[1].FileTag() + "_m" + std::to_string(g.pvpMask) +
+                         "_" + stamp + "_r" + std::to_string(g.claimed) + "_L" + std::to_string(l + 1);
+        // centre = duel flag (midpoint of the challenge spots): the duel area is 40 / 50 yd around it
+        std::string extra = "\"kind\":\"duel\",\"pvpMask\":" + std::to_string(g.pvpMask) +
+                            ",\"startGap\":" + std::to_string(g.startGap);
+        L.recording = !FightRecorder::MatchStart(l, id, units, a->GetMap(), "duel", g.x, L.y, g.z, extra).empty();
+    }
+
+    void StopRecording(uint32 l, std::string const& result, uint64 durMs)
+    {
+        Lane& L = g.lanes[l];
+        if (!L.recording)
+            return;
+        L.recording = false;
+        if (result == "abort")
+            FightRecorder::Discard(l);
+        else
+            FightRecorder::MatchEnd(l, result, durMs);
     }
 
     void Record(uint32 l, char const* result, uint32 durMs, Player* a, Player* b)
@@ -568,9 +655,14 @@ namespace
                     L.claimed = true;
                 }
                 sh.ResetRound();
+                L.spread = false;
+                L.places = 0;
                 // Alternate sides and challenger every round so neither fighter keeps a positional edge.
-                ResetFighter(a, swap ? g.x + g.gap / 2 : g.x - g.gap / 2, L.y, swap ? 3.14159265f : 0.0f);
-                ResetFighter(b, swap ? g.x - g.gap / 2 : g.x + g.gap / 2, L.y, swap ? 0.0f : 3.14159265f);
+                // Duels: challenge from g.gap (<= 10 yd duel request range), spread to startGap in the countdown.
+                // World fights (mask 1024) need no request: start at startGap right away.
+                float gap = (g.pvpMask > 0 && (g.pvpMask & 1024) && g.startGap > 0.0f) ? g.startGap : g.gap;
+                ResetFighter(a, swap ? g.x + gap / 2 : g.x - gap / 2, L.y, swap ? 3.14159265f : 0.0f);
+                ResetFighter(b, swap ? g.x - gap / 2 : g.x + gap / 2, L.y, swap ? 0.0f : 3.14159265f);
                 L.st = St::Settle;
                 L.stMs = 0;
                 break;
@@ -601,8 +693,116 @@ namespace
                     L.st = St::Setup;
                     break;
                 }
+                // Where they actually landed (a height probe passed lane 2: ground found at 103 under the
+                // spot) yet one fighter always ended at z 70 - 33 yd below the other, out of duel request range.
+                if ((std::fabs(a->GetPositionZ() - b->GetPositionZ()) > 4.0f || std::fabs(a->GetPositionZ() - g.z) > 6.0f ||
+                     std::fabs(b->GetPositionZ() - g.z) > 6.0f) &&
+                    L.spotMoves < 6)
+                {
+                    ++L.spotMoves;
+                    float from = L.y;
+                    L.y += 5.0f;
+                    Say(LaneTag(l) + ": fighters landed on different levels (z " + std::to_string(int(a->GetPositionZ())) +
+                        " / " + std::to_string(int(b->GetPositionZ())) + ", bench z " + std::to_string(int(g.z)) +
+                        ") at y " + std::to_string(int(from)) + " - lane moved to y " + std::to_string(int(L.y)));
+                    L.st = St::Setup; // teleport again (round stays claimed)
+                    L.stMs = 0;
+                    break;
+                }
+                // hunter pet out and alive before the round (tries once a second, gives up after 16 s)
+                if (!PetReady(a) || !PetReady(b))
+                {
+                    if (L.stMs < 16000)
+                    {
+                        if (L.stMs / 1000 != (L.stMs - diff) / 1000)
+                        {
+                            RestorePet(a);
+                            RestorePet(b);
+                        }
+                        break;
+                    }
+                    Say(LaneTag(l) + ": hunter pet still missing after 16 s (" + std::string(PetReady(a) ? "" : a->GetName()) +
+                        " " + std::string(PetReady(b) ? "" : b->GetName()) + ")");
+                }
+                RestorePet(a);
+                RestorePet(b);
                 TopUp(a);
                 TopUp(b);
+                // mask 1024 = open-world fight instead of a duel: both FFA-flagged, each attacks the other, the
+                // round ends with a death (tests the Brain.WorldPvp path: no duel, no arena)
+                if (g.pvpMask > 0 && (g.pvpMask & 1024))
+                {
+                    for (Player* p : {a, b})
+                        p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                    a->SetSelection(b->GetGUID());
+                    b->SetSelection(a->GetGUID());
+                    // v98: mask 128 = both start on a ground mount, out of combat (world PvP opener test: the bots
+                    // must open with a spell through auto dismount, no stop-dismount-wait pause). No forced Attack
+                    // then - the bots' own AI opens.
+                    if (g.pvpMask & 128)
+                    {
+                        for (Player* p : {a, b})
+                            p->CastSpell(p, 458 /*Brown Horse*/, true);
+                        LOG_INFO("module", "[Bench] {}: mounted start A {} B {}", LaneTag(l), a->IsMounted() ? 1 : 0,
+                                 b->IsMounted() ? 1 : 0);
+                    }
+                    else
+                    {
+                        a->Attack(b, true);
+                        b->Attack(a, true);
+                    }
+                    sh.ResetRound();
+                    sh.stats[0].Reset();
+                    sh.stats[1].Reset();
+                    sh.live = true;
+                    PvpTelemetry::MatchStart(l, {{L.guid[0], g.spec[0].Label(), 'A'}, {L.guid[1], g.spec[1].Label(), 'B'}});
+                    StartRecording(l, a, b);
+                    L.tries = 0;
+                    L.st = St::Fight;
+                    L.stMs = 0;
+                    break;
+                }
+                // v97: the fighters can walk off during the settle (v95 lane 4: 58 yd apart at the request, duel cast
+                // failed, no flag). Place both at their lane start right before every request, check they stand within
+                // 10 yd of each other 0.6 s later, place once more if not; still apart = back to Setup.
+                if (L.places == 0 || (L.places == 1 && L.stMs - L.placeMs >= 600 && a->GetExactDist2d(b) >= 10.0f))
+                {
+                    if (L.places == 1)
+                        LOG_INFO("module", "[Bench] {}: fighters {:.1f} yd apart after placement - placing again",
+                                 LaneTag(l), a->GetExactDist2d(b));
+                    for (Player* p : {a, b})
+                    {
+                        bool left = (p == a) != swap;
+                        float x = g.x + (left ? -g.gap / 2 : g.gap / 2), y = L.y, z = g.z + 2.0f;
+                        p->UpdateGroundPositionZ(x, y, z);
+                        p->StopMoving();
+                        p->GetMotionMaster()->Clear();
+                        p->AttackStop();
+                        p->NearTeleportTo(x, y, z, left ? 0.0f : 3.14159265f, false, false, true /*withPet*/);
+                    }
+                    ++L.places;
+                    L.placeMs = L.stMs;
+                    break;
+                }
+                if (L.stMs - L.placeMs < 600)
+                {
+                    NudgeArrival(a);
+                    NudgeArrival(b);
+                    break;
+                }
+                if (a->GetExactDist2d(b) >= 10.0f)
+                {
+                    Say(LaneTag(l) + ": fighters " + std::to_string(int(a->GetExactDist2d(b))) +
+                        " yd apart after 2 placements - round set up again");
+                    L.st = St::Setup; // same claimed round
+                    L.stMs = 0;
+                    if (++L.tries < 3)
+                        break;
+                    L.tries = 0;
+                    ++g.noStart;
+                    Record(l, "nostart", 0, a, b);
+                    break;
+                }
                 {
                     Player* challenger = swap ? b : a;
                     Player* challenged = challenger == a ? b : a;
@@ -610,6 +810,18 @@ namespace
                     if (res != SPELL_CAST_OK)
                         LOG_INFO("module", "[Bench] {}: duel cast failed: SpellCastResult {} (area {})", LaneTag(l),
                                  uint32(res), challenger->GetAreaId());
+                    else if (!challenged->duel || !challenger->duel)
+                        // Spell::EffectDuel returns silently when either side still has a duel object or no social
+                        LOG_INFO("module", "[Bench] {}: duel cast ok but no duel: challenger {} duel={} (opp {}, state {}), "
+                                 "challenged {} duel={} (opp {}, state {}) social={} combat {}/{} area {}/{}",
+                                 LaneTag(l), challenger->GetName(), challenger->duel ? 1 : 0,
+                                 challenger->duel && challenger->duel->Opponent ? challenger->duel->Opponent->GetName() : "-",
+                                 challenger->duel ? int(challenger->duel->State) : -1, challenged->GetName(),
+                                 challenged->duel ? 1 : 0,
+                                 challenged->duel && challenged->duel->Opponent ? challenged->duel->Opponent->GetName() : "-",
+                                 challenged->duel ? int(challenged->duel->State) : -1, challenged->GetSocial() ? 1 : 0,
+                                 challenger->IsInCombat() ? 1 : 0, challenged->IsInCombat() ? 1 : 0,
+                                 challenger->GetAreaId(), challenged->GetAreaId());
                 }
                 ++L.tries;
                 L.st = St::Challenge;
@@ -626,14 +838,60 @@ namespace
                     PvpTelemetry::MatchStart(
                         l, {{L.guid[0], g.spec[0].Label(), 'A'},
                             {L.guid[1], g.spec[1].Label(), 'B'}});
+                    if (!L.recording)
+                        StartRecording(l, a, b);
+                    FightRecorder::Mark(l, "duel_start");
+                    for (Player* p : {a, b})
+                        if (p->IsMounted())
+                        {
+                            LOG_INFO("module", "[Bench] {}: {} mounted at duel start - dismounted", LaneTag(l), p->GetName());
+                            p->Dismount();
+                            p->RemoveAurasByType(SPELL_AURA_MOUNTED);
+                        }
                     L.tries = 0;
                     L.st = St::Fight;
                     L.stMs = 0;
                     break;
                 }
+                Player* challenged = swap ? a : b;
+                // Countdown running (3 s, nobody can attack yet): move both apart to startGap along the lane axis,
+                // the duel flag stays at the midpoint (duel area: out of bounds beyond 50 yd, back in within 40).
+                // Recording starts here so the replay shows the opening from the real start positions.
+                if (!L.spread && challenged->duel && challenged->duel->State == DUEL_STATE_COUNTDOWN)
+                {
+                    L.spread = true;
+                    for (Player* p : {a, b})
+                    {
+                        // a mount cast started in the settle would finish in the countdown (v90 timeouts: both mounted)
+                        p->InterruptNonMeleeSpells(false);
+                        if (p->IsMounted())
+                        {
+                            p->Dismount();
+                            p->RemoveAurasByType(SPELL_AURA_MOUNTED);
+                        }
+                    }
+                    if (g.startGap > g.gap)
+                    {
+                        for (Player* p : {a, b})
+                        {
+                            float sign = p->GetPositionX() < g.x ? -1.0f : 1.0f;
+                            float x = g.x + sign * g.startGap / 2, y = L.y, z = g.z + 2.0f;
+                            p->UpdateGroundPositionZ(x, y, z);
+                            p->NearTeleportTo(x, y, z, sign < 0 ? 0.0f : 3.14159265f, false, false, true /*withPet*/);
+                        }
+                    }
+                    StartRecording(l, a, b);
+                    if (GameObject* flag = a->GetMap()->GetGameObject(a->GetGuidValue(PLAYER_DUEL_ARBITER)))
+                        FightRecorder::Mark(l, "duel_flag", "\"x\":" + std::to_string(flag->GetPositionX()) + ",\"y\":" +
+                                                                std::to_string(flag->GetPositionY()));
+                }
+                if (L.spread)
+                {
+                    NudgeArrival(a);
+                    NudgeArrival(b);
+                }
                 // Accept on the challenged side's behalf (same packet AcceptDuelAction sends) instead of
                 // relying on the bot AI noticing the request: masterless bench bots do not always run "duel".
-                Player* challenged = swap ? a : b;
                 if (L.stMs >= 1500 && challenged->duel && challenged->duel->State == DUEL_STATE_CHALLENGED)
                 {
                     ObjectGuid flag = challenged->GetGuidValue(PLAYER_DUEL_ARBITER);
@@ -645,10 +903,45 @@ namespace
                         LOG_INFO("module", "[Bench] {}: duel accepted for {}", LaneTag(l), challenged->GetName());
                     }
                 }
+                if (L.stMs >= 3000 && (L.stMs - diff) < 3000 && !L.spread)
+                {
+                    // no countdown 3 s after the request: say why (lane 2 never started a duel in v88-v90)
+                    Player* challenger = challenged == a ? b : a;
+                    ObjectGuid fg = challenged->GetGuidValue(PLAYER_DUEL_ARBITER);
+                    GameObject* go = fg.IsEmpty() ? nullptr : challenged->GetMap()->GetGameObject(fg);
+                    LOG_INFO("module", "[Bench] {}: no countdown after 3 s: challenger {} duel={} state {} | challenged {} duel={} "
+                             "state {} opp {} | arbiter {} go={} | pos A ({:.1f},{:.1f},{:.1f}) B ({:.1f},{:.1f},{:.1f}) area {}/{} zone {}",
+                             LaneTag(l), challenger->GetName(), challenger->duel ? 1 : 0,
+                             challenger->duel ? int(challenger->duel->State) : -1, challenged->GetName(),
+                             challenged->duel ? 1 : 0, challenged->duel ? int(challenged->duel->State) : -1,
+                             challenged->duel && challenged->duel->Opponent ? challenged->duel->Opponent->GetName() : "-",
+                             fg.ToString(), go ? 1 : 0, a->GetPositionX(), a->GetPositionY(), a->GetPositionZ(),
+                             b->GetPositionX(), b->GetPositionY(), b->GetPositionZ(), a->GetAreaId(), b->GetAreaId(),
+                             a->GetZoneId());
+                    // the check in Settle sees the teleport height; the drop shows only here (z 70 vs 103 on lane 2)
+                    if (std::fabs(a->GetPositionZ() - b->GetPositionZ()) > 4.0f && L.spotMoves < 6)
+                    {
+                        ++L.spotMoves;
+                        float from = L.y;
+                        L.y += 5.0f;
+                        Say(LaneTag(l) + ": fighters on different levels (z " + std::to_string(int(a->GetPositionZ())) + " / " +
+                            std::to_string(int(b->GetPositionZ())) + ") at y " + std::to_string(int(from)) +
+                            ", no duel possible - lane moved to y " + std::to_string(int(L.y)));
+                        if (a->duel)
+                            a->DuelComplete(DUEL_INTERRUPTED);
+                        StopRecording(l, "abort", 0);
+                        L.st = St::Setup; // same claimed round, not counted as a try
+                        L.stMs = 0;
+                        if (L.tries)
+                            --L.tries;
+                        break;
+                    }
+                }
                 if (L.stMs > 20000)
                 {
                     if (a->duel)
                         a->DuelComplete(DUEL_INTERRUPTED);
+                    StopRecording(l, "abort", 0);
                     L.st = St::Setup;
                     L.stMs = 0;
                     if (L.tries < 3)
@@ -661,21 +954,86 @@ namespace
             }
             case St::Fight:
             {
-                bool ended = sh.duelEnded.load();
+                bool worldFight = g.pvpMask > 0 && (g.pvpMask & 1024);
+                bool ended = worldFight ? (!a->IsAlive() || !b->IsAlive()) : sh.duelEnded.load();
                 bool timeout = !ended && L.stMs > g.timeoutMs;
+                // v102/v103: the core strips the FFA flag on a zone / area update outside an FFA area
+                // (Player::UpdateFFAPvPState: the area update right after the start teleport, and every crossing of
+                // an area border while kiting) - then the fighters stop seeing each other as enemies (job 6 round 25
+                // timed out with no fight). Re-assert it every tick from the round start, a cheap flag check.
+                if (worldFight && !ended && !timeout)
+                    for (Player* p : {a, b})
+                        if (!p->IsFFAPvP())
+                        {
+                            p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                            LOG_INFO("module", "[Bench] {}: FFA flag lost on {} at {} ms - re-set", LaneTag(l),
+                                     p->GetName(), L.stMs);
+                        }
+                if (worldFight && !ended && !timeout && L.stMs > ((g.pvpMask & 128) ? 10000u : 3000u) &&
+                    L.stMs % 3000 < diff)
+                {
+                    // keep them on each other (a bot that dropped the fight is pushed back into it)
+                    if (!a->IsInCombat() && b->IsAlive())
+                        a->Attack(b, true);
+                    if (!b->IsInCombat() && a->IsAlive())
+                        b->Attack(a, true);
+                }
                 if (!ended && !timeout)
                     break;
                 sh.live = false;
                 uint32 dur = L.stMs;
                 char const* result = "draw";
-                if (timeout)
+                if (worldFight)
+                {
+                    for (Player* p : {a, b})
+                    {
+                        p->RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                        p->AttackStop();
+                        p->CombatStop(true);
+                    }
+                    if (timeout)
+                    {
+                        ++g.draws;
+                        result = "timeout";
+                    }
+                    else if (a->IsAlive() && !b->IsAlive())
+                    {
+                        ++g.wins[0];
+                        result = "A";
+                    }
+                    else if (b->IsAlive() && !a->IsAlive())
+                    {
+                        ++g.wins[1];
+                        result = "B";
+                    }
+                    else
+                        ++g.draws;
+                }
+                else if (timeout)
                 {
                     if (a->duel)
                         a->DuelComplete(DUEL_INTERRUPTED);
                     ++g.draws;
                     result = "timeout";
                 }
-                else if (sh.endType.load() == int(DUEL_WON) || sh.endType.load() == int(DUEL_FLED))
+                else if (sh.endType.load() == int(DUEL_FLED))
+                {
+                    // the loser left the duel area (> 50 yd from the flag for 10 s): its own result, not a win
+                    uint64 w = sh.winnerRaw.load();
+                    if (w == L.guid[0].GetRawValue())
+                    {
+                        ++g.fled[1];
+                        result = "B_fled";
+                    }
+                    else if (w == L.guid[1].GetRawValue())
+                    {
+                        ++g.fled[0];
+                        result = "A_fled";
+                    }
+                    else
+                        ++g.draws;
+                }
+                else if (sh.endType.load() == int(DUEL_WON))
                 {
                     uint64 w = sh.winnerRaw.load();
                     if (w == L.guid[0].GetRawValue())
@@ -694,6 +1052,7 @@ namespace
                 else
                     ++g.draws;
                 PvpTelemetry::MatchEnd(l, g.round + 1, result);
+                StopRecording(l, result, dur);
                 Record(l, result, dur, a, b);
                 L.st = St::Setup; // claims the next round or ends the lane
                 L.stMs = 0;
@@ -790,6 +1149,7 @@ namespace
         g.y = sConfigMgr->GetOption<float>("BotTactics.Bench.Y", 16257.0f);
         g.z = sConfigMgr->GetOption<float>("BotTactics.Bench.Z", 13.2f);
         g.gap = sConfigMgr->GetOption<float>("BotTactics.Bench.Gap", 24.0f);
+        g.startGap = sConfigMgr->GetOption<float>("BotTactics.Bench.StartGap", 25.0f);
         g.laneSpacing = sConfigMgr->GetOption<float>("BotTactics.Bench.LaneSpacing", 40.0f);
         g.timeoutMs = sConfigMgr->GetOption<uint32>("BotTactics.Bench.RoundTimeoutSecs", 150) * 1000;
 
@@ -828,6 +1188,10 @@ namespace
             // Legacy AI per side (A/B bench vs the v22 class logic): mask bit 2 = A, bit 3 = B.
             PlayerbotAI::SetLegacyPvp(L.guid[0], pvpMask > 0 && (pvpMask & 4));
             PlayerbotAI::SetLegacyPvp(L.guid[1], pvpMask > 0 && (pvpMask & 8));
+            // PvP brain in the duel (Brain.Duel path): mask 16 = A, 32 = B; + 256 / 512 = melee specs too.
+            for (int sd = 0; sd < 2; ++sd)
+                Brain::SetOverride(L.guid[sd], pvpMask < 0 ? -1
+                                                          : ((pvpMask & (sd == 0 ? 16 : 32)) ? ((pvpMask & (sd == 0 ? 256 : 512)) ? 2 : 1) : 0));
             for (ObjectGuid const& gd : L.guid)
                 if (!ObjectAccessor::FindConnectedPlayer(gd))
                     sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
@@ -876,7 +1240,7 @@ public:
                            Optional<uint32> season, Optional<uint32> pvpMask, Optional<uint32> lanes)
     {
         return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1),
-                              pvpMask ? int(std::min<uint32>(*pvpMask, 15)) : -1, lanes.value_or(1));
+                              pvpMask ? int(std::min<uint32>(*pvpMask, 2047) /* 1024 = open-world fight */) : -1, lanes.value_or(1));
     }
 
     // ".bench arena ...": ArenaBench.cpp parses the rest of the line.
@@ -1039,6 +1403,11 @@ public:
 bool BotTactics::DuelBenchRunning()
 {
     return g.running;
+}
+
+bool BotTactics::DuelBenchFighter(Player* bot)
+{
+    return FighterOf(bot) >= 0;
 }
 
 void AddSC_bot_tactics_bench()

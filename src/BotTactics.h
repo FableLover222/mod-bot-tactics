@@ -8,6 +8,8 @@
 
 #include "ObjectGuid.h"
 
+class Player;
+
 namespace BotTactics
 {
     // Global switch for the "bt pvp" strategy (config BotTactics.Pvp.Enable, or .bt pvp on|off).
@@ -25,6 +27,10 @@ namespace BotTactics
 
     // True while the duel bench (Bench.cpp) runs; the arena bench refuses to start meanwhile.
     bool DuelBenchRunning();
+
+    // True for a fighter (or its pet) of a running duel-bench lane. Safe on map threads. War-bands' forceActiveHook
+    // counts these too: always active, no world-PvP odds roll (v101: world-fight rounds idled 150 s).
+    bool DuelBenchFighter(Player* bot);
 }
 
 #endif

@@ -19,6 +19,7 @@
 #include "AiFactory.h"
 #include "Battleground.h"
 #include "Config.h"
+#include "GameObject.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "Log.h"
@@ -59,6 +60,7 @@ namespace BrainImpl
     std::atomic<bool> g_enabled{false};
     std::mutex g_ovLock;
     std::unordered_map<uint64, int> g_overrides;
+    std::atomic<bool> g_anyOverride{false};  // bench overrides exist (skip the lookup for every live bot otherwise)
     std::atomic<uint32> g_activeTicks{0};
 
     int OverrideOf(uint64 raw)
@@ -146,6 +148,10 @@ namespace BrainImpl
         uint8 cls = 0;
         uint8 tab = 255;
         uint32 instance = 0;
+        uint8 where = 0;        // Where (arena / bg / duel / world) of the current fight
+        uint64 coachKey = 0;
+        uint32 lastTickMs = 0;  // outside arenas: > 5 s without a tick = a new fight
+        bool petPassive = false;  // outside arenas: we set the pet passive (undone on release)
         uint32 accum = 0;
         St st = St::None;
         uint32 stSince = 0;
@@ -199,10 +205,12 @@ namespace BrainImpl
         return g_states[bot->GetGUID().GetRawValue()];
     }
 
-    Coach& CoachOf(uint32 instance, TeamId team)
+    // key: arena = instance id << 1 | team; outside arenas the hook builds one per map instance + group (or bot),
+    // so a coach is only ever used by bots of one map = one update thread. References stay valid (no erase).
+    Coach& CoachByKey(uint64 key)
     {
         std::lock_guard<std::mutex> lock(g_stLock);
-        return g_coaches[(uint64(instance) << 1) | uint64(team == TEAM_HORDE ? 1 : 0)];
+        return g_coaches[key];
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -216,6 +224,11 @@ namespace BrainImpl
         BotState* s = nullptr;
         Coach* co = nullptr;
         uint32 now = 0;
+        bool world = false;            // outside arenas (duel / world / bg): smaller position scans, no arena data
+        // duel area: the core starts a 10 s "fled" countdown beyond 50 yd from the duel flag (cancelled back
+        // within 40). Every brain move is kept within `br` of the flag; beyond `br + 6` the bot walks back first.
+        bool bounded = false;
+        float bx = 0, by = 0, br = 36.0f;
         std::vector<Player*> allies;   // alive, includes the bot
         std::vector<Player*> enemies;  // alive and visible
         Player* healer = nullptr;      // our healer (alive) or nullptr
@@ -507,12 +520,86 @@ namespace BrainImpl
             bot->SendMovementFlagUpdate(true);
     }
 
+    bool PointOk(Player* bot, float x, float y, float& z);
+
+    // Duel area: a destination beyond c.br from the flag is pulled onto the circle; when that leaves almost no
+    // step (we already stand on the edge) we slide along the edge instead, to the side away from the enemy.
+    void ClampToArea(Ctx& c, float& x, float& y, float& z)
+    {
+        if (!c.bounded)
+            return;
+        float dx = x - c.bx, dy = y - c.by;
+        float d = std::sqrt(dx * dx + dy * dy);
+        if (d <= c.br)
+            return;
+        float px = c.bx + dx * c.br / d, py = c.by + dy * c.br / d;
+        Player* bot = c.bot;
+        float step = std::hypot(px - bot->GetPositionX(), py - bot->GetPositionY());
+        if (step < 4.0f)
+        {
+            float a0 = std::atan2(bot->GetPositionY() - c.by, bot->GetPositionX() - c.bx);
+            float da = 9.0f / c.br; // ~9 yd along the edge
+            float best = -1.0f;
+            for (float sgn : {1.0f, -1.0f})
+            {
+                float a = a0 + sgn * da;
+                float qx = c.bx + std::cos(a) * (c.br - 2.0f), qy = c.by + std::sin(a) * (c.br - 2.0f);
+                float closest = 1e9f;
+                for (Player* e : c.enemies)
+                    closest = std::min(closest, e->GetDistance2d(qx, qy));
+                if (closest > best)
+                {
+                    best = closest;
+                    px = qx;
+                    py = qy;
+                }
+            }
+        }
+        x = px;
+        y = py;
+        float gz;
+        if (PointOk(bot, x, y, gz))
+            z = gz;
+    }
+
+    // Disengage leaps ~18 yd opposite to the facing. Duel area (v97): of the facings straight at the melee and turned
+    // up to 90 degrees either way, the one whose landing stays within c.br + 4 of the flag and lands farthest from
+    // the enemies (the leap then runs along the circle instead of out of it); false = every landing is outside.
+    bool LeapFacing(Ctx& c, Unit* from, float& facing)
+    {
+        Player* bot = c.bot;
+        float const base = bot->GetAngle(from);
+        facing = base;
+        if (!c.bounded)
+            return true;
+        float best = -1.0f;
+        bool found = false;
+        for (float off : {0.0f, 0.35f, -0.35f, 0.7f, -0.7f, 1.05f, -1.05f, 1.4f, -1.4f, 1.57f, -1.57f})
+        {
+            float const f = base + off;
+            float const lx = bot->GetPositionX() - 18.0f * std::cos(f), ly = bot->GetPositionY() - 18.0f * std::sin(f);
+            if (std::hypot(lx - c.bx, ly - c.by) > c.br + 4.0f)
+                continue;
+            float closest = 1e9f;
+            for (Player* e : c.enemies)
+                closest = std::min(closest, e->GetDistance2d(lx, ly));
+            if (closest > best + 0.5f) // ties keep the smaller turn
+            {
+                best = closest;
+                facing = f;
+                found = true;
+            }
+        }
+        return found;
+    }
+
     // Movement owner: re-issues a point only when the destination changed.
     void MoveTo(Ctx& c, float x, float y, float z, char const* why)
     {
         BotState& s = *c.s;
         if (Rooted(c.bot) || Controlled(c.bot))
             return;
+        ClampToArea(c, x, y, z);
         bool idle = c.bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE;
         float dd = (s.mx - x) * (s.mx - x) + (s.my - y) * (s.my - y);
         if (s.moving && !idle && dd < 4.0f && c.now - s.moveMs < 1500)
@@ -605,8 +692,9 @@ namespace BrainImpl
         Player* bot = c.bot;
         float bestScore = 1e9f;
         bool found = false;
+        // outside arenas (open world: no pillar data, raycasts cost more): half the directions
         for (float r : {4.0f, 7.0f, 10.0f, 14.0f})
-            for (int k = 0; k < 16; ++k)
+            for (int k = 0; k < 16; k += c.world ? 2 : 1)
             {
                 float a = float(k) * float(M_PI) / 8.0f;
                 float x = bot->GetPositionX() + std::cos(a) * r;
@@ -837,8 +925,22 @@ namespace BrainImpl
         if (pet && pet->IsAlive())
         {
             ReactStates want = ourCc ? REACT_PASSIVE : REACT_DEFENSIVE;
-            if (pet->GetReactState() != want)
-                pet->SetReactState(want);
+            if (!c.world)
+            {
+                if (pet->GetReactState() != want)
+                    pet->SetReactState(want);
+            }
+            else if (ourCc && pet->GetReactState() != REACT_PASSIVE)
+            {
+                // outside arenas only our own change is undone (the owner's / playerbots' setting stays)
+                pet->SetReactState(REACT_PASSIVE);
+                c.s->petPassive = true;
+            }
+            else if (!ourCc && c.s->petPassive)
+            {
+                pet->SetReactState(REACT_DEFENSIVE);
+                c.s->petPassive = false;
+            }
         }
         std::vector<Unit*> ctl(c.bot->m_Controlled.begin(), c.bot->m_Controlled.end());
         for (Unit* u : ctl)

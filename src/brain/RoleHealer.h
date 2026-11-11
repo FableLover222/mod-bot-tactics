@@ -76,7 +76,7 @@ namespace BrainImpl
         float best = cur;
         bool found = false;
         for (float r : {4.0f, 8.0f, 12.0f})
-            for (int k = 0; k < 12; ++k)
+            for (int k = 0; k < 12; k += c.world ? 2 : 1)  // outside arenas: half the directions
             {
                 float a = float(k) * float(M_PI) / 6.0f;
                 float x = bot->GetPositionX() + std::cos(a) * r;

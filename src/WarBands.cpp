@@ -568,6 +568,8 @@ namespace
     {
         if (!bot)
             return false;
+        if (BotTactics::DuelBenchFighter(bot))
+            return true;  // bench fighters: always active, no world-PvP odds roll (v101 world-fight idles)
         std::lock_guard<std::mutex> lock(g_activeLock);
         return g_activeSet.count(bot->GetGUID().GetRawValue()) != 0;
     }
