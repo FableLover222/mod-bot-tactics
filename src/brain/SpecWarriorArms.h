@@ -40,18 +40,28 @@ namespace BrainImpl
         // Disarm an enemy melee that is bursting or training our healer (not a DK / Ret in an immunity)
         for (Player* e : c.enemies)
         {
-            if (!IsMeleeP(e) || Controlled(e) || PhysImmune(e) || !bot->IsWithinMeleeRange(e))
+            if (!IsMeleeP(e) || Controlled(e) || PhysImmune(e) || !bot->IsWithinMeleeRange(e) ||
+                e->HasAuraType(SPELL_AURA_MOD_DISARM) || e->HasAura(A_BLADESTORM))
                 continue;
             bool burst = e->HasAura(1719) || e->HasAura(R_AVENGING) || e->HasAura(51271) || e->HasAura(12292) ||
                          e->HasAura(13750) || e->HasAura(49016);
             bool onHealer = c.healer && c.healer != bot && Dist(e, c.healer) <= 5.0f && Hp(c.healer) < 60.0f;
-            if ((burst || onHealer || Hp(bot) < 40.0f) && BtPvp::DrAllows(e, Rank(c, W_DISARM)) &&
+            // v108: also our own target whenever it has its weapon (v106 duel mirror: the old Arms disarmed us once per
+            // duel, we disarmed it 0.47 times - 10 s of no weapon damage on our side only)
+            bool weaponDmg = e == t && Hp(e) > 20.0f && e->getClass() != CLASS_HUNTER;
+            if ((burst || onHealer || weaponDmg || Hp(bot) < 40.0f) && BtPvp::DrAllows(e, Rank(c, W_DISARM)) &&
                 CastM(c, e, W_DISARM, "disarm"))
                 return true;
         }
-        // Retaliation when a melee beats on us below 50% (battle stance)
-        if (Hp(bot) < 50.0f && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
+        // Retaliation when a melee beats on us below 70% (battle stance; v108: was 50%, the old Arms casts it every duel)
+        if (Hp(bot) < 70.0f && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
             return true;
+        // v108: Intimidating Shout as a defensive when low and a melee is on us (time for Enraged Regeneration / a
+        // potion): the rotation does not hit a target in our breakable CC
+        if (Hp(bot) < 35.0f)
+            if (Player* m = MeleeOn(c, bot, 6.0f))
+                if (!FearImmune(m) && !PhysImmune(m) && BtPvp::DrAllows(m, Rank(c, W_INTIMIDATE)) && CastM(c, m, W_INTIMIDATE, "intimidating shout (defensive)"))
+                    return true;
         // Sweeping Strikes with two enemies in reach (off-GCD)
         int n = 0;
         for (Player* e : c.enemies)

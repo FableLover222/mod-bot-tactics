@@ -159,7 +159,12 @@ namespace BrainImpl
         if (k.defMajor && hp < 40.0f && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
             Cast(c, bot, k.defMajor, "major defensive"))
             return true;
-        if (k.defMinor && hp < 50.0f)
+        // v106: racial heals / Stoneform / healing potion (the brain had none; the old AI drinks at ~35%)
+        if (RacialSustain(c, attacked))
+            return true;
+        // v106: Enraged Regeneration at 60% (was 50%: it heals 30% over 10 s, at 50% vs a Mortal Strike + burst the
+        // warrior often died inside the heal)
+        if (k.defMinor && hp < (bot->getClass() == CLASS_WARRIOR ? 60.0f : 50.0f))
         {
             // Enraged Regeneration needs an enrage: Bloodrage / Berserker Rage first
             if (Cast(c, bot, k.defMinor, "self heal"))
@@ -429,6 +434,16 @@ namespace BrainImpl
         }
         if (k.freedomSelf && Slowed(bot) && (!inMelee || (tgt->isMoving() && d > 3.0f)) && Cast(c, bot, k.freedomSelf, "freedom self"))
             return;
+        // v106: Escape Artist (gnome) off a root / snare while the target is out of reach; the medallion off a root when
+        // the kill target is low and runs (the old Arms used Escape Artist 0.3 per duel, the brain never)
+        if (!inMelee && Slowed(bot) && d > 6.0f && bot->HasSpell(ESCAPE_ARTIST) && !bot->HasSpellCooldown(ESCAPE_ARTIST) &&
+            bot->CastSpell(bot, ESCAPE_ARTIST, false) == SPELL_CAST_OK)
+        {
+            Act(c, "escape artist");
+            return;
+        }
+        if (!inMelee && Rooted(bot) && d > 8.0f && Hp(tgt) < 30.0f && Hp(bot) > 35.0f && UseMedallion(c, "root, kill target low"))
+            return;
         // keep the target snared (it cannot kite us); not on a target with Hand of Freedom / in our CC
         if (!Slowed(tgt) && !tgt->HasAura(A_HOF) && !InBreakableCc(tgt))
         {
@@ -472,6 +487,15 @@ namespace BrainImpl
                 if (CastM(c, b == D_GARGOYLE ? (Unit*)tgt : (Unit*)bot, b, "burst (kill window)"))
                     return;
             }
+        // v106: racial burst (Blood Fury / Berserking, off-GCD) with the kill window
+        if (inMelee && killWindow && !DamageImmune(tgt))
+        {
+            for (uint32 id : BLOOD_FURY)
+                if (bot->HasSpell(id) && !bot->HasSpellCooldown(id) && bot->CastSpell(bot, id, false) == SPELL_CAST_OK)
+                    Act(c, "blood fury");
+            if (bot->HasSpell(BERSERKING) && !bot->HasSpellCooldown(BERSERKING) && bot->CastSpell(bot, BERSERKING, false) == SPELL_CAST_OK)
+                Act(c, "berserking");
+        }
 
         if (sp.Tricks && sp.Tricks(c, tgt, killWindow))
             return;

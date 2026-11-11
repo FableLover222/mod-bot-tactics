@@ -441,6 +441,22 @@ namespace BrainImpl
         if (s.st == St::Controlled)
             s.st = St::None;
 
+        // v108: a mounted bot casts nothing (Player::CastSpell fails mounted, melee swings do not happen): the playerbots
+        // engine mounts before the fight (world start 25 yd apart) and the brain then chased mounted for the whole
+        // fight (v106 world warrior mirror: 5-26, rounds with 35 s of "chase stick" at 100 rage and no cast). Dismount
+        // at once for ranged / healers, within 25 yd of the nearest enemy for melee (the mount speed closes the gap).
+        if (bot->IsMounted() && !bot->IsFlying())
+        {
+            float nearest = 1000.0f;
+            for (Player* e : c.enemies)
+                nearest = std::min(nearest, Dist(bot, e));
+            if (def->role != Role::Melee || nearest < 25.0f)
+            {
+                bot->RemoveAurasByType(SPELL_AURA_MOUNTED);
+                Act(c, "dismount");
+            }
+        }
+
         // duel area guard: knocked / charged / kited past br + 6 yd (flee countdown starts at 50) - walk back in
         // first; instant casts still go out from the role tick below only once we are inside again
         if (c.bounded && bot->GetDistance2d(c.bx, c.by) > c.br + 6.0f && !Rooted(bot))

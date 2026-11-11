@@ -21,6 +21,7 @@
 #include "Config.h"
 #include "GameObject.h"
 #include "GameTime.h"
+#include "Bag.h"
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
@@ -175,6 +176,7 @@ namespace BrainImpl
         uint32 lastGapMs = 0;
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;
+        uint32 lastPotionTryMs = 0;
     };
 
     struct Coach
@@ -795,22 +797,11 @@ namespace BrainImpl
         return false;
     }
 
-    // PvP trinket / racial when hard-controlled and it matters.
-    bool BreakCc(Ctx& c)
+    // The PvP medallion (42292) when worn and ready; it shares its cooldown with Every Man for Himself.
+    Item* MedallionReady(Player* bot)
     {
-        Player* bot = c.bot;
-        int32 left = HardCcLeft(bot);
-        if (left < 2500)
-            return false;
-        bool matters = Hp(bot) < 65.0f || (c.partner && Hp(c.partner) < 50.0f) || left > 5000;
-        if (!matters)
-            return false;
-        if (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) &&
-            bot->CastSpell(bot, EMFH, false) == SPELL_CAST_OK)
-        {
-            Act(c, "every man for himself");
-            return true;
-        }
+        if (bot->HasSpellCooldown(PVP_TRINKET) || (bot->HasSpell(EMFH) && bot->HasSpellCooldown(EMFH)))
+            return nullptr;
         for (uint8 slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
         {
             Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
@@ -819,17 +810,160 @@ namespace BrainImpl
             ItemTemplate const* proto = it->GetTemplate();
             for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
                 if (proto->Spells[i].SpellId == int32(PVP_TRINKET))
-                {
-                    if (bot->HasSpellCooldown(PVP_TRINKET))
-                        return false;
-                    if (bot->CastSpell(bot, PVP_TRINKET, false, it) == SPELL_CAST_OK)
-                    {
-                        Act(c, "pvp trinket");
-                        return true;
-                    }
-                    return false;
-                }
+                    return it;
         }
+        return nullptr;
+    }
+
+    // Every Man for Himself (human) or the medallion: removes loss of control and movement impairing effects.
+    bool UseMedallion(Ctx& c, char const* why)
+    {
+        Player* bot = c.bot;
+        if (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) && bot->CastSpell(bot, EMFH, false) == SPELL_CAST_OK)
+        {
+            Act(c, std::string("every man for himself (") + why + ")");
+            return true;
+        }
+        Item* it = MedallionReady(bot);
+        if (it && bot->CastSpell(bot, PVP_TRINKET, false, it) == SPELL_CAST_OK)
+        {
+            Act(c, std::string("pvp trinket (") + why + ")");
+            return true;
+        }
+        return false;
+    }
+
+    // PvP trinket / racial when hard-controlled and it matters.
+    // v106: Will of the Forsaken first on a fear / charm / sleep (its own cooldown); the medallion from 2 s left (was
+    // 2.5 s: an Intercept / Gnaw / Concussion Blow stun on a low bot was never broken) and also when two enemies
+    // are on us (the old AI's "burst" rule).
+    bool BreakCc(Ctx& c)
+    {
+        Player* bot = c.bot;
+        int32 left = HardCcLeft(bot);
+        if (left < 2000)
+            return false;
+        if (bot->HasSpell(WOTF) && !bot->HasSpellCooldown(WOTF) &&
+            (bot->HasAuraType(SPELL_AURA_MOD_FEAR) || bot->HasAuraType(SPELL_AURA_MOD_CHARM) ||
+             bot->HasAuraWithMechanic(1ULL << MECHANIC_SLEEP)) &&
+            bot->CastSpell(bot, WOTF, false) == SPELL_CAST_OK)
+        {
+            Act(c, "will of the forsaken");
+            return true;
+        }
+        int on = 0;
+        for (Player* e : c.enemies)
+            if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                ++on;
+        bool matters = Hp(bot) < 65.0f || (c.partner && Hp(c.partner) < 50.0f) || left > 5000 || on >= 2;
+        if (!matters || (left < 2500 && Hp(bot) >= 50.0f && on < 2))
+            return false;
+        return UseMedallion(c, "cc");
+    }
+
+    // Racial heals / defensives and healing consumables (v106: the brain used none - bench v106 duels: the old Arms
+    // drank 0.6 healing potions per duel and used Gift of the Naaru / Stoneform / Escape Artist, the brain none).
+    uint32 const GIFT_NAARU[] = {28880, 59542, 59543, 59544, 59545, 59547, 59548};
+    uint32 const BLOOD_FURY[] = {20572, 33697, 33702};
+    enum : uint32
+    {
+        ESCAPE_ARTIST = 20589, BERSERKING = 26297, RACIAL_STONEFORM = 20594
+    };
+
+    // Best instant healing consumable in the bags (potion / healthstone: a use spell with an instant heal).
+    Item* FindHealItem(Player* bot)
+    {
+        Item* best = nullptr;
+        int32 bestAmt = 0;
+        auto consider = [&](Item* it)
+        {
+            if (!it)
+                return;
+            ItemTemplate const* p = it->GetTemplate();
+            if (p->Class != ITEM_CLASS_CONSUMABLE || p->RequiredLevel > bot->GetLevel())
+                return;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                if (p->Spells[i].SpellId <= 0 || p->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(p->Spells[i].SpellId);
+                if (!si)
+                    continue;
+                for (SpellEffectInfo const& eff : si->GetEffects())
+                    if (eff.Effect == SPELL_EFFECT_HEAL && eff.BasePoints > bestAmt)
+                    {
+                        bestAmt = eff.BasePoints;
+                        best = it;
+                    }
+            }
+        };
+        for (uint8 s = INVENTORY_SLOT_ITEM_START; s < INVENTORY_SLOT_ITEM_END; ++s)
+            consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s));
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            if (Bag* bag = bot->GetBagByPos(b))
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    consider(bag->GetItemByPos(j));
+        return best;
+    }
+
+    bool UseHealItem(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (c.now - c.s->lastPotionTryMs < 2000)
+            return false;
+        c.s->lastPotionTryMs = c.now;
+        Item* it = FindHealItem(bot);
+        if (!it)
+            return false;
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            _Spell const& sp = it->GetTemplate()->Spells[i];
+            if (sp.SpellId <= 0 || sp.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                continue;
+            if (bot->HasSpellCooldown(sp.SpellId))
+                return false;
+            if (bot->CastSpell(bot, sp.SpellId, false, it) == SPELL_CAST_OK)
+            {
+                Act(c, "healing potion");
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    uint32 KnownOf(Player* bot, std::initializer_list<uint32> ids)
+    {
+        for (uint32 id : ids)
+            if (bot->HasSpell(id))
+                return id;
+        return 0;
+    }
+
+    // Self sustain from racials and consumables; true = used something (most are off-GCD, the caller goes on).
+    bool RacialSustain(Ctx& c, bool attacked)
+    {
+        Player* bot = c.bot;
+        float hp = Hp(bot);
+        // Gift of the Naaru (draenei): a heal over 15 s
+        if (hp < 65.0f && attacked)
+            for (uint32 id : GIFT_NAARU)
+                if (bot->HasSpell(id) && !bot->HasSpellCooldown(id) && bot->CastSpell(bot, id, false) == SPELL_CAST_OK)
+                {
+                    Act(c, "gift of the naaru");
+                    return true;
+                }
+        // Stoneform (dwarf): +10% armor for 8 s, bleeds / poisons / diseases gone
+        if (hp < 60.0f && attacked && bot->HasSpell(RACIAL_STONEFORM) && !bot->HasSpellCooldown(RACIAL_STONEFORM) &&
+            bot->CastSpell(bot, RACIAL_STONEFORM, false) == SPELL_CAST_OK)
+        {
+            Act(c, "stoneform");
+            return true;
+        }
+        // healing potion / healthstone low (the old AI drinks at ~35-40%)
+        if ((hp < 35.0f && attacked) || hp < 25.0f)
+            if (UseHealItem(c))
+                return true;
         return false;
     }
 
