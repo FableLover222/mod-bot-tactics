@@ -507,8 +507,24 @@ public:
     }
 };
 
+// Stage 3a brain world model: every player cast feeds the seen-cast enemy cooldown tracker (a hash lookup for spells
+// it does not track).
+class BotTacticsBrainSeenPlayer : public PlayerScript
+{
+public:
+    BotTacticsBrainSeenPlayer() : PlayerScript("BotTacticsBrainSeenPlayer", {PLAYERHOOK_ON_SPELL_CAST}) {}
+
+    void OnPlayerSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
+    {
+        if (spell && spell->GetSpellInfo())
+            Brain::OnSpellCast(player, spell->GetSpellInfo()->Id);
+    }
+
+};
+
 void AddSC_bot_tactics_module()
 {
+    new BotTacticsBrainSeenPlayer();
     new BotTacticsWorld();
     new BotTacticsCommand();
     new BotTacticsPvpLoadoutPlayer();

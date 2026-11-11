@@ -93,7 +93,7 @@ namespace BrainImpl
         // priest
         P_SHIELD = 17, P_WEAKSOUL = 6788, P_PENANCE = 47540, P_FLASH = 2061, P_RENEW = 139, P_POM = 33076,
         P_POM_BUFF = 41635, P_SCREAM = 8122, P_PAINSUP = 33206, P_DISPEL = 527, P_FEARWARD = 6346, P_FIEND = 34433,
-        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092, P_SMITE = 585,
+        P_INNERFIRE = 588, P_WAND = 5019, P_SWP = 589, P_MASSDISPEL = 32375, P_MINDBLAST = 8092, P_SMITE = 585, P_DESPERATE = 19236,
         // misc
         PVP_TRINKET = 42292, EMFH = 59752, WOTF = 7744,
         // enemy auras
@@ -766,6 +766,12 @@ namespace BrainImpl
         }
         else if (hasCastTime && MovingNow(bot))
             StopMove(c);
+        // v113 (Stage 3a): no CC into an immunity (Bladestorm, Divine Shield, Berserker Rage vs fear, AMS vs magic,
+        // Lichborne ...) or full diminishing returns; gap closers (Charge / Intercept / Death Grip) are not held
+        if (hostile && BtPvp::IsCcSpell(si) && !si->HasEffect(SPELL_EFFECT_CHARGE) && !si->HasEffect(SPELL_EFFECT_CHARGE_DEST) &&
+            !si->HasEffect(SPELL_EFFECT_JUMP) && !si->HasEffect(SPELL_EFFECT_JUMP_DEST) && !si->HasEffect(SPELL_EFFECT_PULL_TOWARDS) &&
+            !si->HasEffect(SPELL_EFFECT_PULL_TOWARDS_DEST) && (tgt->IsImmunedToSpell(si, bot) || !BtPvp::DrAllows(tgt, id)))
+            return false;
         if (hostile)
             bot->SetSelection(tgt->GetGUID());
         SpellCastResult r = bot->CastSpell(tgt, id, false);
@@ -833,6 +839,8 @@ namespace BrainImpl
         return false;
     }
 
+    bool EnemyTrinketUp(Player* e);
+
     // PvP trinket / racial when hard-controlled and it matters.
     // v106: Will of the Forsaken first on a fear / charm / sleep (its own cooldown); the medallion from 2 s left (was
     // 2.5 s: an Intercept / Gnaw / Concussion Blow stun on a low bot was never broken) and also when two enemies
@@ -858,6 +866,15 @@ namespace BrainImpl
         bool matters = Hp(bot) < 65.0f || (c.partner && Hp(c.partner) < 50.0f) || left > 5000 || on >= 2;
         if (!matters || (left < 2500 && Hp(bot) >= 50.0f && on < 2))
             return false;
+        // v113 (Stage 3a): save ours while the enemy still has its own (seen-cast tracker) and we are not in danger - its
+        // trinket would answer our next CC, ours is worth more for its kill attempt; a long control (> 6 s) still breaks
+        if (Hp(bot) >= 50.0f && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= 6000)
+            for (Player* e : c.enemies)
+                if (EnemyTrinketUp(e) && Hp(e) > 35.0f)
+                {
+                    Act(c, "hold trinket (enemy trinket up)");
+                    return false;
+                }
         return UseMedallion(c, "cc");
     }
 
@@ -964,6 +981,117 @@ namespace BrainImpl
         if ((hp < 35.0f && attacked) || hp < 25.0f)
             if (UseHealItem(c))
                 return true;
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Stage 3a world model: enemy cooldowns from SEEN casts (what a player can know: a cast it saw, plus the usual
+    // PvP-talented cooldown). Fed by Brain::OnSpellCast (PlayerScript, every player cast; a hash lookup for the rest).
+    // ------------------------------------------------------------------------------------------------
+    struct SeenCdDef
+    {
+        uint32 spell;  // rank 1 / the spell
+        uint32 group;  // shared cooldown key (the medallion and Every Man for Himself share one)
+        uint32 cdMs;
+    };
+    SeenCdDef const SEEN_CDS[] = {
+        {42292, 42292, 120000}, {59752, 42292, 120000}, {7744, 7744, 120000},               // medallion / EMFH / WotF
+        {642, 642, 240000},     {498, 498, 180000},     {1022, 1022, 180000}, {853, 853, 40000},  // bubble, DP, HoP, HoJ
+        {20066, 20066, 60000},  {1044, 1044, 25000},    {31884, 31884, 120000},                     // Repentance, HoF, AW
+        {45438, 45438, 240000}, {1953, 1953, 15000},    {2139, 2139, 24000},  {122, 122, 20000},    // Ice Block, Blink, CS, Nova
+        {100, 100, 15000},      {20252, 20252, 20000},  {5246, 5246, 120000}, {676, 676, 60000},    // Charge, Intercept, IS, Disarm
+        {46924, 46924, 90000},  {1719, 1719, 300000},   {20230, 20230, 300000},                     // Bladestorm, Reck, Retal
+        {48707, 48707, 45000},  {48792, 48792, 120000}, {49576, 49576, 25000}, {47476, 47476, 120000}, // AMS, IBF, Grip, Strang.
+        {49039, 49039, 120000}, {19263, 19263, 90000},  {19503, 19503, 30000}, {781, 781, 16000},   // Lichborne, Deter, Scatter, Diseng.
+        {8122, 8122, 26000},    {33206, 33206, 144000}, {47585, 47585, 120000},                     // Scream, Pain Supp, Dispersion
+        {31224, 31224, 90000},  {1856, 1856, 120000},   {408, 408, 20000},    {2094, 2094, 120000}, {5277, 5277, 120000}, // rogue
+        {51514, 51514, 45000},  {8177, 8177, 13000},                                                 // Hex, Grounding
+    };
+
+    std::mutex g_seenLock;
+    std::unordered_map<uint32, SeenCdDef const*> g_seenBySpell;  // every rank -> def (built once)
+    std::unordered_map<uint64, std::unordered_map<uint32, uint32>> g_seenUsedAt;  // player guid -> group -> ms
+    std::atomic<bool> g_seenBuilt{false};
+
+    void BuildSeen()
+    {
+        for (SeenCdDef const& d : SEEN_CDS)
+        {
+            uint32 id = sSpellMgr->GetLastSpellInChain(d.spell);
+            if (!id)
+                id = d.spell;
+            for (int guard = 0; id && guard < 20; ++guard)
+            {
+                g_seenBySpell[id] = &d;
+                uint32 prev = sSpellMgr->GetPrevSpellInChain(id);
+                if (!prev || prev == id)
+                    break;
+                id = prev;
+            }
+            g_seenBySpell[d.spell] = &d;
+        }
+        g_seenBuilt.store(true, std::memory_order_release);
+    }
+
+    // every player cast on the server: the lookup is lock-free (the table is built once in Brain::Install and only read
+    // after), the lock only for a tracked spell
+    void SeenCast(Player* p, uint32 spellId)
+    {
+        if (!g_seenBuilt.load(std::memory_order_acquire))
+            return;
+        auto it = g_seenBySpell.find(spellId);
+        if (it == g_seenBySpell.end())
+            return;
+        std::lock_guard<std::mutex> lock(g_seenLock);
+        g_seenUsedAt[p->GetGUID().GetRawValue()][it->second->group] = getMSTime() | 1u;
+    }
+
+    void SeenForget(uint64 raw)
+    {
+        std::lock_guard<std::mutex> lock(g_seenLock);
+        g_seenUsedAt.erase(raw);
+    }
+
+    // ms until the enemy's spell (any rank / its shared group) is ready again by what we saw; 0 = ready / never seen
+    uint32 SeenCdLeft(Player* e, uint32 spell)
+    {
+        if (!g_seenBuilt.load(std::memory_order_acquire))
+            return 0;
+        auto d = g_seenBySpell.find(spell);
+        if (d == g_seenBySpell.end())
+            return 0;
+        std::lock_guard<std::mutex> lock(g_seenLock);
+        if (d == g_seenBySpell.end())
+            return 0;
+        auto u = g_seenUsedAt.find(e->GetGUID().GetRawValue());
+        if (u == g_seenUsedAt.end())
+            return 0;
+        auto g = u->second.find(d->second->group);
+        if (g == u->second.end())
+            return 0;
+        uint32 since = getMSTimeDiff(g->second, getMSTime());
+        return since >= d->second->cdMs ? 0 : d->second->cdMs - since;
+    }
+
+    // The enemy can still break a control: it wears the medallion / is human, and we have not seen it used.
+    bool EnemyTrinketUp(Player* e)
+    {
+        bool has = e->HasSpell(EMFH);
+        for (uint8 slot : {EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2})
+            if (Item* it = e->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                    if (it->GetTemplate()->Spells[i].SpellId == int32(PVP_TRINKET))
+                        has = true;
+        return has && SeenCdLeft(e, PVP_TRINKET) == 0;
+    }
+
+    // The enemy has a full immunity it has not used yet (Divine Shield / Ice Block; Forbearance / Hypothermia = down).
+    bool EnemyImmunityUp(Player* e)
+    {
+        if (e->getClass() == CLASS_PALADIN)
+            return e->HasSpell(642) && !e->HasAura(25771) && SeenCdLeft(e, 642) == 0;
+        if (e->getClass() == CLASS_MAGE)
+            return e->HasSpell(45438) && !e->HasAura(41425) && SeenCdLeft(e, 45438) == 0;
         return false;
     }
 

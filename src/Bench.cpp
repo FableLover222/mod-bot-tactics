@@ -546,6 +546,7 @@ namespace
         p->CombatStop(true);
         p->RemoveArenaAuras();
         p->RemoveAllSpellCooldown();
+        Brain::ForgetSeen(p->GetGUID());  // Stage 3a: the seen-cast cooldown tracker resets with the real cooldowns
         p->SetFullHealth();
         p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
@@ -612,6 +613,7 @@ namespace
         p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
         p->RemoveAllSpellCooldown();
+        Brain::ForgetSeen(p->GetGUID());  // Stage 3a: the seen-cast cooldown tracker resets with the real cooldowns
         // bots mount up while they wait (one warrior rode a Great Blue Elekk into a round)
         if (p->IsMounted())
         {

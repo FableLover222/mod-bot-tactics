@@ -735,6 +735,7 @@ namespace
         p->CombatStop(true);
         p->RemoveArenaAuras();
         p->RemoveAllSpellCooldown();
+        Brain::ForgetSeen(p->GetGUID());  // Stage 3a: the seen-cast cooldown tracker resets with the real cooldowns
         p->SetFullHealth();
         p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
@@ -757,6 +758,7 @@ namespace
         p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA));
         p->SetPower(POWER_ENERGY, p->GetMaxPower(POWER_ENERGY));
         p->RemoveAllSpellCooldown();
+        Brain::ForgetSeen(p->GetGUID());  // Stage 3a: the seen-cast cooldown tracker resets with the real cooldowns
     }
 
     void SendAccept(Lane const& L, Player* p)
@@ -1445,6 +1447,7 @@ namespace
             if (!p->IsAlive())
                 p->ResurrectPlayer(1.0f);
             p->RemoveAllSpellCooldown();
+            Brain::ForgetSeen(p->GetGUID());  // Stage 3a: the seen-cast cooldown tracker resets with the real cooldowns
             p->SetFullHealth();
             if (d.units[k].hpPct < 100)
                 p->SetHealth(std::max<uint32>(1, p->GetMaxHealth() * d.units[k].hpPct / 100));

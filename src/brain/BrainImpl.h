@@ -1,6 +1,15 @@
 /*
  * mod-bot-tactics - PvP brain, implementation (see Brain.h and the layout note in Core.h). Included once, at the
  * end of BotTacticsModule.cpp.
+ *
+ * Adding a spec (full guide: E:/WoW/build/BRAIN_SPEC_GUIDE.md):
+ *   1. a new header brain/Spec<Class><Spec>.h with the rotation hooks and a const MeleeSpec / RangedSpec /
+ *      HealerSpec (see SpecWarriorArms.h, SpecHunterMM.h, SpecPriestDisc.h); its Kit (ability table) goes in the
+ *      same header or, when shared, in ClassData.h
+ *   2. one #include line below (after the Role*.h headers)
+ *   3. one SPECS[] row: {CLASS_x, talentTab, Role::y, stage, ranged, healer, melee} (stage 2 = needs
+ *      BotTactics.Brain.Melee / bench override 2)
+ * Steps 2 and 3 touch this file: send them to the coordinator (core owner integrates them).
  */
 
 #include "brain/Core.h"
@@ -527,6 +536,8 @@ namespace Brain
     void Install()
     {
         g_btBrainHook = &BrainImpl::Hook;
+        if (!BrainImpl::g_seenBuilt.load())
+            BrainImpl::BuildSeen();
         LOG_INFO("module", "mod-bot-tactics: PvP brain hook installed (BotTactics.Brain.Enable = {}, Melee = {}, Duel = {}, WorldPvp = {}, Bg = {}).",
                  BrainImpl::g_enabled.load() ? 1 : 0, BrainImpl::g_meleeEnabled.load() ? 1 : 0, BrainImpl::g_duelOn.load() ? 1 : 0,
                  BrainImpl::g_worldOn.load() ? 1 : 0, BrainImpl::g_bgOn.load() ? 1 : 0);
@@ -551,6 +562,10 @@ namespace Brain
         BrainImpl::g_overrides.clear();
         BrainImpl::g_anyOverride = false;
     }
+
+    void OnSpellCast(Player* p, uint32 spellId) { BrainImpl::SeenCast(p, spellId); }
+
+    void ForgetSeen(ObjectGuid guid) { BrainImpl::SeenForget(guid.GetRawValue()); }
 
     std::string Status()
     {

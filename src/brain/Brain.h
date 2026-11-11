@@ -38,6 +38,10 @@ namespace Brain
     void SetOverride(ObjectGuid guid, int state);
     void ClearOverrides();
     std::string Status();
+    // Stage 3a world model: every player spell cast (the seen-cast enemy cooldown tracker); a forget when the bench resets
+    // a fighter's cooldowns
+    void OnSpellCast(Player* p, uint32 spellId);
+    void ForgetSeen(ObjectGuid guid);
 }
 
 #endif

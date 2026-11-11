@@ -473,7 +473,11 @@ namespace BrainImpl
 
         // burst once engaged (v78: a 2v2 melee fight lasts ~40 s, the 2-3 min cooldowns go out on contact; the old AI
         // uses Avenging Wrath twice as often) - never AoE next to our breakable CC
-        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f))
+        // v113 (Stage 3a): no big cooldown into an unused Divine Shield / Ice Block while the target is healthy (seen-cast
+        // tracker + Forbearance); once it is used up, Avenging Wrath also goes out below 70% (not only in the kill window)
+        bool immUp = EnemyImmunityUp(tgt);
+        bool immDown = !immUp && (tgt->getClass() == CLASS_PALADIN || tgt->getClass() == CLASS_MAGE);
+        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f) && !(immUp && Hp(tgt) > 50.0f))
             for (uint32 b : k.burst)
             {
                 if (!b)
@@ -481,7 +485,7 @@ namespace BrainImpl
                 if ((b == W_BLADESTORM) && OurCcNear(c, 10.0f))
                     continue;
                 // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
-                if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !killWindow))
+                if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !(killWindow || (immDown && Hp(tgt) < 70.0f))))
                     continue;
                 // v82: with the bubble ready, Avenging Wrath only to finish (v80 mirror: 14 of 15 Ret deaths came
                 // < 30 s after Avenging Wrath, 0 Divine Shields - the 61987 marker had locked it)
