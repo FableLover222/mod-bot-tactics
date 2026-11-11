@@ -14,7 +14,8 @@
  * Results go to <LogsDir>/bench_<stamp>.csv plus a summary in Server.log ("module" logger).
  *
  * Lanes: with N lanes, N independent fighter pairs (distinct characters) duel in parallel, lane i
- * at the bench spot offset by i * BotTactics.Bench.LaneSpacing (default 40 yd) along Y. Each lane
+ * on flat open ground near the bench spot (PlaceLanes: the line bench spot + i * LaneSpacing along Y first,
+ * real ground z per lane). Each lane
  * has its own state machine and metrics; the lanes share one round counter (a lane claims a round
  * before setting it up), one CSV (extra "lane" column) and one summary line. A lane whose fighter
  * goes offline is aborted on its own; the run only aborts when no lane is left.
@@ -29,6 +30,7 @@
 #include "GameObject.h"
 #include "Log.h"
 #include "Map.h"
+#include "MapMgr.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -219,7 +221,9 @@ namespace
         uint32 stMs = 0;
         uint32 loginRearmMs = 0;
         ObjectGuid guid[2];
+        float x = 0.0f;  // lane centre (duel flag); x / z from PlaceLanes (real ground, flat around the spot)
         float y = 0.0f;
+        float z = 0.0f;
         uint32 done = 0; // rounds recorded by this lane (drives side / challenger alternation)
         uint32 tries = 0;
         bool claimed = false; // holds one slot of the shared round counter
@@ -422,7 +426,118 @@ namespace
         g.running = false;
     }
 
-    void ResetFighter(Player* p, float x, float y, float o)
+    // Ground check of one lane spot (centre cx, cy): every point of a disc of radius `radius` (8 yd grid) must have
+    // terrain within `tol` yd of the centre, no object (rock, building) on it and no water, and the centre must be
+    // within `zTol` of the configured bench z (a mesa top is flat too). Returns the ground z of the centre or
+    // INVALID_HEIGHT, with the reason of a refusal in `why`.
+    // v112: lanes 5-8 of the Shimmering Flats line (y -4370 .. -4670) lay under a mesa 100-190 yd higher; the
+    // fighters were put at the fixed bench z (inside the terrain) and Shadowstep / Feral Charge snapped them onto the
+    // mesa ("fled" in 151 of 309 rounds there, 11 of 306 on lanes 1-4).
+    float LaneGround(Map* map, float cx, float cy, float radius, float tol, float zTol, std::string& why)
+    {
+        float zc = map->GetGridHeight(cx, cy);
+        if (zc <= INVALID_HEIGHT)
+        {
+            why = "no terrain";
+            return INVALID_HEIGHT;
+        }
+        if (std::fabs(zc - g.z) > zTol)
+        {
+            why = "ground z " + std::to_string(int(zc)) + " vs bench z " + std::to_string(int(g.z));
+            return INVALID_HEIGHT;
+        }
+        for (float dx = -radius; dx <= radius + 0.01f; dx += 8.0f)
+            for (float dy = -radius; dy <= radius + 0.01f; dy += 8.0f)
+            {
+                if (dx * dx + dy * dy > radius * radius + 0.01f)
+                    continue;
+                float x = cx + dx, y = cy + dy;
+                float zt = map->GetGridHeight(x, y);
+                if (zt <= INVALID_HEIGHT || std::fabs(zt - zc) > tol)
+                {
+                    why = "terrain " + std::to_string(int(zt)) + " at (" + std::to_string(int(x)) + "," + std::to_string(int(y)) + ")";
+                    return INVALID_HEIGHT;
+                }
+                // highest floor up to 40 yd above the terrain: a rock / building / overhang shows up here
+                float floor = map->GetHeight(PHASEMASK_NORMAL, x, y, zt + 40.0f, true, 80.0f);
+                if (floor > zt + 2.0f)
+                {
+                    why = "object " + std::to_string(int(floor - zt)) + " yd high at (" + std::to_string(int(x)) + "," +
+                          std::to_string(int(y)) + ")";
+                    return INVALID_HEIGHT;
+                }
+                if (map->IsInWater(PHASEMASK_NORMAL, x, y, zt + 0.5f, DEFAULT_COLLISION_HEIGHT))
+                {
+                    why = "water at (" + std::to_string(int(x)) + "," + std::to_string(int(y)) + ")";
+                    return INVALID_HEIGHT;
+                }
+            }
+        return zc;
+    }
+
+    // Picks `lanes` lane centres on flat open ground: the configured line first (bench spot + i * LaneSpacing along Y,
+    // so flat historic lanes keep their place), then the line the other way, then parallel lines |LaneSpacing| apart
+    // along X. Sets L.x / L.y / L.z (real ground height). Returns false when not enough flat spots exist; then the
+    // lanes keep the old fixed placement and `report` says so.
+    bool PlaceLanes(uint32 lanes, std::string& report)
+    {
+        float radius = sConfigMgr->GetOption<float>("BotTactics.Bench.FlatRadius", 40.0f);
+        float tol = sConfigMgr->GetOption<float>("BotTactics.Bench.FlatTolerance", 4.0f);
+        float zTol = sConfigMgr->GetOption<float>("BotTactics.Bench.FlatZTolerance", 12.0f);
+        float step = g.laneSpacing != 0.0f ? g.laneSpacing : 100.0f;
+        float colStep = std::max(std::fabs(step), 2.0f * radius + 10.0f);
+        Map* map = sMapMgr->CreateBaseMap(g.mapId);
+        struct Cand { int col; int k; };
+        std::vector<Cand> cands;
+        for (int col : {0, 1, -1, 2, -2})
+        {
+            for (int k = 0; k < 16; ++k)
+                cands.push_back({col, k});
+            for (int k = -1; k > -16; --k)
+                cands.push_back({col, k});
+        }
+        uint32 placed = 0;
+        std::string skipped;
+        for (Cand const& c : cands)
+        {
+            if (!map || placed >= lanes)
+                break;
+            float cx = g.x + float(c.col) * colStep, cy = g.y + float(c.k) * step;
+            std::string why;
+            float z = LaneGround(map, cx, cy, radius, tol, zTol, why);
+            if (z <= INVALID_HEIGHT)
+            {
+                if (skipped.size() < 600)
+                    skipped += " (" + std::to_string(int(cx)) + "," + std::to_string(int(cy)) + "): " + why + ";";
+                continue;
+            }
+            Lane& L = g.lanes[placed++];
+            L.x = cx;
+            L.y = cy;
+            L.z = z + 0.5f;
+        }
+        if (placed < lanes)
+        {
+            for (uint32 l = 0; l < lanes; ++l)
+            {
+                g.lanes[l].x = g.x;
+                g.lanes[l].y = g.y + float(l) * g.laneSpacing;
+                g.lanes[l].z = g.z;
+            }
+            report = "only " + std::to_string(placed) + " flat lane spot(s) for " + std::to_string(lanes) +
+                     " lanes - old fixed placement used (UNCHECKED ground). Skipped:" + skipped;
+            return false;
+        }
+        report = "lanes on flat ground:";
+        for (uint32 l = 0; l < lanes; ++l)
+            report += " " + std::to_string(l + 1) + "=(" + std::to_string(int(g.lanes[l].x)) + "," +
+                      std::to_string(int(g.lanes[l].y)) + "," + std::to_string(int(g.lanes[l].z)) + ")";
+        if (!skipped.empty())
+            report += " | skipped:" + skipped;
+        return true;
+    }
+
+    void ResetFighter(Player* p, float x, float y, float z, float o)
     {
         if (p->duel)
             p->DuelComplete(DUEL_INTERRUPTED);
@@ -439,9 +554,9 @@ namespace
         if (Pet* pet = p->GetPet())
             if (pet->IsAlive())
                 pet->SetFullHealth();
-        bool ok = p->TeleportTo(g.mapId, x, y, g.z, o);
+        bool ok = p->TeleportTo(g.mapId, x, y, z, o);
         LOG_INFO("module", "[Bench] teleport {} map {} -> {} ({:.1f},{:.1f},{:.1f}): {}", p->GetName(), p->GetMapId(),
-                 g.mapId, x, y, g.z, ok ? "ok" : "REFUSED");
+                 g.mapId, x, y, z, ok ? "ok" : "REFUSED");
     }
 
     // Diagnostic + safety net while waiting for fighters to arrive.
@@ -524,7 +639,7 @@ namespace
         // centre = duel flag (midpoint of the challenge spots): the duel area is 40 / 50 yd around it
         std::string extra = "\"kind\":\"duel\",\"pvpMask\":" + std::to_string(g.pvpMask) +
                             ",\"startGap\":" + std::to_string(g.startGap);
-        L.recording = !FightRecorder::MatchStart(l, id, units, a->GetMap(), "duel", g.x, L.y, g.z, extra).empty();
+        L.recording = !FightRecorder::MatchStart(l, id, units, a->GetMap(), "duel", L.x, L.y, L.z, extra).empty();
     }
 
     void StopRecording(uint32 l, std::string const& result, uint64 durMs)
@@ -663,11 +778,11 @@ namespace
                 // Duels: challenge from g.gap (<= 10 yd duel request range), spread to startGap in the countdown.
                 // World fights (mask 1024) need no request: start at startGap right away.
                 float gap = (g.pvpMask > 0 && (g.pvpMask & 1024) && g.startGap > 0.0f) ? g.startGap : g.gap;
-                L.sx[0] = swap ? g.x + gap / 2 : g.x - gap / 2;
-                L.sx[1] = swap ? g.x - gap / 2 : g.x + gap / 2;
+                L.sx[0] = swap ? L.x + gap / 2 : L.x - gap / 2;
+                L.sx[1] = swap ? L.x - gap / 2 : L.x + gap / 2;
                 L.misplaced = 0;
-                ResetFighter(a, swap ? g.x + gap / 2 : g.x - gap / 2, L.y, swap ? 3.14159265f : 0.0f);
-                ResetFighter(b, swap ? g.x - gap / 2 : g.x + gap / 2, L.y, swap ? 0.0f : 3.14159265f);
+                ResetFighter(a, L.sx[0], L.y, L.z, swap ? 3.14159265f : 0.0f);
+                ResetFighter(b, L.sx[1], L.y, L.z, swap ? 0.0f : 3.14159265f);
                 L.st = St::Settle;
                 L.stMs = 0;
                 break;
@@ -700,15 +815,15 @@ namespace
                 }
                 // Where they actually landed (a height probe passed lane 2: ground found at 103 under the
                 // spot) yet one fighter always ended at z 70 - 33 yd below the other, out of duel request range.
-                if ((std::fabs(a->GetPositionZ() - b->GetPositionZ()) > 4.0f || std::fabs(a->GetPositionZ() - g.z) > 6.0f ||
-                     std::fabs(b->GetPositionZ() - g.z) > 6.0f) &&
+                if ((std::fabs(a->GetPositionZ() - b->GetPositionZ()) > 4.0f || std::fabs(a->GetPositionZ() - L.z) > 6.0f ||
+                     std::fabs(b->GetPositionZ() - L.z) > 6.0f) &&
                     L.spotMoves < 6)
                 {
                     ++L.spotMoves;
                     float from = L.y;
                     L.y += 5.0f;
                     Say(LaneTag(l) + ": fighters landed on different levels (z " + std::to_string(int(a->GetPositionZ())) +
-                        " / " + std::to_string(int(b->GetPositionZ())) + ", bench z " + std::to_string(int(g.z)) +
+                        " / " + std::to_string(int(b->GetPositionZ())) + ", lane z " + std::to_string(int(L.z)) +
                         ") at y " + std::to_string(int(from)) + " - lane moved to y " + std::to_string(int(L.y)));
                     L.st = St::Setup; // teleport again (round stays claimed)
                     L.stMs = 0;
@@ -731,7 +846,7 @@ namespace
                             p->CombatStop(true);
                             if (p->IsMounted())
                                 p->RemoveAurasByType(SPELL_AURA_MOUNTED);
-                            p->TeleportTo(g.mapId, L.sx[s], L.y, g.z, p->GetOrientation());
+                            p->TeleportTo(g.mapId, L.sx[s], L.y, L.z, p->GetOrientation());
                             off = true;
                         }
                     }
@@ -806,7 +921,7 @@ namespace
                     for (Player* p : {a, b})
                     {
                         bool left = (p == a) != swap;
-                        float x = g.x + (left ? -g.gap / 2 : g.gap / 2), y = L.y, z = g.z + 2.0f;
+                        float x = L.x + (left ? -g.gap / 2 : g.gap / 2), y = L.y, z = L.z + 2.0f;
                         p->UpdateGroundPositionZ(x, y, z);
                         p->StopMoving();
                         p->GetMotionMaster()->Clear();
@@ -907,8 +1022,8 @@ namespace
                     {
                         for (Player* p : {a, b})
                         {
-                            float sign = p->GetPositionX() < g.x ? -1.0f : 1.0f;
-                            float x = g.x + sign * g.startGap / 2, y = L.y, z = g.z + 2.0f;
+                            float sign = p->GetPositionX() < L.x ? -1.0f : 1.0f;
+                            float x = L.x + sign * g.startGap / 2, y = L.y, z = L.z + 2.0f;
                             p->UpdateGroundPositionZ(x, y, z);
                             p->NearTeleportTo(x, y, z, sign < 0 ? 0.0f : 3.14159265f, false, false, true /*withPet*/);
                         }
@@ -1206,13 +1321,15 @@ namespace
             g_lanes[l].raw[0] = 0;
             g_lanes[l].raw[1] = 0;
         }
+        std::string placeReport;
+        PlaceLanes(lanes, placeReport);
+        Say(placeReport);
         std::string pairs;
         for (uint32 l = 0; l < lanes; ++l)
         {
             Lane& L = g.lanes[l];
             L.guid[0] = pickA[l];
             L.guid[1] = pickB[l];
-            L.y = g.y + float(l) * g.laneSpacing;
             g_lanes[l].raw[0] = L.guid[0].GetRawValue();
             g_lanes[l].raw[1] = L.guid[1].GetRawValue();
             // "bt pvp" per side: mask bit 0 = A, bit 1 = B; -1 = follow the global switch.
