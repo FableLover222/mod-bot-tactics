@@ -226,6 +226,8 @@ namespace
         bool spread = false;  // moved apart to the start gap during this round's duel countdown
         bool spotChecked = false; // lane spots checked for ground (a lane over a drop never started a duel)
         uint32 spotMoves = 0;     // lane shifted along Y because the fighters did not land on the same level
+        float sx[2] = {0.0f, 0.0f}; // v111: this round's start x of fighter a / b (y = y)
+        uint32 misplaced = 0;     // v111: re-teleports because a fighter was not at its start spot
         uint32 places = 0;        // v97: lane-start placements right before this round's duel request
         uint32 placeMs = 0;       // L.stMs of the last placement
         bool recording = false;
@@ -661,6 +663,9 @@ namespace
                 // Duels: challenge from g.gap (<= 10 yd duel request range), spread to startGap in the countdown.
                 // World fights (mask 1024) need no request: start at startGap right away.
                 float gap = (g.pvpMask > 0 && (g.pvpMask & 1024) && g.startGap > 0.0f) ? g.startGap : g.gap;
+                L.sx[0] = swap ? g.x + gap / 2 : g.x - gap / 2;
+                L.sx[1] = swap ? g.x - gap / 2 : g.x + gap / 2;
+                L.misplaced = 0;
                 ResetFighter(a, swap ? g.x + gap / 2 : g.x - gap / 2, L.y, swap ? 3.14159265f : 0.0f);
                 ResetFighter(b, swap ? g.x - gap / 2 : g.x + gap / 2, L.y, swap ? 0.0f : 3.14159265f);
                 L.st = St::Settle;
@@ -708,6 +713,34 @@ namespace
                     L.st = St::Setup; // teleport again (round stays claimed)
                     L.stMs = 0;
                     break;
+                }
+                // v111: both fighters at their start spot (bench v106 m1152: a paladin started at (-6000,-4250), 40 yd off
+                // its spot and 39.5 yd from the hunter, fought a mob there and the round timed out at 150 s). Teleport the
+                // stray one again (up to 3 times, then the round goes on with a log line).
+                if (L.misplaced < 3)
+                {
+                    bool off = false;
+                    for (int s = 0; s < 2; ++s)
+                    {
+                        Player* p = s == 0 ? a : b;
+                        if (p->GetDistance2d(L.sx[s], L.y) > 5.0f)
+                        {
+                            Say(LaneTag(l) + ": " + p->GetName() + " not at its start spot (" + std::to_string(int(p->GetPositionX())) +
+                                "," + std::to_string(int(p->GetPositionY())) + ", spot " + std::to_string(int(L.sx[s])) + "," +
+                                std::to_string(int(L.y)) + ") - teleport again");
+                            p->CombatStop(true);
+                            if (p->IsMounted())
+                                p->RemoveAurasByType(SPELL_AURA_MOUNTED);
+                            p->TeleportTo(g.mapId, L.sx[s], L.y, g.z, p->GetOrientation());
+                            off = true;
+                        }
+                    }
+                    if (off)
+                    {
+                        ++L.misplaced;
+                        L.stMs = 4000;  // settle again (the 8 s wait restarts at 4 s)
+                        break;
+                    }
                 }
                 // hunter pet out and alive before the round (tries once a second, gives up after 16 s)
                 if (!PetReady(a) || !PetReady(b))
