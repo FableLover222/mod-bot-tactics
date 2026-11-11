@@ -315,6 +315,31 @@ namespace BrainImpl
                 }
             }
             bool engaged = PlayerFightOf(bot, bot);
+            // v111 opener: the playerbots engine already chose an enemy player as its target (its engage decision -
+            // world PvP odds, assist, bench) and it is in reach: the brain opens the fight itself (mounted approach,
+            // dismount, Charge / ranged opener) instead of waiting for the first hit (v110 world warrior mirror 13-19:
+            // the old warrior charged first, the brain Charged 0.28 per fight vs 0.62)
+            Player* intent = nullptr;
+            if (!engaged)
+            {
+                Player* o = nullptr;
+                Unit* ct = ai->GetAiObjectContext()->GetValue<Unit*>("current target")->Get();
+                if (ct && OwnedByPlayer(ct, o) && o && o != bot && o->IsAlive() && bot->IsValidAttackTarget(o) &&
+                    bot->IsWithinDistInMap(o, 40.0f) && bot->IsWithinLOSInMap(o))
+                {
+                    intent = o;
+                    engaged = true;
+                }
+                // v112: or a mutual selection - we have an enemy player selected that has us selected, within 30 yd (v111:
+                // the engine sets its current target only after mounting up, the old warrior Charged first anyway)
+                else if (Player* sel = ObjectAccessor::GetPlayer(*bot, bot->GetTarget()))
+                    if (sel != bot && sel->IsAlive() && sel->GetTarget() == bot->GetGUID() && bot->IsValidAttackTarget(sel) &&
+                        bot->IsWithinDistInMap(sel, 30.0f) && bot->IsWithinLOSInMap(sel))
+                    {
+                        intent = sel;
+                        engaged = true;
+                    }
+            }
             if (!engaged && allies.size() > 1 && IsHealerP(bot))
                 for (Player* a : allies)
                     if (a != bot && PlayerFightOf(bot, a))
@@ -335,7 +360,7 @@ namespace BrainImpl
                 if (p == bot || p->HasAura(27827) || !bot->IsValidAttackTarget(p) ||
                     std::find(allies.begin(), allies.end(), p) != allies.end())
                     continue;
-                bool fights = false;
+                bool fights = p == intent;
                 Player* o = nullptr;
                 for (Player* a : allies)
                 {
