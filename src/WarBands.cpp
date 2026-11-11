@@ -2378,14 +2378,28 @@ namespace
         {
             g_playerCooldown[b.targetPlayer.GetRawValue()] =
                 g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
+            // Owner 2026-11-12: one death = at most one tier lost, even when two bands hunted him at once
+            // (each band's EndHunt used to call NotorietyKilled); and no loss while his companions still stand.
+            bool repeatDeath = false;
             if (success)
+            {
+                auto const it = g_playerDiedToBand.find(b.targetPlayer.GetRawValue());
+                repeatDeath = it != g_playerDiedToBand.end() && g_now - it->second < 60 * IN_MILLISECONDS;
                 g_playerDiedToBand[b.targetPlayer.GetRawValue()] = g_now;
+            }
             // Notoriety: only hunts where the band actually engaged count. Killed -> down; still alive (band wiped,
             // dissolved, timed out, target got away) -> up. Target offline / dead of something else -> no change.
             if (judge && cfg.notoEnable)
             {
-                if (success)
+                bool soloOrWiped = b.preyGroupWiped;
+                if (!soloOrWiped)
+                    if (Player* tp = ObjectAccessor::FindPlayer(b.targetPlayer))
+                        soloOrWiped = !tp->GetGroup();
+                if (success && !repeatDeath && soloOrWiped)
                     NotorietyKilled(b.targetPlayer, b.id, b.preyGroupWiped, &tierOld, &tierNew);
+                else if (success)
+                    LOG_INFO("module", "[Warband] notoriety: #{} killed its prey but no tier loss ({})", b.id,
+                             repeatDeath ? "same death already counted" : "companions still alive");
                 else if (b.engaged)
                 {
                     Player* t = ObjectAccessor::FindPlayer(b.targetPlayer);
