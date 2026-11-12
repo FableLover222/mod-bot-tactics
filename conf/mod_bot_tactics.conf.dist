@@ -22,6 +22,18 @@ BotTactics.Bench.StartGap = 25.0
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
 
+#    BotTactics.Bench.RotatePairs
+#        Duel bench: each round a lane takes its B fighter from a shared pool, so no lane keeps a fixed pair.
+#        Mirrors (same spec on both sides) pool all fighters and balance who plays side A. 0 = fixed lane pairs.
+BotTactics.Bench.RotatePairs = 1
+
+#    BotTactics.Bench.DebugStats
+#        Duel bench debug: right before each duel, logs every fighter's live stats (max HP, AP / SP / healing,
+#        melee / ranged / spell crit, hit, expertise, haste, ArP, armor, resilience, weapon damage, ilvl) and all of
+#        its auras and its pet's, as "[Bench] debug stats ..." and "[Bench] debug auras ..." lines in Server.log.
+#        Use it to diff a per-character edge between fighters. Two long lines per fighter per round.
+BotTactics.Bench.DebugStats = 0
+
 #    Arena bench (.bench arena <2v2|3v3> <teamA> <teamB> [matches] [season] [pvpMask] [na|bem|rol|any] [lanes=N])
 #        Team A = Alliance addclass bots, team B = Horde addclass bots. Between matches the bots wait
 #        at the bench spot above (BotTactics.Bench.MapId / X / Y / Z); that is also where they return

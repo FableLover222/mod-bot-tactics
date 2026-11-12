@@ -280,6 +280,7 @@ namespace
         std::vector<ObjectGuid> poolOrder; // all pool characters in their original order
         std::vector<bool> poolFree;        // parallel to poolOrder
         std::map<uint64, uint32> aRounds;  // mirror: rounds a character fought as side A
+        bool debugStats = false;           // BotTactics.Bench.DebugStats: live stats + auras per fighter before each round
     } g;
 
     // Returns lane * 2 + side for a fighter (or its pet), -1 otherwise. Called from map threads.
@@ -535,6 +536,62 @@ namespace
             L.guid[s] = ObjectGuid::Empty;
             g_lanes[l].raw[s] = 0;
         }
+    }
+
+    // BotTactics.Bench.DebugStats (off by default): one "stats" and one "auras" line per fighter right before the duel
+    // request, so a per-character edge (persisted auras, leftover gear or spells) can be diffed between fighters, lanes
+    // and benches. Auras: spellId[xstacks][:remaining s][p = passive][@ = cast by someone else], pet auras after "pet".
+    void DebugFighterStats(uint32 l, Player* p, int side)
+    {
+        if (!g.debugStats || !p)
+            return;
+        auto f1 = [](float v) { char buf[32]; snprintf(buf, sizeof(buf), "%.1f", v); return std::string(buf); };
+        std::string spCrit;
+        for (uint8 sc = SPELL_SCHOOL_HOLY; sc <= SPELL_SCHOOL_ARCANE; ++sc)
+            spCrit += (spCrit.empty() ? "" : "/") + f1(p->GetFloatValue(PLAYER_SPELL_CRIT_PERCENTAGE1 + sc));
+        std::string st = "hp " + std::to_string(p->GetMaxHealth()) + " mana " + std::to_string(p->GetMaxPower(POWER_MANA)) +
+            " ap " + std::to_string(int32(p->GetTotalAttackPowerValue(BASE_ATTACK))) +
+            " rap " + std::to_string(int32(p->GetTotalAttackPowerValue(RANGED_ATTACK))) +
+            " sp " + std::to_string(p->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ALL)) +
+            " heal " + std::to_string(p->SpellBaseHealingBonusDone(SPELL_SCHOOL_MASK_ALL)) +
+            " crit " + f1(p->GetFloatValue(PLAYER_CRIT_PERCENTAGE)) + " rcrit " + f1(p->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE)) +
+            " spcrit(h/f/n/fr/s/a) " + spCrit +
+            " hit " + f1(p->m_modMeleeHitChance + p->GetRatingBonusValue(CR_HIT_MELEE)) +
+            " sphit " + f1(p->m_modSpellHitChance + p->GetRatingBonusValue(CR_HIT_SPELL)) +
+            " exp " + f1(p->GetExpertiseDodgeOrParryReduction(BASE_ATTACK)) +
+            " haste " + f1(p->GetRatingBonusValue(CR_HASTE_MELEE)) + "/" + f1(p->GetRatingBonusValue(CR_HASTE_SPELL)) +
+            " arp " + f1(p->GetRatingBonusValue(CR_ARMOR_PENETRATION)) +
+            " armor " + std::to_string(p->GetArmor()) +
+            " resil " + std::to_string(p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_CRIT_TAKEN_MELEE)) +
+            " mh " + f1(p->GetFloatValue(UNIT_FIELD_MINDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXDAMAGE)) +
+            " oh " + f1(p->GetFloatValue(UNIT_FIELD_MINOFFHANDDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXOFFHANDDAMAGE)) +
+            " ranged " + f1(p->GetFloatValue(UNIT_FIELD_MINRANGEDDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXRANGEDDAMAGE)) +
+            " ilvl " + std::to_string(uint32(p->GetAverageItemLevel()));
+        auto auraList = [](Unit* u)
+        {
+            std::string s;
+            for (auto const& [id, app] : u->GetAppliedAuras())
+            {
+                Aura const* a = app->GetBase();
+                s += " " + std::to_string(id);
+                if (a->GetStackAmount() > 1)
+                    s += "x" + std::to_string(a->GetStackAmount());
+                if (a->GetDuration() > 0)
+                    s += ":" + std::to_string(a->GetDuration() / 1000) + "s";
+                if (a->IsPassive())
+                    s += "p";
+                if (a->GetCasterGUID() != u->GetGUID())
+                    s += "@";
+            }
+            return s;
+        };
+        std::string who = LaneTag(l) + " " + std::string(side == 0 ? "A " : "B ") + p->GetName() + " (" +
+                          std::to_string(p->GetGUID().GetCounter()) + ")";
+        Say("debug stats " + who + ": " + st);
+        std::string au = auraList(p);
+        if (Pet* pet = p->GetPet())
+            au += " | pet hp " + std::to_string(pet->GetMaxHealth()) + ":" + auraList(pet);
+        Say("debug auras " + who + ":" + au);
     }
 
     // Stops the lane's duel, clears its hooks and logs its fighters out.
@@ -1093,6 +1150,8 @@ namespace
                 RestorePet(b);
                 TopUp(a);
                 TopUp(b);
+                DebugFighterStats(l, a, 0);
+                DebugFighterStats(l, b, 1);
                 // mask 1024 = open-world fight instead of a duel: both FFA-flagged, each attacks the other, the
                 // round ends with a death (tests the Brain.WorldPvp path: no duel, no arena)
                 if (g.pvpMask > 0 && (g.pvpMask & 1024))
@@ -1570,6 +1629,7 @@ namespace
         }
         // v113 pairing rotation / mirror side swap (see BenchState::rotate)
         g.rotate = sConfigMgr->GetOption<bool>("BotTactics.Bench.RotatePairs", true);
+        g.debugStats = sConfigMgr->GetOption<bool>("BotTactics.Bench.DebugStats", false);
         g.mirror = g.rotate && s[0].Label() == s[1].Label();
         g.poolOrder.clear();
         g.poolFree.clear();
