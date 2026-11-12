@@ -1,0 +1,188 @@
+/*
+ * mod-bot-tactics - PvP brain: Enhancement shaman = MELEE role + KIT_ENH + these hooks.
+ *
+ *   upkeep      Lightning Shield (Water Shield when low on mana and nobody hits us), Strength of Earth / Windfury
+ *               totems once in melee (only when the fight stands still), Ghost Wolf to close a long gap
+ *   reactive    Grounding Totem vs a CC / big cast at us, Tremor Totem vs a fear class in reach (or a feared mate),
+ *               Earthbind Totem vs a target that kites us, Purge of a defensive buff (Ice Barrier, PW:Shield, Hand of
+ *               Freedom / Protection) on the target
+ *   survival    Shamanistic Rage below 60% with an attacker on us, instant Healing Wave with 5 Maelstrom stacks below 50%
+ *               (Lesser Healing Wave when nothing can interrupt us below 35%)
+ *   rotation    Stormstrike, Lava Lash, Earth Shock (Flame Shock first when it is missing and the target does not
+ *               kite; Frost Shock on a runner via the kit), Maelstrom 5 = Lightning Bolt, Feral Spirit / Heroism as burst
+ *   control     Wind Shear (kit interrupt, 25 yd), Hex on the enemy healer in the kill window / as a reset when losing
+ */
+
+namespace BrainImpl
+{
+    enum : uint32
+    {
+        SH_STORMSTRIKE = 17364, SH_LAVALASH = 60103, SH_EARTHSHOCK = 8042, SH_FLAMESHOCK = 8050, SH_FROSTSHOCK = 8056,
+        SH_LBOLT = 403, SH_HW = 331, SH_LHW = 8004, SH_FERAL = 51533, SH_SRAGE = 30823, SH_WINDSHEAR = 57994,
+        SH_PURGE = 370, SH_HEX = 51514, SH_GROUNDING = 8177, SH_TREMOR = 8143, SH_EARTHBIND = 2484, SH_SOE = 8075,
+        SH_WFTOTEM = 8512, SH_LSHIELD = 324, SH_WSHIELD = 52127, SH_HEROISM = 32182, SH_BLOODLUST = 2825,
+        SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723
+    };
+
+    Kit MakeEnhKit()
+    {
+        Kit k;
+        k.interrupt[0] = SH_WINDSHEAR;
+        k.ccHealer[0] = SH_HEX;
+        k.slowRanged = SH_FROSTSHOCK;
+        k.burst[0] = SH_FERAL;
+        return k;
+    }
+    Kit const KIT_ENH = MakeEnhKit();
+
+    // Our totem of this spell (any rank) alive within r yd
+    bool TotemNear(Ctx& c, uint32 first, float r)
+    {
+        uint32 id = Rank(c, first);
+        if (!id)
+            return true;  // unknown spell: count as present (nothing to cast)
+        for (uint8 i = SUMMON_SLOT_TOTEM_FIRE; i < MAX_TOTEM_SLOT; ++i)
+        {
+            ObjectGuid g = c.bot->m_SummonSlot[i];
+            if (!g)
+                continue;
+            Creature* tot = c.bot->GetMap()->GetCreature(g);
+            if (tot && tot->IsAlive() && tot->GetUInt32Value(UNIT_CREATED_BY_SPELL) == id && Dist(c.bot, tot) <= r)
+                return true;
+        }
+        return false;
+    }
+
+    uint32 MaelstromStacks(Player* bot)
+    {
+        Aura* a = bot->GetAura(SH_MAELSTROM);
+        return a ? a->GetStackAmount() : 0;
+    }
+
+    bool EnhMaintain(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        // out of Ghost Wolf once in reach (no attack / spell in the form)
+        if (bot->HasAura(SH_GHOSTWOLF) && t && Dist(bot, t) < 8.0f)
+        {
+            bot->RemoveAurasDueToSpell(SH_GHOSTWOLF);
+            Act(c, "cancel ghost wolf");
+        }
+        float mana = ManaPct(bot);
+        uint32 ls = Rank(c, SH_LSHIELD), ws = Rank(c, SH_WSHIELD);
+        bool shield = (ls && bot->HasAura(ls)) || (ws && bot->HasAura(ws));
+        if (!shield)
+        {
+            if (mana < 25.0f && !MeleeOn(c, bot, 8.0f) && Cast(c, bot, SH_WSHIELD, "water shield"))
+                return true;
+            if (Cast(c, bot, SH_LSHIELD, "lightning shield"))
+                return true;
+        }
+        // Ghost Wolf to close a long gap on a runner (the form drops in reach, above)
+        if (t && !bot->HasAura(SH_GHOSTWOLF) && Dist(bot, t) > 18.0f && t->isMoving() && !Rooted(bot) &&
+            Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gap)"))
+            return true;
+        return false;
+    }
+
+    bool EnhTricks(Ctx& c, Player* t, bool killWindow)
+    {
+        Player* bot = c.bot;
+        float hp = Hp(bot);
+        bool attacked = false;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
+                attacked = true;
+        // Shamanistic Rage (off-GCD): damage reduction + mana
+        if ((hp < 60.0f && attacked) || ManaPct(bot) < 15.0f)
+            Cast(c, bot, SH_SRAGE, "shamanistic rage");
+        uint32 mw = MaelstromStacks(bot);
+        // instant heal with 5 Maelstrom stacks
+        if (mw >= 5 && hp < 50.0f && Cast(c, bot, SH_HW, "healing wave (maelstrom)"))
+            return true;
+        // a hard cast heal only when nothing can interrupt us
+        if (hp < 35.0f && !InterruptThreat(c, 1500) && !MeleeOn(c, bot, 8.0f) && Cast(c, bot, SH_LHW, "lesser healing wave"))
+            return true;
+
+        // Grounding Totem vs a CC / big cast at us (or at our healer)
+        for (Player* e : c.enemies)
+        {
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp || Dist(bot, e) > 35.0f)
+                continue;
+            Unit* st = sp->m_targets.GetUnitTarget();
+            bool atUs = st == bot || (st && st == c.healer && Dist(bot, st) < 25.0f);
+            if (atUs && (BtPvp::IsCcSpell(sp->GetSpellInfo()) || sp->GetCastTime() >= 2000) && sp->GetCastTimeRemaining() < 1200 &&
+                !TotemNear(c, SH_GROUNDING, 30.0f) && Cast(c, bot, SH_GROUNDING, "grounding totem"))
+                return true;
+        }
+        // Tremor Totem: a fear class close (priest / warlock), or a feared teammate
+        bool fear = false;
+        for (Player* e : c.enemies)
+            if ((e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_WARLOCK) && Dist(bot, e) < 20.0f && !Controlled(e))
+                fear = true;
+        for (Player* a : c.allies)
+            if (a->HasAuraType(SPELL_AURA_MOD_FEAR) && Dist(bot, a) < 25.0f)
+                fear = true;
+        if (fear && !TotemNear(c, SH_TREMOR, 25.0f) && Cast(c, bot, SH_TREMOR, "tremor totem"))
+            return true;
+        if (!t)
+            return false;
+        float d = Dist(bot, t);
+        // Earthbind vs a target that kites us (in reach of the totem)
+        if (d > 5.0f && d < 10.0f && !Slowed(t) && !t->HasAura(A_HOF) && t->isMoving() && !TotemNear(c, SH_EARTHBIND, 15.0f) &&
+            Cast(c, bot, SH_EARTHBIND, "earthbind totem"))
+            return true;
+        // Purge a defensive buff off the target (Ice Barrier, PW: Shield, Hand of Freedom / Protection, Innervate)
+        if (!InBreakableCc(t))
+            for (uint32 b : {11426u, 13031u, 13032u, 13033u, 27134u, 33405u, 43038u, 43039u, 48065u, 48066u, 1044u, 1022u,
+                             5599u, 10278u, 29166u, 17u, 592u, 600u, 3747u, 6065u, 6066u, 10898u, 10899u, 10900u, 10901u,
+                             25217u, 25218u, 48065u})
+                if (t->HasAura(b) && Cast(c, t, SH_PURGE, "purge (defensive buff)"))
+                    return true;
+        // Hex as a reset when we lose the trade (target not in a DR'd / immune state)
+        if (hp < 35.0f && Hp(t) > hp + 20.0f && !Controlled(t) && c.enemies.size() == 1 && Cast(c, t, SH_HEX, "hex (reset)"))
+            return true;
+        // totems for the fight once in melee and the fight stands (both standing)
+        if (bot->IsWithinMeleeRange(t) && !t->isMoving() && Hp(t) > 40.0f)
+        {
+            if (!TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
+                return true;
+            if (ManaPct(bot) > 40.0f && !TotemNear(c, SH_WFTOTEM, 20.0f) && !TotemNear(c, SH_GROUNDING, 30.0f) &&
+                Cast(c, bot, SH_WFTOTEM, "windfury totem"))
+                return true;
+        }
+        // Heroism / Bloodlust in the kill window
+        if (killWindow && bot->IsWithinMeleeRange(t) && !bot->HasAura(SH_SATED) && !bot->HasAura(SH_EXHAUSTION) &&
+            (Cast(c, bot, SH_HEROISM, "heroism") || Cast(c, bot, SH_BLOODLUST, "bloodlust")))
+            return false;
+        return false;
+    }
+
+    bool EnhRotation(Ctx& c, Player* t, bool killWindow)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        if (bot->HasAura(SH_GHOSTWOLF))
+            return false;
+        uint32 mw = MaelstromStacks(bot);
+        if (mw >= 5 && Cast(c, t, SH_LBOLT, "lightning bolt (maelstrom)"))
+            return true;
+        if (Cast(c, t, SH_STORMSTRIKE, "stormstrike"))
+            return true;
+        uint32 fs = Rank(c, SH_FLAMESHOCK);
+        if (fs && !t->HasAura(fs, bot->GetGUID()) && Hp(t) > 25.0f && Cast(c, t, SH_FLAMESHOCK, "flame shock"))
+            return true;
+        if (Cast(c, t, SH_EARTHSHOCK, "earth shock"))
+            return true;
+        if (Cast(c, t, SH_LAVALASH, "lava lash"))
+            return true;
+        if (mw >= 4 && Hp(t) < 25.0f && Cast(c, t, SH_LBOLT, "lightning bolt (finish)"))
+            return true;
+        (void)killWindow;
+        return false;
+    }
+
+    MeleeSpec const SPEC_SHAMAN_ENH = {&KIT_ENH, &EnhRotation, &EnhMaintain, &EnhTricks};
+}  // namespace BrainImpl
