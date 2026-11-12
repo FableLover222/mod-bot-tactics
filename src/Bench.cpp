@@ -233,6 +233,7 @@ namespace
         uint32 tries = 0;
         bool claimed = false; // holds one slot of the shared round counter
         bool spread = false;  // moved apart to the start gap during this round's duel countdown
+        bool dbgLogged = false; // DebugStats lines written for this round (Settle passes TopUp every tick)
         bool spotChecked = false; // lane spots checked for ground (a lane over a drop never started a duel)
         uint32 spotMoves = 0;     // lane shifted along Y because the fighters did not land on the same level
         float sx[2] = {0.0f, 0.0f}; // v111: this round's start x of fighter a / b (y = y)
@@ -1047,6 +1048,7 @@ namespace
                 }
                 sh.ResetRound();
                 L.spread = false;
+                L.dbgLogged = false;
                 L.places = 0;
                 // Alternate sides and challenger every round so neither fighter keeps a positional edge.
                 // Duels: challenge from g.gap (<= 10 yd duel request range), spread to startGap in the countdown.
@@ -1150,8 +1152,12 @@ namespace
                 RestorePet(b);
                 TopUp(a);
                 TopUp(b);
-                DebugFighterStats(l, a, 0);
-                DebugFighterStats(l, b, 1);
+                if (!L.dbgLogged)
+                {
+                    DebugFighterStats(l, a, 0);
+                    DebugFighterStats(l, b, 1);
+                    L.dbgLogged = g.debugStats;
+                }
                 // mask 1024 = open-world fight instead of a duel: both FFA-flagged, each attacks the other, the
                 // round ends with a death (tests the Brain.WorldPvp path: no duel, no arena)
                 if (g.pvpMask > 0 && (g.pvpMask & 1024))
