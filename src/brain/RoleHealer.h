@@ -30,6 +30,34 @@ namespace BrainImpl
         return !InterruptThreat(c, castMs);
     }
 
+    // v118: wand (Shoot) on t while standing with nothing else to cast. Any later cast cancels it (a wand auto-repeat
+    // is broken by every other spell), so heals keep priority. Needs a wand in the ranged slot.
+    bool WandShot(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        if (!t || !bot->HasSpell(P_WAND) || Casting(bot))
+            return false;
+        Item* w = bot->GetWeaponForAttack(RANGED_ATTACK, true);
+        if (!w || w->GetTemplate()->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
+            return false;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+        if (cur && cur->m_targets.GetUnitTarget() == t)
+            return true;
+        if (cur)
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        if (MovingNow(bot) || Dist(bot, t) > 29.0f || !Los(bot, t))
+            return false;
+        if (!bot->HasInArc(float(M_PI) * 0.8f, t))
+            Face(bot, t);
+        bot->SetSelection(t->GetGUID());
+        if (bot->CastSpell(t, P_WAND, false) == SPELL_CAST_OK)
+        {
+            Act(c, "wand");
+            return true;
+        }
+        return false;
+    }
+
     // Healer positioning score of a point (lower = better): keep LOS / range to our partner, break LOS to enemy
     // casters and the enemy healer (pillar play), stay out of enemy melee reach, short walk. trained = a melee is on
     // us: points that do not gain distance from it are penalised, the enemy healer's LOS weighs more (its melee
@@ -206,6 +234,14 @@ namespace BrainImpl
                 }
                 if (s.losValid)
                     MoveTo(c, s.lx, s.ly, s.lz, "los break (pillar)");
+                else
+                {
+                    // v118: no LOS object in reach (duel field, open world): stand and cast - before, the priest stood
+                    // in "LosBreak" without moving and without its cast-time heals (Disc vs Frost mage)
+                    wantStill = true;
+                    if (s.moving && MovingNow(bot))
+                        StopMove(c);
+                }
                 break;
             }
             case St::Reposition:
@@ -279,8 +315,14 @@ namespace BrainImpl
         // Damage when the team is safe (owner): nobody below 60%, no melee on us, mana to spare. Healing above
         // always came first.
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
-        bool safe = lh >= 60.0f && !MeleeOn(c, bot, 8.0f) && mana > 30.0f;
+        // v118: the last enemy below 35% is worth the mana too (Disc vs Frost mage: the mage sat at 12% for 200 s while
+        // the priest kept its last 30% of mana for heals it could no longer afford)
+        bool finish = dt && c.enemies.size() == 1 && Hp(dt) < 35.0f;
+        bool safe = lh >= 60.0f && !MeleeOn(c, bot, 8.0f) && (mana > 30.0f || finish);
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
+        // v118: nothing else to do: wand the damage target (out of mana, or mana kept for heals) - no idle GCDs
+        if (dt && wantStill && lh >= 50.0f && !InBreakableCc(dt) && !DamageImmune(dt))
+            WandShot(c, dt);
     }
 }  // namespace BrainImpl

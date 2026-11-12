@@ -4,6 +4,42 @@
 
 namespace BrainImpl
 {
+    bool DispelUseful(Unit* u, bool friendly);
+
+    // v118: an offensive Dispel Magic takes 2 random visible magic buffs. A worthwhile one among many (Frost mage:
+    // Arcane Intellect, Ice / Molten Armor, Mana Shield, Ice Barrier, Icy Veins, Fingers of Frost) mostly missed it - the
+    // priest re-dispelled the same Icy Veins up to 5 times (v117: 5.4 offensive dispels per round, mana gone by 100 s).
+    // Dispel only with at least a 50% chance to take a worthwhile buff.
+    bool EnemyDispelWorth(Unit* u)
+    {
+        if (!DispelUseful(u, false))
+            return false;
+        uint32 total = 0;
+        uint32 worth = 0;
+        for (auto const& kv : *u->GetVisibleAuras())
+        {
+            Aura* a = kv.second->GetBase();
+            SpellInfo const* si = a->GetSpellInfo();
+            if (a->IsPassive() || si->Dispel != DISPEL_MAGIC || !kv.second->IsPositive())
+                continue;
+            ++total;
+            uint32 id = si->Id;
+            uint32 first = sSpellMgr->GetFirstSpellInChain(id);
+            if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 53601 || id == 54428 || id == 6940 ||
+                id == 10060 || id == 12472 || id == 29166 || id == 53563 || first == 139 || first == 17 || first == 588 ||
+                id == 41635 || (first == 11426 && u->GetHealthPct() < 50.0f))
+                ++worth;
+        }
+        if (!worth)
+            return false;
+        if (total <= 2)
+            return true;
+        // P(at least one worthwhile of 2 picks) = 1 - C(total - worth, 2) / C(total, 2)
+        uint32 rest = total - worth;
+        float miss = float(rest * (rest > 0 ? rest - 1 : 0)) / float(total * (total - 1));
+        return miss <= 0.5f;
+    }
+
     bool DispelUseful(Unit* u, bool friendly)
     {
         for (auto const& kv : u->GetAppliedAuras())
@@ -28,9 +64,13 @@ namespace BrainImpl
                 if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 53601 || id == 54428 ||
                     id == 6940 || id == 10060 || id == 12472 || id == 29166 || id == 53563)
                     return true;
-                // v116: our own buffs a mage Spellstole (Renew, PW:S, Inner Fire, PoM) and Ice Barrier / Mana Shield
+                // v116: our own buffs a mage Spellstole (Renew, PW:S, Inner Fire, PoM)
                 uint32 first = sSpellMgr->GetFirstSpellInChain(id);
-                if (first == 139 || first == 17 || first == 588 || id == 41635 || first == 11426 || first == 1463)
+                if (first == 139 || first == 17 || first == 588 || id == 41635)
+                    return true;
+                // v117: Ice Barrier only when it shields a kill (below 50%); never Mana Shield - it burns the mage's own mana,
+                // and a dispel war on it cost v116 21 Dispel Magics per round (Disc vs Frost mage 1-27, 17 of 32 over 120 s)
+                if (first == 11426 && u->GetHealthPct() < 50.0f)
                     return true;
             }
         }
@@ -136,7 +176,10 @@ namespace BrainImpl
             return true;
         if (dotOk && !t->HasAura(Rank(c, P_SWP), bot->GetGUID()) && Cast(c, t, P_SWP, "sw:pain (offense)"))
             return true;
-        if (CastSafe(c, 1600) && Cast(c, t, P_MINDBLAST, trained ? "mind blast (trained offense)" : "mind blast (offense)"))
+        // v117: healthy and not trained: Mind Blast also into a ready interrupt (a Counterspell on it locks only Shadow;
+        // Penance / Holy Fire / Smite stay castable) - waiting for the interrupt to go on cooldown meant no damage at all
+        bool baitOk = !trained && Hp(bot) > 70.0f;
+        if ((CastSafe(c, 1600) || baitOk) && Cast(c, t, P_MINDBLAST, trained ? "mind blast (trained offense)" : "mind blast (offense)"))
             return true;
         if (CastSafe(c, 2000) && Hp(t) < 50.0f && Cast(c, t, P_PENANCE, "penance (offense)"))
             return true;
@@ -198,7 +241,7 @@ namespace BrainImpl
         float lh = Hp(low);
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         for (Player* e : c.enemies)
-            if (DispelUseful(e, false) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
+            if (EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
         if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && !SpellStealer(c) && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;
