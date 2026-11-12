@@ -102,6 +102,19 @@ namespace
         std::string FileTag() const { return name + std::to_string(tab) + (pvp ? "p" : ""); }
     };
 
+    // Healing talent trees: priest Discipline / Holy, paladin Holy, shaman Restoration, druid Restoration.
+    static bool IsHealerSpec(SideSpec const& s)
+    {
+        switch (s.cls)
+        {
+            case CLASS_PRIEST: return s.tab == 0 || s.tab == 1;
+            case CLASS_PALADIN: return s.tab == 0;
+            case CLASS_SHAMAN: return s.tab == 2;
+            case CLASS_DRUID: return s.tab == 2;
+            default: return false;
+        }
+    }
+
     // Parses "<tab>[p|e]" or "p" / "e" after the colon (tab -1 = class default). pvp: 1 = "p" (the tree's PvP premade),
     // 0 = "e" (its PvE premade), -1 = neither (BotTactics.PvpLoadout.Bench decides, default PvP). False on bad syntax.
     bool ParseTabSuffix(std::string t, int& tab, int& pvp)
@@ -1594,6 +1607,12 @@ namespace
         g.startGap = sConfigMgr->GetOption<float>("BotTactics.Bench.StartGap", 25.0f);
         g.laneSpacing = sConfigMgr->GetOption<float>("BotTactics.Bench.LaneSpacing", 40.0f);
         g.timeoutMs = sConfigMgr->GetOption<uint32>("BotTactics.Bench.RoundTimeoutSecs", 150) * 1000;
+        // A healer spec on either side is legitimately slow to kill in a 1v1: frost mage vs disc priest ran into the 150 s
+        // cap in 8-9 of 32 rounds with the mage busy the whole time and the priest low on mana, and those draws hid the
+        // real result. Such pairings get BotTactics.Bench.HealerRoundTimeoutSecs (300) instead.
+        if (IsHealerSpec(g.spec[0]) || IsHealerSpec(g.spec[1]))
+            g.timeoutMs = std::max(g.timeoutMs,
+                sConfigMgr->GetOption<uint32>("BotTactics.Bench.HealerRoundTimeoutSecs", 300) * 1000);
 
         char stamp[32];
         std::time_t now = std::time(nullptr);
