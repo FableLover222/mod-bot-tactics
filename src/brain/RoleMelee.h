@@ -38,6 +38,20 @@ namespace BrainImpl
         return false;
     }
 
+    // u immune to the snare part of spell `first` (Dispersion, Bladestorm, Hand of Freedom, Master's Call ...): the cast
+    // still "succeeds" but nothing lands (mv2 Fury vs Shadow priest: Hamstring every GCD through a 6 s Dispersion).
+    bool SnareImmune(Ctx& c, Unit* u, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si)
+            return true;
+        for (SpellEffectInfo const& eff : si->GetEffects())
+            if (eff.ApplyAuraName == SPELL_AURA_MOD_DECREASE_SPEED && u->IsImmunedToSpellEffect(si, eff.EffectIndex, c.bot))
+                return true;
+        return false;
+    }
+
     // Warrior stances: a stance-bound spell switches to a stance it allows first (battle > berserker > defensive).
     bool StanceFor(Ctx& c, uint32 id)
     {
@@ -262,12 +276,12 @@ namespace BrainImpl
                 s.lastPeelMs = c.now;
                 return true;
             }
-            if (k.slowMelee && !Slowed(att) && !att->HasAura(A_HOF) && CastM(c, att, k.slowMelee, "peel snare"))
+            if (k.slowMelee && !Slowed(att) && !att->HasAura(A_HOF) && !SnareImmune(c, att, k.slowMelee) && CastM(c, att, k.slowMelee, "peel snare"))
             {
                 s.lastPeelMs = c.now;
                 return true;
             }
-            if (k.slowRanged && !Slowed(att) && !att->HasAura(A_HOF) && CastM(c, att, k.slowRanged, "peel snare (ranged)"))
+            if (k.slowRanged && !Slowed(att) && !att->HasAura(A_HOF) && !SnareImmune(c, att, k.slowRanged) && CastM(c, att, k.slowRanged, "peel snare (ranged)"))
             {
                 s.lastPeelMs = c.now;
                 return true;
@@ -450,9 +464,9 @@ namespace BrainImpl
         // keep the target snared (it cannot kite us); not on a target with Hand of Freedom / in our CC
         if (!Slowed(tgt) && !tgt->HasAura(A_HOF) && !InBreakableCc(tgt))
         {
-            if (k.slowMelee && inMelee && CastM(c, tgt, k.slowMelee, "snare (melee)"))
+            if (k.slowMelee && inMelee && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
-            if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
+            if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && !SnareImmune(c, tgt, k.slowRanged) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
                 return;
         }
         // AoE snare when two enemies are on us / around us
