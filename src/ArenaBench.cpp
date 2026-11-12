@@ -1132,8 +1132,10 @@ namespace
         factory.InitGlyphs(false, sp.premade);
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->ResetStrategies(false);
+        BotTactics::ClearBenchBags(p);  // v114: a unique bag copy blocked EquipSeason's medallion
         bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
-        std::string norm = BotTactics::NormalizeBenchFighter(p);  // v113: no bag gear for equip-upgrade, no stray spells/auras
+        std::string norm = BotTactics::PinBenchGear(p, sp.Label() + "/" + std::to_string(sp.premade) + "/s" + std::to_string(g.season)) +
+                           " | " + BotTactics::NormalizeBenchFighter(p);  // v113: no bag gear for equip-upgrade, no stray spells/auras
         uint32 sharp = ArenaKillTargetValue::SharpnessFor(p, g.arenaType);
         std::string note = (g.laneCount > 1 ? "L" + std::to_string(L.idx + 1) + " " : std::string()) +
                            std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
@@ -2319,6 +2321,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         });
         SetState(L, AS::LoggingIn);
     }
+    BotTactics::ResetBenchGearPins();
     g_laneCount = g.laneCount;
     g.running = true;
     PvpTelemetry::RunStart("arena", g.csvPath);

@@ -37,6 +37,15 @@ namespace BotTactics
     // its non-passive auras and every spare weapon / armor item in its bags, so each fighter fights in exactly the
     // season set on every bench. Returns a log line.
     std::string NormalizeBenchFighter(Player* p);
+
+    // v114 bench gear pinning. ClearBenchBags (before EquipSeason): destroys every weapon / armor item in the bags.
+    // A unique item there (Medallion of the Alliance ilvl 200, maxcount 1) blocked EquipSeason's pick, which then fell
+    // back to the ilvl 128 medallion. PinBenchGear (after EquipSeason): the first fighter of `key` (spec + premade +
+    // season) in a run is the reference; every later one gets exactly its items, enchants and gems, so racial-driven
+    // scorer ties (Triumph vs Victory neck / cloak, ring order) can't differ. ResetBenchGearPins at each bench start.
+    uint32 ClearBenchBags(Player* p);
+    std::string PinBenchGear(Player* p, std::string const& key);
+    void ResetBenchGearPins();
 }
 
 #endif

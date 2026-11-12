@@ -555,7 +555,15 @@ namespace
             " rap " + std::to_string(int32(p->GetTotalAttackPowerValue(RANGED_ATTACK))) +
             " sp " + std::to_string(p->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_ALL)) +
             " heal " + std::to_string(p->SpellBaseHealingBonusDone(SPELL_SCHOOL_MASK_ALL)) +
-            " crit " + f1(p->GetFloatValue(PLAYER_CRIT_PERCENTAGE)) + " rcrit " + f1(p->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE)) +
+            " crit " + f1(p->GetFloatValue(PLAYER_CRIT_PERCENTAGE)) +
+            // crit parts (Player::UpdateCritPercentage): rating points, flat (auras), pct (agility), weapon skill
+            " [critR " + std::to_string(p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_CRIT_MELEE)) +
+            " flat " + f1(p->GetBaseModValue(CRIT_PERCENTAGE, FLAT_MOD)) + " agi% " + f1(p->GetBaseModValue(CRIT_PERCENTAGE, PCT_MOD)) +
+            " wskill " + std::to_string(p->GetWeaponSkillValue(BASE_ATTACK)) + " str " + std::to_string(int32(p->GetStat(STAT_STRENGTH))) +
+            " agi " + std::to_string(int32(p->GetStat(STAT_AGILITY))) + " sta " + std::to_string(int32(p->GetStat(STAT_STAMINA))) +
+            " hitR " + std::to_string(p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_HIT_MELEE)) +
+            " expR " + std::to_string(p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_EXPERTISE)) + "]" +
+            " rcrit " + f1(p->GetFloatValue(PLAYER_RANGED_CRIT_PERCENTAGE)) +
             " spcrit(h/f/n/fr/s/a) " + spCrit +
             " hit " + f1(p->m_modMeleeHitChance + p->GetRatingBonusValue(CR_HIT_MELEE)) +
             " sphit " + f1(p->m_modSpellHitChance + p->GetRatingBonusValue(CR_HIT_SPELL)) +
@@ -1002,7 +1010,11 @@ namespace
                     factory.InitGlyphs(false, g.spec[s].premade);
                     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(f[s]))
                         ai->ResetStrategies(false);
+                    BotTactics::ClearBenchBags(f[s]);  // v114: a unique bag copy blocked EquipSeason's medallion
                     bool geared = ArenaRosterGear::EquipSeason(f[s], g.spec[s].tab, ArenaSeason(g.season));
+                    Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + ": " +
+                        BotTactics::PinBenchGear(f[s], g.spec[s].Label() + "/" + std::to_string(g.spec[s].premade) + "/s" +
+                                                           std::to_string(g.season)));
                     Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + ": " + BotTactics::NormalizeBenchFighter(f[s]));
                     Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].Label() + ", premade " +
                         std::to_string(g.spec[s].premade) + " '" + BotTacticsPremade::Name(g.spec[s].cls, g.spec[s].premade) +
@@ -1653,6 +1665,7 @@ namespace
             }
             g.poolFree.assign(g.poolOrder.size(), false);
         }
+        BotTactics::ResetBenchGearPins();
         g_laneCount = lanes;
         g.running = true;
         PvpTelemetry::RunStart("duel", g.csvPath);
@@ -1851,6 +1864,112 @@ public:
             g_lanes[fh / 2].stats[fh % 2].heal += gain;
     }
 };
+
+namespace
+{
+    // v114: one gear list per bench spec key (see BotTactics::PinBenchGear). World thread only (both bench Preps).
+    struct GearPin
+    {
+        std::string ref;
+        uint32 entry[EQUIPMENT_SLOT_END] = {};
+        uint32 ench[EQUIPMENT_SLOT_END][PRISMATIC_ENCHANTMENT_SLOT + 1] = {};
+    };
+    std::map<std::string, GearPin> g_gearPins;
+
+    bool PinnedSlot(uint8 slot) { return slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD; }
+    // permanent enchant, gems, socket bonus, belt buckle - not TEMP (poisons / oils, applied by the bot in the fight)
+    bool PinnedEnchant(uint8 e) { return e != TEMP_ENCHANTMENT_SLOT; }
+}
+
+uint32 BotTactics::ClearBenchBags(Player* p)
+{
+    return p ? DestroyBagGear(p) : 0;
+}
+
+void BotTactics::ResetBenchGearPins()
+{
+    g_gearPins.clear();
+}
+
+std::string BotTactics::PinBenchGear(Player* p, std::string const& specKey)
+{
+    if (!p)
+        return "";
+    // per faction: the CC-break medallion is a faction item (same stats), arena bench team B is Horde
+    std::string const key = specKey + (p->GetTeamId() == TEAM_ALLIANCE ? "/A" : "/H");
+    auto it = g_gearPins.find(key);
+    if (it == g_gearPins.end())
+    {
+        GearPin pin;
+        pin.ref = p->GetName();
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = PinnedSlot(slot) ? p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+            if (!item)
+                continue;
+            pin.entry[slot] = item->GetEntry();
+            for (uint8 e = PERM_ENCHANTMENT_SLOT; e <= PRISMATIC_ENCHANTMENT_SLOT; ++e)
+                if (PinnedEnchant(e))
+                    pin.ench[slot][e] = item->GetEnchantmentId(EnchantmentSlot(e));
+        }
+        g_gearPins.emplace(key, pin);
+        return "gear pin " + key + ": reference";
+    }
+    GearPin const& pin = it->second;
+    uint32 swapped = 0, enchanted = 0, failed = 0;
+    std::string failedSlots;
+    // 1) drop every mismatching item first (unique rings can sit in the other finger slot)
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (!PinnedSlot(slot))
+            continue;
+        Item* item = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (item && item->GetEntry() != pin.entry[slot])
+        {
+            p->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+            ++swapped;
+        }
+    }
+    // 2) equip the reference's entry in each slot that is now empty
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        if (!PinnedSlot(slot) || !pin.entry[slot] || p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            continue;
+        uint16 dest = 0;
+        if (p->CanEquipNewItem(slot, dest, pin.entry[slot], false) != EQUIP_ERR_OK || !p->EquipNewItem(dest, pin.entry[slot], true))
+        {
+            ++failed;
+            failedSlots += " " + std::to_string(slot) + ":" + std::to_string(pin.entry[slot]);
+        }
+    }
+    // 3) the reference's enchants and gems on every pinned item
+    for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+    {
+        Item* item = PinnedSlot(slot) ? p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+        if (!item || item->GetEntry() != pin.entry[slot])
+            continue;
+        bool changed = false;
+        for (uint8 e = PERM_ENCHANTMENT_SLOT; e <= PRISMATIC_ENCHANTMENT_SLOT; ++e)
+        {
+            EnchantmentSlot es = EnchantmentSlot(e);
+            if (!PinnedEnchant(e) || item->GetEnchantmentId(es) == pin.ench[slot][e])
+                continue;
+            p->ApplyEnchantment(item, es, false);
+            if (pin.ench[slot][e])
+                item->SetEnchantment(es, pin.ench[slot][e], 0, 0);
+            else
+                item->ClearEnchantment(es);
+            p->ApplyEnchantment(item, es, true);
+            changed = true;
+            ++enchanted;
+        }
+        if (changed)
+            p->SetVisibleItemSlot(slot, item);
+    }
+    return "gear pin " + key + " (ref " + pin.ref + "): " + std::to_string(swapped) + " item(s) swapped, " +
+           std::to_string(enchanted) + " enchant/gem slot(s) set" +
+           (failed ? ", " + std::to_string(failed) + " FAILED (slot:entry" + failedSlots + ")" : "");
+}
 
 std::string BotTactics::NormalizeBenchFighter(Player* p)
 {
