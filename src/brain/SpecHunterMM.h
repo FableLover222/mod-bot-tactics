@@ -4,6 +4,26 @@
 
 namespace BrainImpl
 {
+    // v115: Tranquilizing Shot targets - enemy buffs worth a purge (first rank ids) and every enrage
+    bool TranqUseful(Unit* u)
+    {
+        static uint32 const PURGE[] = {11426, 1463, 12472, 12042, 11129, 543, 6143, 10060, 1044, 1022, 6940, 29166,
+                                       17, 6346, 17116, 16188, 16166, 2825, 32182, 54428, 53601, 31842};
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (!kv.second->IsPositive() || (si->Dispel != DISPEL_MAGIC && si->Dispel != DISPEL_ENRAGE))
+                continue;
+            if (si->Dispel == DISPEL_ENRAGE)
+                return true;
+            uint32 first = sSpellMgr->GetFirstSpellInChain(si->Id);
+            for (uint32 id : PURGE)
+                if (id == first || id == si->Id)
+                    return true;
+        }
+        return false;
+    }
+
     // Hunter instant shots (all usable on the move: Cast() turns to a target behind us for one tick). Shared by the
     // kiting state and the standing rotation. Returns true when one went out.
     bool HunterInstants(Ctx& c, Unit* t, float mana, bool kiting)
@@ -14,6 +34,14 @@ namespace BrainImpl
         float th = Hp(t);
         if (th < 20.0f && Cast(c, t, H_KILL, kiting ? "kill shot (moving)" : "kill shot"))
             return true;
+        // v115: Kill Command whenever the pet is on the target (old AI 1.75 / round, brain 0)
+        if (Pet* pet = bot->GetPet())
+            if (pet->IsAlive() && pet->GetDistance(t) < 8.0f && Cast(c, bot, H_KILLCMD, "kill command"))
+                return true;
+        // v115: Tranquilizing Shot - Ice Barrier / Mana Shield / Icy Veins / PI / HoF / BoP ... and enrages
+        for (Player* e : c.enemies)
+            if (!InBreakableCc(e) && Dist(bot, e) < 35.0f && TranqUseful(e) && Cast(c, e, H_TRANQ, "tranquilizing shot"))
+                return true;
         // Scatter the enemy healer while the kill target is low (healer CC), never our kill target
         for (Player* e : c.enemies)
             if (e != t && IsHealerP(e) && th < 40.0f && Dist(bot, e) <= 15.0f && !InBreakableCc(e) &&
@@ -58,5 +86,85 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_HUNTER_MM = {&KIT_HUNTER, &HunterInstants, &HunterSteady, &HunterAspects, &AutoShot};
+    // v115 reflexes vs casters (matrix: brain hunter 9-7 vs old Frost mage, old AI 15-1; the brain never used
+    // Deterrence, Readiness or Master's Call outside melee pressure and stood rooted in Frost Nova eating Shatter)
+    bool HunterReflex(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        Player* bot = c.bot;
+        uint32 deter = Rank(c, H_DETER);
+        if (deter && bot->HasAura(deter))
+            return false;
+        // a caster on us, and whether a harmful cast is coming at us right now
+        Player* caster = nullptr;
+        bool castAtMe = false;
+        for (Player* e : c.enemies)
+        {
+            if (IsMeleeP(e) || Controlled(e) || Dist(bot, e) > 40.0f || !Los(e, bot))
+                continue;
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp)
+                sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            bool atMe = sp && sp->m_targets.GetUnitTarget() == bot && !sp->GetSpellInfo()->IsPositive();
+            if (atMe || e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+            {
+                caster = e;
+                castAtMe = castAtMe || atMe;
+            }
+        }
+        // Deterrence deflects spells too: a cast coming in while low, rooted under a mage (Shatter), or very low
+        if (caster && !onMe &&
+            ((castAtMe && Hp(bot) < 45.0f) ||
+             (Rooted(bot) && Hp(bot) < 65.0f && caster->getClass() == CLASS_MAGE && Dist(bot, caster) < 30.0f) ||
+             Hp(bot) < 25.0f) &&
+            Cast(c, bot, H_DETER, "deterrence (spells)", true))
+            return true;
+        // Frost Nova / root: free ourselves when it keeps us in the dead zone or out of range / LOS of the target
+        if (Rooted(bot) && !onMe && tgt && (Dist(bot, tgt) < 8.0f || Dist(bot, tgt) > 35.0f || !Los(bot, tgt)) &&
+            Cast(c, bot, H_MASTERSCALL, "master's call (root)", true))
+            return true;
+        // a caster in our dead zone: Disengage away from it (facing it = leap back)
+        if (tgt && !onMe && !IsMeleeP(tgt) && !Rooted(bot) && Dist(bot, tgt) < 5.5f && !InBreakableCc(tgt) &&
+            Ready(c, Rank(c, H_DISENGAGE)) && !Casting(bot))
+        {
+            if (MovingNow(bot))
+                StopMove(c);
+            Face(bot, tgt);
+            if (Cast(c, bot, H_DISENGAGE, "disengage (caster in dead zone)"))
+                return true;
+        }
+        // Scatter -> Freezing Arrow on a caster: Scatter as the second interrupt (Silencing Shot down), then the
+        // trap on the scattered caster when we need the time (burst cooldowns / mana / health)
+        for (Player* e : c.enemies)
+        {
+            if (IsMeleeP(e) || (IsHealerP(e) && e != tgt))
+                continue;
+            if (Aura* sc = e->GetAura(Rank(c, H_SCATTER), bot->GetGUID()))
+            {
+                if (sc->GetDuration() > 800 && (OnCd(bot, Rank(c, H_RAPID)) || mana < 50.0f || Hp(bot) < 70.0f) &&
+                    !FearImmune(e) && CastAt(c, e, H_FREEZEARROW, "freezing arrow (after scatter)"))
+                    return true;
+                continue;
+            }
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp)
+                sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!sp || (sp->GetSpellInfo()->IsPositive() && !IsHealerP(e)))
+                continue;
+            if (!OnCd(bot, Rank(c, H_SILENCE)) || Dist(bot, e) > 15.0f || InBreakableCc(e))
+                continue;
+            if ((sp->GetSpellInfo()->IsChanneled() || sp->GetCastTimeRemaining() > 300) &&
+                Cast(c, e, H_SCATTER, "scatter (interrupt, silencing shot down)", true))
+                return true;
+        }
+        // Readiness: a second Rapid Fire (and Deterrence / Silencing / Scatter back) once the first one ran out
+        uint32 rapid = Rank(c, H_RAPID);
+        if (tgt && rapid && OnCd(bot, rapid) && !bot->HasAura(rapid) && bot->GetSpellCooldownDelay(rapid) > 30000 &&
+            Hp(tgt) < 75.0f && (OnCd(bot, deter) || OnCd(bot, Rank(c, H_SILENCE)) || OnCd(bot, Rank(c, H_SCATTER))) &&
+            Cast(c, bot, H_READINESS, "readiness (second rapid fire)"))
+            return true;
+        return false;
+    }
+
+    RangedSpec const SPEC_HUNTER_MM = {&KIT_HUNTER, &HunterInstants, &HunterSteady, &HunterAspects, &AutoShot,
+                                       &HunterReflex};
 }  // namespace BrainImpl

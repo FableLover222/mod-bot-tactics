@@ -119,9 +119,12 @@ namespace BrainImpl
             else
                 return;
         }
-        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        if (Spell* ch = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
         {
-            if (InterruptThreat(c, 600) && Hp(bot) > 30.0f)
+            // v114: a healing channel (Penance) is never cancelled - its first bolt already landed and every further one
+            // is a heal; cancelling it on a melee with a ready interrupt left the priest with no heal at all in a duel
+            // vs a warrior (matrix: Disc duel vs old Arms 0-16, 15k healing per round vs the old priest's 46k)
+            if (!ch->GetSpellInfo()->IsPositive() && InterruptThreat(c, 600) && Hp(bot) > 30.0f)
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (interrupt threat)");
@@ -173,17 +176,24 @@ namespace BrainImpl
                 }
                 else
                 {
-                    if (!s.losValid || c.now - s.losPickMs > 1200)
+                    // v114: pillar play only where there are pillars (arena / battleground); in a duel / open world an
+                    // unslowed melee in contact cannot be outrun: stand and cast (matrix: the Disc "kited pillar to pillar"
+                    // on open ground with the warrior on top of it, 0 Flash Heals, 15k healing per duel)
+                    if (!c.world && (!s.losValid || c.now - s.losPickMs > 1200))
                     {
                         s.losValid = PillarSpot(c, partner, onMe, 3.0f, s.lx, s.ly, s.lz);
                         s.losPickMs = c.now;
                     }
-                    if (s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                    if (!c.world && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                         MoveTo(c, s.lx, s.ly, s.lz, "kite pillar to pillar");
-                    else if ((Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
+                    else if (!Controlled(onMe) && (Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite slowed melee");
-                    else if (s.moving && MovingNow(bot))
-                        StopMove(c);
+                    else
+                    {
+                        wantStill = true;
+                        if (s.moving && MovingNow(bot))
+                            StopMove(c);
+                    }
                 }
                 break;
             }

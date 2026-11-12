@@ -28,18 +28,38 @@ namespace BrainImpl
                 if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 53601 || id == 54428 ||
                     id == 6940 || id == 10060 || id == 12472 || id == 29166 || id == 53563)
                     return true;
+                // v116: our own buffs a mage Spellstole (Renew, PW:S, Inner Fire, PoM) and Ice Barrier / Mana Shield
+                uint32 first = sSpellMgr->GetFirstSpellInChain(id);
+                if (first == 139 || first == 17 || first == 588 || id == 41635 || first == 11426 || first == 1463)
+                    return true;
             }
         }
         return false;
     }
 
+    // v116: an enemy mage with Spellsteal in reach - our buffs are its buffs (matrix Disc vs Frost mage: 21.6 Spellsteals
+    // per round on 11 PoM / 8 Renew / 6 PW:S, 0-12 with 4 timeouts)
+    bool SpellStealer(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if (e->HasSpell(30449) && !Controlled(e) && Dist(c.bot, e) < 40.0f)
+                return true;
+        return false;
+    }
+
     bool DiscEmergency(Ctx& c, Player* low, Player* onMe, Player* partner)
     {
+        bool stealer = SpellStealer(c);
         Player* bot = c.bot;
         BotState& s = *c.s;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < 35.0f && Cast(c, low, P_PAINSUP, "pain suppression"))
+            return true;
+        // v114: Desperate Prayer (instant self heal) and the racial / potion sustain when we are the low one
+        if (Hp(bot) < 45.0f && Cast(c, bot, P_DESPERATE, "desperate prayer"))
+            return true;
+        if (RacialSustain(c, onMe != nullptr || Hp(bot) < 35.0f))
             return true;
         if (onMe && Hp(bot) < 90.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;
@@ -66,6 +86,12 @@ namespace BrainImpl
                         return true;
             }
         }
+        // v116: Scream a caster in reach too (a Frost mage after its Nova / Blink in, a caster in our face)
+        if (!onMe)
+            for (Player* e : c.enemies)
+                if (!IsMeleeP(e) && Dist(bot, e) <= 7.5f && !FearImmune(e) && !InBreakableCc(e) && !DamageImmune(e) &&
+                    BtPvp::DrAllows(e, Rank(c, P_SCREAM)) && Cast(c, bot, P_SCREAM, "psychic scream (caster in reach)"))
+                    return true;
         if (onMe && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) && IsMeleeP(onMe) &&
             onMe->getClass() == CLASS_WARRIOR && Cast(c, bot, P_FEARWARD, "fear ward self"))
             return true;
@@ -74,7 +100,7 @@ namespace BrainImpl
             return true;
         if (!Controlled(bot) && DispelUseful(bot, true) && Cast(c, bot, P_DISPEL, "dispel self"))
             return true;
-        if (lh < 95.0f && (lowAttacked || lh < 80.0f) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
+        if (lh < (stealer ? 70.0f : 95.0f) && (lowAttacked || lh < (stealer ? 70.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
             return true;
         // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
         if (onMe && Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "renew self"))
@@ -93,12 +119,45 @@ namespace BrainImpl
         return false;
     }
 
+    // v114b: kill pressure on one enemy - SW:Death on a low target, Devouring Plague / SW:Pain (not into our own fear:
+    // only while Scream is more than 4 s away in a 1v1, 8 s otherwise), Mind Blast, offensive Penance. trained = a melee
+    // is on us (instants and short casts only, checked against its interrupt).
+    bool DiscOffense(Ctx& c, Player* t, bool trained)
+    {
+        Player* bot = c.bot;
+        if (c.co->ccPending == t->GetGUID() && c.now - c.co->ccPendingMs < 1500)
+            return false;
+        uint32 scream = Rank(c, P_SCREAM);
+        uint32 screamLeft = OnCd(bot, scream) ? bot->GetSpellCooldownDelay(scream) : 0;
+        bool dotOk = !IsMeleeP(t) || screamLeft > (c.enemies.size() == 1 ? 4000u : 8000u);
+        if (Hp(t) < 30.0f && Hp(bot) > 50.0f && Cast(c, t, P_SWD, "sw:death (execute)"))
+            return true;
+        if (dotOk && !t->HasAura(Rank(c, P_DEVOUR), bot->GetGUID()) && Cast(c, t, P_DEVOUR, "devouring plague"))
+            return true;
+        if (dotOk && !t->HasAura(Rank(c, P_SWP), bot->GetGUID()) && Cast(c, t, P_SWP, "sw:pain (offense)"))
+            return true;
+        if (CastSafe(c, 1600) && Cast(c, t, P_MINDBLAST, trained ? "mind blast (trained offense)" : "mind blast (offense)"))
+            return true;
+        if (CastSafe(c, 2000) && Hp(t) < 50.0f && Cast(c, t, P_PENANCE, "penance (offense)"))
+            return true;
+        // v116: Mana Burn a mana user with a full bar in a 1v1 (a Frost mage out of mana stops at Frostbolt)
+        float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        if (!trained && c.enemies.size() == 1 && t->GetMaxPower(POWER_MANA) && t->GetPower(POWER_MANA) * 100 / t->GetMaxPower(POWER_MANA) > 35 &&
+            myMana > 40.0f && CastSafe(c, 3000) && Cast(c, t, P_MANABURN, "mana burn"))
+            return true;
+        return false;
+    }
+
     bool DiscHeal(Ctx& c, Player* low, Player* onMe, Player* partner, bool wantStill)
     {
         Player* bot = c.bot;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < 50.0f && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance"))
+            return true;
+        // v114: Penance also through a ready interrupt below 60% (its first bolt heals on cast; a melee with Pummel always
+        // ready next to us meant no Penance at all in a 1v1)
+        if (lh < 60.0f && Cast(c, low, P_PENANCE, "penance (through interrupt)"))
             return true;
         if (lh < 70.0f && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
             return true;
@@ -107,13 +166,18 @@ namespace BrainImpl
         for (Player* a : c.allies)
             if (a->HasAura(P_POM_BUFF))
                 pomUp = true;
-        if (!pomUp && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
+        bool stealer = SpellStealer(c);
+        if (!pomUp && (!stealer || lh < 75.0f) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
             return true;
-        if (lh < 90.0f && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
+        if (lh < (stealer ? 70.0f : 90.0f) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
             return true;
         if (lh < 80.0f && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance top-up"))
             return true;
         if (lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
+            return true;
+        // v114b: trained but healthy: offense on the melee (matrix: Disc vs Sub rogue, 6 of 16 rounds over 120 s - the
+        // priest sat at full HP topping itself up while the rogue never dropped below 55%)
+        if (onMe && Hp(bot) >= 75.0f && lh >= 75.0f && !InBreakableCc(onMe) && !DamageImmune(onMe) && DiscOffense(c, onMe, true))
             return true;
         // trained and nothing else to press: no empty GCD - top ourselves up, else hit the melee with Mind Blast
         if (onMe && CastSafe(c, 2000))
@@ -136,7 +200,7 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (DispelUseful(e, false) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
-        if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && Cast(c, bot, P_INNERFIRE, "inner fire"))
+        if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && !SpellStealer(c) && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;
         if (mana < 55.0f && dt && Cast(c, dt, P_FIEND, "shadowfiend"))
             return true;
@@ -159,13 +223,20 @@ namespace BrainImpl
                 continue;
             if (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500)
                 continue;
-            if (IsMeleeP(e) && !lastOne && !screamFar)
+            // v114: never a DoT on a melee while our Scream is close to ready, the last enemy too (a DoT breaks the fear, and
+            // in a 1v1 the fear is our free-cast window: SW:P on the warrior blocked half of our Screams)
+            if (IsMeleeP(e) && !screamFar)
                 continue;
             if (Dist(bot, e) < 30.0f && Cast(c, e, P_SWP, lastOne ? "sw:pain (last enemy)" : "sw:pain"))
                 return true;
         }
         if (dt && !InBreakableCc(dt))
         {
+            // v114b: execute / DoT / Mind Blast / offensive Penance first, then Holy Fire and Smite while standing
+            if (!DamageImmune(dt) && DiscOffense(c, dt, false))
+                return true;
+            if (lh >= 75.0f && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_HOLYFIRE, lastOne ? "holy fire (last enemy)" : "holy fire (team safe)"))
+                return true;
             if (CastSafe(c, 1600) && Cast(c, dt, P_MINDBLAST, lastOne ? "mind blast (last enemy)" : "mind blast (team safe)"))
                 return true;
             if (lh >= 75.0f && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_SMITE, lastOne ? "smite (last enemy)" : "smite (team safe)"))

@@ -477,7 +477,10 @@ namespace BrainImpl
         // tracker + Forbearance); once it is used up, Avenging Wrath also goes out below 70% (not only in the kill window)
         bool immUp = EnemyImmunityUp(tgt);
         bool immDown = !immUp && (tgt->getClass() == CLASS_PALADIN || tgt->getClass() == CLASS_MAGE);
-        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f) && !(immUp && Hp(tgt) > 50.0f))
+        // v116: the hold for an unused immunity is dropped (bench: warrior vs Ret world 31-1 -> 26-6, Bladestorm went out at
+        // 18.6 s instead of 10.1 s; the old Ret bubbles low, a burst on a healthy paladin is not wasted)
+        (void)immUp;
+        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f))
             for (uint32 b : k.burst)
             {
                 if (!b)

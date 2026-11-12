@@ -21,6 +21,8 @@ namespace BrainImpl
         bool (*Maintain)(Ctx& c, Player* tgt, Player* onMe, float mana);
         // attack mode on the damage target (Auto Shot / wand); nullptr = drop it
         void (*ArmAttack)(Ctx& c, Unit* t);
+        // v115: spec reflexes run right after the interrupt reflex (defensives / purges / CC chains vs casters); optional
+        bool (*Reflex)(Ctx& c, Player* tgt, Player* onMe, float mana) = nullptr;
     };
 
     float ManaPct(Player* bot)
@@ -84,6 +86,8 @@ namespace BrainImpl
 
         // off-GCD reflexes first ------------------------------------------------------------
         if (InterruptReflex(c, k, "silencing shot on cast"))
+            return;
+        if (sp.Reflex && sp.Reflex(c, tgt, onMe, ManaPct(bot)))
             return;
 
         // Guide (MM duel notes): pre-immunity when a gap-closer is coming (warrior 8-25 yd with Intercept ready, DK
