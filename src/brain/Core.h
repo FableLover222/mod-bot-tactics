@@ -475,7 +475,9 @@ namespace BrainImpl
 
     bool Casting(Player* bot)
     {
-        return bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        // a finished projectile cast (SPELL_STATE_DELAYED: the bolt in the air) is not a cast, the next one may start
+        Spell* g = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return (g && g->getState() != SPELL_STATE_DELAYED) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
     }
 
     bool OnCd(Player* bot, uint32 id) { return !id || bot->HasSpellCooldown(id); }
