@@ -1,0 +1,640 @@
+/*
+ * mod-bot-tactics - PvP brain: rogue (Assassination / Combat / Subtlety) = MELEE role + KIT_ROGUE + these hooks.
+ *
+ *   stealth     out of combat with an enemy in sight: Stealth, approach (Sprint / Shadowstep when far), Sap a second
+ *               enemy (2v2 healer) that is out of combat, Premeditation, then the opener: Cheap Shot (opening stun DR
+ *               free), else Garrote (caster, behind) / Ambush (dagger, behind); Vanish re-enters this phase
+ *   stun lock   Kidney Shot as the Cheap Shot / another stun runs out (< 0.4 s left), with 4+ combo points (3 to stop a
+ *               cast, 2 in the kill window), only when its DR allows; energy is pooled for it while the stun runs
+ *   control     Kick (role layer), Kidney / Gouge on a cast when Kick is down, Blind as a reset when we are losing
+ *               (never on a DoT'd target) and on the enemy healer in the kill window, Dismantle vs weapon classes
+ *   defensives  Cloak of Shadows (role layer vs casts at us; here also vs magic roots / DoTs when low), Evasion vs
+ *               physical attackers, Vanish when low (back into the opener), Preparation when Vanish + Evasion are down
+ *   economy     Slice and Dice upkeep (Combat / Assassination), Rupture for Hunger for Blood, Envenom with Deadly
+ *               Poison on the target, Eviscerate otherwise; finishers at 5 points or to kill; Cold Blood first in the
+ *               kill window; burst: Adrenaline Rush (low energy), Blade Flurry, Killing Spree, Shadow Dance
+ * Talent spells are checked with HasSpell (Rank() = 0 when unknown), so one table serves all three trees.
+ */
+
+namespace BrainImpl
+{
+    enum : uint32
+    {
+        RG_STEALTH = 1784, RG_SS = 1752, RG_BACKSTAB = 53, RG_EVISC = 2098, RG_SND = 5171, RG_RUPTURE = 1943,
+        RG_KIDNEY = 408, RG_CHEAP = 1833, RG_GARROTE = 703, RG_AMBUSH = 8676, RG_GOUGE = 1776, RG_BLIND = 2094,
+        RG_SAP = 6770, RG_KICK = 1766, RG_EVASION = 5277, RG_CLOAK = 31224, RG_VANISH = 1856, RG_SPRINT = 2983,
+        RG_SHADOWSTEP = 36554, RG_PREP = 14185, RG_DISMANTLE = 51722, RG_HEMO = 16511, RG_MUTILATE = 1329,
+        RG_ENVENOM = 32645, RG_COLDBLOOD = 14177, RG_ADRENALINE = 13750, RG_FLURRY = 13877, RG_SPREE = 51690,
+        RG_DANCE = 51713, RG_PREMED = 14183, RG_DEADLYTHROW = 26679, RG_HFB = 51662, RG_HFB_BUFF = 63848,
+        RG_RIPOSTE = 14251, RG_GHOSTLY = 14278
+    };
+
+    // Deadly Poison debuff, all ranks (Envenom consumes it)
+    uint32 const RG_DEADLY_AURAS[] = {2818, 2819, 11353, 11354, 25349, 26968, 27187, 57969, 57970};
+    std::mutex g_rgLock;  // per-bot rogue maps below (map update threads)
+
+    Kit MakeRogueKit()
+    {
+        Kit k;
+        k.interrupt[0] = RG_KICK;
+        k.ccShort = RG_GOUGE;           // peel: Gouge the melee on our healer
+        k.gapCloser[0] = RG_SHADOWSTEP;
+        k.antiMagic = RG_CLOAK;
+        k.disarm = RG_DISMANTLE;
+        return k;
+    }
+    Kit const KIT_ROGUE = MakeRogueKit();
+
+    enum class RogueTree : uint8
+    {
+        Assa,
+        Combat,
+        Sub
+    };
+
+    // remaining ms of the longest stun on u (0 = none)
+    int32 StunLeft(Unit* u)
+    {
+        int32 best = 0;
+        for (AuraEffect const* eff : u->GetAuraEffectsByType(SPELL_AURA_MOD_STUN))
+            best = std::max(best, eff->GetBase()->GetDuration());
+        return best;
+    }
+
+    bool RogueDagger(Player* bot, WeaponAttackType at)
+    {
+        Item* w = bot->GetWeaponForAttack(at, true);
+        return w && w->GetTemplate()->SubClass == ITEM_SUBCLASS_WEAPON_DAGGER;
+    }
+
+    bool RogueStealthed(Player* bot) { return bot->HasStealthAura(); }
+
+    bool HasDeadlyPoison(Player* bot, Unit* t)
+    {
+        for (uint32 id : RG_DEADLY_AURAS)
+            if (t->HasAura(id, bot->GetGUID()))
+                return true;
+        return false;
+    }
+
+    bool HasOwnBleed(Player* bot, Unit* t)
+    {
+        for (AuraEffect const* eff : t->GetAuraEffectsByType(SPELL_AURA_PERIODIC_DAMAGE))
+        {
+            if (eff->GetCasterGUID() != bot->GetGUID())
+                continue;
+            if (eff->GetSpellInfo()->Dispel == DISPEL_NONE && eff->GetSpellInfo()->SpellFamilyName == SPELLFAMILY_ROGUE)
+                return true;
+        }
+        return false;
+    }
+
+    // Enemy whose weapon hurts us (Dismantle / Evasion make sense against it)
+    bool WeaponClass(Player* e)
+    {
+        switch (e->getClass())
+        {
+            case CLASS_WARRIOR:
+            case CLASS_ROGUE:
+            case CLASS_HUNTER:
+            case CLASS_DEATH_KNIGHT:
+                return true;
+            case CLASS_PALADIN:
+            case CLASS_SHAMAN:
+                return IsMeleeP(e);
+            default:
+                return false;
+        }
+    }
+
+    // A point 1.5 yd behind t (for Ambush / Garrote / Backstab)
+    void BehindPoint(Unit* t, float& x, float& y, float& z)
+    {
+        float o = t->GetOrientation() + float(M_PI);
+        x = t->GetPositionX() + std::cos(o) * 1.5f;
+        y = t->GetPositionY() + std::sin(o) * 1.5f;
+        z = t->GetPositionZ();
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // stealth phase: owns the tick while we are stealthed (any auto attack would break stealth)
+    // ------------------------------------------------------------------------------------------------
+    bool RogueOpener(Ctx& c, Player* t, RogueTree tree)
+    {
+        Player* bot = c.bot;
+        bool behind = t->isInBack(bot);
+        bool dagger = RogueDagger(bot, BASE_ATTACK);
+        if (!bot->IsWithinMeleeRange(t))
+            return false;
+        // Premeditation (no GCD) first
+        if (bot->GetComboPoints(t) <= 3)
+            Cast(c, t, RG_PREMED, "premeditation");
+        // Cheap Shot while the opening stun DR is free and the target is not already controlled
+        if (!Controlled(t) && !PhysImmune(t) && BtPvp::DrAllows(t, RG_CHEAP) && Cast(c, t, RG_CHEAP, "cheap shot (opener)"))
+            return true;
+        bool caster = t->getPowerType() == POWER_MANA && !IsMeleeP(t);
+        if (behind && caster && Cast(c, t, RG_GARROTE, "garrote (opener, silence)"))
+            return true;
+        if (behind && dagger && Cast(c, t, RG_AMBUSH, "ambush (opener)"))
+            return true;
+        if (behind && Cast(c, t, RG_GARROTE, "garrote (opener)"))
+            return true;
+        (void)tree;
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // ml7 poisons by matchup: a 3 s item cast, so only out of combat while stealthed and nobody is within 15 yd (the
+    // stealth approach of a duel); the enchant lasts an hour, the body's ImbueWithPoisonAction re-applies Instant /
+    // Deadly only on an empty weapon. Off hand: Crippling Poison vs a ranged / caster target (it kites us); main hand:
+    // Wound Poison vs a healer. Otherwise the body's Instant / Deadly stay.
+    // ------------------------------------------------------------------------------------------------
+    uint32 const RG_WOUND_ITEMS[] = {43235, 43234, 22055, 10922, 10921, 10920, 10918};  // Wound Poison VII .. I
+    uint32 const RG_CRIPPLING_ITEM = 3775;
+    std::unordered_map<uint64, uint32> g_rgPoisonTry;
+
+    uint32 PoisonEnchantOf(Item* poison)
+    {
+        ItemTemplate const* p = poison->GetTemplate();
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            if (p->Spells[i].SpellId > 0)
+                if (SpellInfo const* si = sSpellMgr->GetSpellInfo(p->Spells[i].SpellId))
+                    for (SpellEffectInfo const& eff : si->GetEffects())
+                        if (eff.Effect == SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY)
+                            return uint32(eff.MiscValue);
+        return 0;
+    }
+
+    bool RoguePoisons(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!t || bot->IsInCombat() || Casting(bot))
+            return false;
+        for (Player* e : c.enemies)
+            if (Dist(bot, e) < 15.0f)
+                return false;
+        {
+            std::lock_guard<std::mutex> lock(g_rgLock);
+            uint32& last = g_rgPoisonTry[bot->GetGUID().GetRawValue()];
+            if (last && c.now - last < 4000)
+                return false;
+        }
+        struct Want
+        {
+            uint8 slot;
+            Item* poison;
+        };
+        std::vector<Want> wants;
+        if (!IsMeleeP(t))
+            if (Item* cr = c.ai->FindConsumable(RG_CRIPPLING_ITEM))
+                wants.push_back({EQUIPMENT_SLOT_OFFHAND, cr});
+        if (IsHealerP(t))
+            for (uint32 id : RG_WOUND_ITEMS)
+                if (Item* w = c.ai->FindConsumable(id))
+                {
+                    wants.push_back({EQUIPMENT_SLOT_MAINHAND, w});
+                    break;
+                }
+        for (Want const& w : wants)
+        {
+            Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, w.slot);
+            uint32 ench = PoisonEnchantOf(w.poison);
+            if (!weapon || !ench || weapon->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT) == ench)
+                continue;
+            if (MovingNow(bot))
+                StopMove(c);
+            {
+                std::lock_guard<std::mutex> lock(g_rgLock);
+                g_rgPoisonTry[bot->GetGUID().GetRawValue()] = c.now;
+            }
+            c.ai->ImbueItem(w.poison, w.slot);
+            if (Casting(bot))
+            {
+                Act(c, w.slot == EQUIPMENT_SLOT_OFFHAND ? "crippling poison (off hand)" : "wound poison (main hand)");
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool RogueStealthPhase(Ctx& c, Player* t, RogueTree tree)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        // the target may be in our own Sap (MeleeTarget then hands us nothing): keep working on the nearest enemy
+        if (!t)
+            for (Player* e : c.enemies)
+                if (!t || Dist(bot, e) < Dist(bot, t))
+                    t = e;
+        SetState(c, St::Approach);
+        if (!t)
+        {
+            // enemy unseen (stealthed rogue / druid): walk to where we last saw it
+            for (Ctx::Ghost const& g : c.hidden)
+                if (g.age < 10000)
+                {
+                    MoveTo(c, g.x, g.y, g.z, "stealth to last seen");
+                    return true;
+                }
+            if (MovingNow(bot) && s.moving)
+                StopMove(c);
+            return true;
+        }
+        if (RoguePoisons(c, t))
+            return true;
+        float d = Dist(bot, t);
+        // 2v2: Sap an out-of-combat enemy that is not our kill target (their healer) on the way
+        if (c.enemies.size() > 1)
+            for (Player* e : c.enemies)
+                if (e != t && !e->IsInCombat() && !Controlled(e) && Dist(bot, e) < 10.0f && BtPvp::DrAllows(e, RG_SAP) &&
+                    Cast(c, e, RG_SAP, "sap (second enemy)"))
+                    return true;
+        bool sapped = InBreakableCc(t);
+        // our target sapped (duel): pool energy to full, then open from behind
+        if (sapped && bot->GetPower(POWER_ENERGY) < 90 && HardCcLeft(t) > 2500)
+        {
+            float x, y, z;
+            BehindPoint(t, x, y, z);
+            if (bot->GetDistance(x, y, z) > 1.5f)
+                MoveTo(c, x, y, z, "behind sapped target");
+            else if (MovingNow(bot))
+                StopMove(c);
+            return true;
+        }
+        // far: Sprint (target out of reach and moving), Shadowstep into the opener
+        if (d > 15.0f && t->isMoving() && !bot->HasAura(Rank(c, RG_SPRINT)))
+            Cast(c, bot, RG_SPRINT, "sprint (stealth approach)");
+        if (d > 8.0f && d < 25.0f && Cast(c, t, RG_SHADOWSTEP, "shadowstep (opener)"))
+            return true;
+        if (RogueOpener(c, t, tree))
+            return true;
+        // Sap our own target when it is out of combat and we lack energy (duel opener: Sap -> pool -> Cheap Shot)
+        if (!t->IsInCombat() && bot->GetPower(POWER_ENERGY) < 70 && c.enemies.size() == 1 && !sapped &&
+            BtPvp::DrAllows(t, RG_SAP) && Cast(c, t, RG_SAP, "sap (pool for opener)"))
+            return true;
+        // approach: behind the target when an Ambush / Garrote opener is all we have, else straight
+        bool wantBehind = !BtPvp::DrAllows(t, RG_CHEAP) || Controlled(t);
+        if (bot->IsWithinMeleeRange(t) && !wantBehind)
+        {
+            // in reach but the opener failed (energy): wait for it, facing the target
+            if (MovingNow(bot) && s.moving)
+                StopMove(c);
+            Face(bot, t);
+            // still nothing after 3 s in reach: break stealth with a normal attack
+            if (c.now - s.stSince > 6000)
+                return false;
+            return true;
+        }
+        float x = t->GetPositionX(), y = t->GetPositionY(), z = t->GetPositionZ();
+        if (wantBehind || (d < 8.0f && !t->isMoving()))
+            BehindPoint(t, x, y, z);
+        if (t->isMoving() && d > 4.0f)
+            MoveTo(c, t->GetPositionX(), t->GetPositionY(), t->GetPositionZ(), "stealth chase");
+        else
+            MoveTo(c, x, y, z, "stealth approach");
+        return true;
+    }
+
+    // Retaliation (warrior, 12 s) counters melee attacks from the front: stop swinging and walk behind the target.
+    // true = we own the tick (no attack this tick).
+    bool RetaliationFront(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!t->HasAura(W_RETALIATION) || t->isInBack(bot) || Dist(bot, t) > 8.0f || Controlled(t))
+            return false;
+        if (bot->GetVictim())
+            bot->AttackStop();
+        if (!Rooted(bot))
+        {
+            float x, y, z;
+            BehindPoint(t, x, y, z);
+            MoveTo(c, x, y, z, "behind (retaliation)");
+        }
+        return true;
+    }
+
+    bool RogueTricksT(Ctx& c, Player* t, bool killWindow, RogueTree tree);
+    bool RogueRotationT(Ctx& c, Player* t, bool killWindow, RogueTree tree);
+
+    // ml5 rear position: attacks from the front get parried / blocked (and Backstab / Ambush need the back). A stunned /
+    // controlled target: always walk behind it; a free weapon class: a reposition at most every 3.5 s, held up to 1.2 s
+    // (ml2 vs Arms: the old rogue "rear orbit" 7 per duel, the brain stood in front)
+    std::unordered_map<uint64, uint32> g_rgBehindStart;
+
+    bool RogueWantsBehind(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!t || Rooted(bot) || !bot->IsWithinMeleeRange(t) || t->isInBack(bot) || DamageImmune(t))
+            return false;
+        uint64 key = bot->GetGUID().GetRawValue();
+        std::lock_guard<std::mutex> lock(g_rgLock);
+        uint32& start = g_rgBehindStart[key];
+        if (start && c.now - start < 1200)
+            return true;  // reposition in progress
+        bool held = StunLeft(t) > 800 || Controlled(t);
+        if (held || (WeaponClass(t) && (!start || c.now - start > 3500)))
+        {
+            start = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // upkeep + defensives (before the role layer's attack / chase)
+    // ------------------------------------------------------------------------------------------------
+    bool RogueMaintainT(Ctx& c, Player* t, RogueTree tree)
+    {
+        Player* bot = c.bot;
+        if (RogueStealthed(bot))
+            return RogueStealthPhase(c, t, tree);
+        // not in combat yet (duel start / after a reset): Stealth when the enemy is not right on us
+        Player* closest = nullptr;
+        for (Player* e : c.enemies)
+            if (!closest || Dist(bot, e) < Dist(bot, closest))
+                closest = e;
+        if (!bot->IsInCombat() && closest && Dist(bot, closest) > 6.0f && Cast(c, bot, RG_STEALTH, "stealth"))
+            return true;
+
+        float hp = Hp(bot);
+        // physical attackers on us (melee in reach / a hunter shooting us)
+        Player* phys = nullptr;
+        bool burst = false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || InBreakableCc(e) || e->HasAuraType(SPELL_AURA_MOD_DISARM))
+                continue;
+            bool onUs = e->GetVictim() == bot || e->GetTarget() == bot->GetGUID();
+            if (!onUs)
+                continue;
+            if ((WeaponClass(e) && Dist(e, bot) < 6.0f) || (e->getClass() == CLASS_HUNTER && Dist(e, bot) < 35.0f))
+                phys = e;
+            if (e->HasAura(1719) || e->HasAura(13750) || e->HasAura(51271) || e->HasAura(12292) || e->HasAura(R_AVENGING) ||
+                e->HasAura(51713) || e->HasAura(49016) || e->HasAura(A_BLADESTORM))
+                burst = true;
+        }
+        // Evasion vs a physical attacker that bursts or while we drop
+        if (phys && (hp < 60.0f || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
+            return false;  // off-GCD
+        // Vanish when low and losing: back into the opener (Cheap Shot resets the fight)
+        bool losing = !t || Hp(t) > hp + 10.0f;
+        if (hp < 30.0f && losing && !bot->HasAura(Rank(c, RG_EVASION)))
+        {
+            if (Cast(c, bot, RG_VANISH, "vanish (low)"))
+                return true;
+            // Preparation: Vanish / Evasion back
+            if (OnCd(bot, Rank(c, RG_VANISH)) && Cast(c, bot, RG_PREP, "preparation (vanish back)"))
+                return true;
+        }
+        // Cloak of Shadows off a magic root / snare while the target is out of reach, or vs DoTs when low
+        if (t && !bot->IsWithinMeleeRange(t) && Rooted(bot) && Dist(bot, t) > 6.0f)
+        {
+            bool magicRoot = false;
+            for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+                if (eff->GetSpellInfo()->Dispel == DISPEL_MAGIC)
+                    magicRoot = true;
+            if (magicRoot && Cast(c, bot, RG_CLOAK, "cloak (root)"))
+                return false;
+        }
+        if (hp < 40.0f && BtPvp::HasDamageOverTime(bot) && !phys && Cast(c, bot, RG_CLOAK, "cloak (dots, low)"))
+            return false;
+        // ml3: Retaliation counters attacks from the front only - get behind, no swing from the front (ml2 Sub vs Arms:
+        // Retaliation 0.84 per duel into our front)
+        if (t && RetaliationFront(c, t))
+            return true;
+        // ml3: offensive Vanish - the opening stun DR is free, Kidney is down or DR'd: Vanish -> Cheap Shot re-opens the
+        // stun lock (old Sub: Vanish 1.6 per duel, ml2 brain 0.4)
+        if (t && bot->IsWithinMeleeRange(t) && StunLeft(t) == 0 && !Controlled(t) && !PhysImmune(t) && Hp(t) > 25.0f &&
+            hp > 30.0f && BtPvp::DrAllows(t, RG_CHEAP) && bot->GetPower(POWER_ENERGY) >= 60 &&
+            (OnCd(bot, Rank(c, RG_KIDNEY)) || !BtPvp::DrAllows(t, Rank(c, RG_KIDNEY))) && !bot->HasAura(RG_DANCE) &&
+            !(tree == RogueTree::Sub && !OnCd(bot, Rank(c, RG_DANCE))) && Cast(c, bot, RG_VANISH, "vanish (re-open)"))
+            return true;
+        // ml5: walk behind the target (the role layer's chase would keep us in front); the rotation still runs
+        if (t && !InBreakableCc(t) && RogueWantsBehind(c, t))
+        {
+            float x, y, z;
+            BehindPoint(t, x, y, z);
+            MoveTo(c, x, y, z, "behind (rear)");
+            if (bot->GetVictim() != t || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+            {
+                bot->SetSelection(t->GetGUID());
+                bot->Attack(t, true);
+            }
+            // only when already facing it: Cast() would stop the walk to turn
+            bool kw = Hp(t) < 45.0f;
+            if (bot->HasInArc(float(M_PI) * 0.8f, t) && !RogueTricksT(c, t, kw, tree))
+                RogueRotationT(c, t, kw, tree);
+            return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // control + cooldowns
+    // ------------------------------------------------------------------------------------------------
+    bool RogueTricksT(Ctx& c, Player* t, bool killWindow, RogueTree tree)
+    {
+        Player* bot = c.bot;
+        if (!t)
+            return false;
+        uint8 cp = bot->GetComboPoints(t);
+        bool inMelee = bot->IsWithinMeleeRange(t);
+        float hp = Hp(bot);
+
+        // a cast on the target while Kick is down: Kidney (2+ points) or Gouge
+        Spell* sp = t->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (!sp)
+            sp = t->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (sp && inMelee && OnCd(bot, Rank(c, RG_KICK)) &&
+            (IsHealerP(t) || BtPvp::IsCcSpell(sp->GetSpellInfo()) || sp->GetCastTime() >= 1500 || sp->GetSpellInfo()->IsChanneled()))
+        {
+            if (cp >= 2 && !Controlled(t) && Cast(c, t, RG_KIDNEY, "kidney shot (interrupt)"))
+                return true;
+            if (!Controlled(t) && Cast(c, t, RG_GOUGE, "gouge (interrupt)"))
+                return true;
+        }
+
+        // Dismantle vs a weapon class out of a stun (its weapon is its damage)
+        if (inMelee && WeaponClass(t) && StunLeft(t) == 0 && !t->HasAuraType(SPELL_AURA_MOD_DISARM) && Hp(t) > 20.0f &&
+            !PhysImmune(t) && BtPvp::DrAllows(t, Rank(c, RG_DISMANTLE)) &&
+            Cast(c, t, RG_DISMANTLE, "dismantle"))
+            return false;  // off-GCD
+
+        // Blind as a reset: we are losing the trade, no Vanish, target clean of DoTs (they would break it)
+        if (hp < 40.0f && Hp(t) > hp + 15.0f && OnCd(bot, Rank(c, RG_VANISH)) && !BtPvp::HasDamageOverTime(t) &&
+            !Controlled(t) && Cast(c, t, RG_BLIND, "blind (reset)"))
+            return true;
+        // kill window, team fight: Blind the enemy healer (not DoT'd)
+        if (killWindow && c.enemies.size() > 1)
+            for (Player* e : c.enemies)
+                if (e != t && IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) && !BtPvp::HasDamageOverTime(e) &&
+                    Cast(c, e, RG_BLIND, "blind enemy healer (kill window)"))
+                    return true;
+
+        // stick: Sprint after a runner, Deadly Throw (snare) with points on a target out of reach
+        float d = Dist(bot, t);
+        if (!inMelee && d > 10.0f && t->isMoving() && !Rooted(bot) && Cast(c, bot, RG_SPRINT, "sprint (chase)"))
+            return false;
+        if (!inMelee && d > 8.0f && cp >= 1 && !Slowed(t) && Cast(c, t, RG_DEADLYTHROW, "deadly throw (snare)"))
+            return true;
+        if (!inMelee && d > 8.0f && d < 10.0f && (Slowed(bot) || Rooted(bot)) && Cast(c, t, RG_SPREE, "killing spree (gap)"))
+            return true;
+
+        // cooldowns once engaged and the target is hittable
+        if (inMelee && !DamageImmune(t) && !PhysImmune(t))
+        {
+            uint32 energy = bot->GetPower(POWER_ENERGY);
+            if (tree == RogueTree::Combat)
+            {
+                Cast(c, bot, RG_FLURRY, "blade flurry");
+                if (energy < 40 && (killWindow || Hp(t) < 80.0f) && Cast(c, bot, RG_ADRENALINE, "adrenaline rush"))
+                    return false;
+                if ((killWindow || Hp(t) < 70.0f) && StunLeft(t) == 0 && Cast(c, t, RG_SPREE, "killing spree"))
+                    return true;
+            }
+            // ml3: 50 energy is enough (Cheap Shot 40 / Premeditation), the rotation pools for it
+            if (tree == RogueTree::Sub && energy >= 50 && StunLeft(t) < 500 && !Controlled(t) &&
+                (BtPvp::DrAllows(t, RG_CHEAP) || RogueDagger(bot, BASE_ATTACK)) && Cast(c, bot, RG_DANCE, "shadow dance"))
+            {
+                Cast(c, t, RG_PREMED, "premeditation (dance)");
+                return false;
+            }
+            if (tree == RogueTree::Assa && !bot->HasAura(RG_HFB_BUFF) && HasOwnBleed(bot, t) && Cast(c, bot, RG_HFB, "hunger for blood"))
+                return true;
+            // Preparation: Vanish spent (and Evasion or Shadowstep) - a second re-open / escape
+            if (OnCd(bot, Rank(c, RG_VANISH)) && (OnCd(bot, Rank(c, RG_EVASION)) || hp < 55.0f || killWindow) &&
+                Cast(c, bot, RG_PREP, "preparation"))
+                return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // rotation: stun lock, finishers, generators
+    // ------------------------------------------------------------------------------------------------
+    bool RogueRotationT(Ctx& c, Player* t, bool killWindow, RogueTree tree)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        uint8 cp = bot->GetComboPoints(t);
+        uint32 energy = bot->GetPower(POWER_ENERGY);
+        int32 stun = StunLeft(t);
+        bool inMelee = bot->IsWithinMeleeRange(t);
+        uint32 kidney = Rank(c, RG_KIDNEY);
+        bool kidneyUp = kidney && !OnCd(bot, kidney) && !PhysImmune(t) && BtPvp::DrAllows(t, kidney);
+
+        // Shadow Dance: stealth openers out of stealth
+        if (bot->HasAura(RG_DANCE))
+        {
+            if (stun < 300 && !Controlled(t) && BtPvp::DrAllows(t, RG_CHEAP) && Cast(c, t, RG_CHEAP, "cheap shot (dance)"))
+                return true;
+            if (RogueDagger(bot, BASE_ATTACK) && t->isInBack(bot) && Cast(c, t, RG_AMBUSH, "ambush (dance)"))
+                return true;
+            if (RogueDagger(bot, BASE_ATTACK) && stun > 800 && !t->isInBack(bot) && !Rooted(bot))
+            {
+                float x, y, z;
+                BehindPoint(t, x, y, z);
+                MoveTo(c, x, y, z, "behind (ambush)");
+                return false;
+            }
+        }
+
+        // stun lock: Kidney as the current stun runs out
+        int needCp = killWindow ? 2 : 4;
+        if (kidneyUp && stun < 400 && !Controlled(t) && cp >= needCp && Cast(c, t, RG_KIDNEY, "kidney shot"))
+            return true;
+
+        // finishers
+        bool finish = cp >= 5 || (cp >= 2 && Hp(t) < 20.0f) || (cp >= 3 && killWindow && !kidneyUp);
+        // hold points for Kidney when it comes back soon and the target is not stunned (stun lock beats damage)
+        if (finish && cp >= 4 && !killWindow && kidney && BtPvp::DrAllows(t, kidney) &&
+            bot->GetSpellCooldownDelay(kidney) < 2000 &&
+            stun == 0 && Hp(t) > 35.0f)
+            finish = false;
+        // ml6: the opener stun still runs and Kidney waits for its end: keep the points for it (ml2 vs Arms: Cheap Shot ->
+        // Backstab -> Eviscerate at 5 points inside the Cheap Shot, the Kidney chain never happened)
+        if (kidneyUp && stun > 0 && cp >= needCp && Hp(t) > 20.0f)
+        {
+            if (cp >= 5)
+                return false;  // capped: nothing to build, pool energy for Kidney + the next strikes
+            finish = false;
+        }
+        if (finish)
+        {
+            if (killWindow || cp >= 5)
+                Cast(c, bot, RG_COLDBLOOD, "cold blood");
+            // Slice and Dice first when it is down and the target is not about to die (Combat / Assassination)
+            uint32 snd = Rank(c, RG_SND);
+            if (snd && !bot->HasAura(snd) && Hp(t) > 40.0f && Cast(c, t, RG_SND, "slice and dice"))
+                return true;
+            if (tree == RogueTree::Assa && Hp(t) > 40.0f && !HasOwnBleed(bot, t) && Rank(c, RG_HFB) &&
+                Cast(c, t, RG_RUPTURE, "rupture (hunger for blood)"))
+                return true;
+            if (tree == RogueTree::Assa && HasDeadlyPoison(bot, t) && Cast(c, t, RG_ENVENOM, "envenom"))
+                return true;
+            if (Cast(c, t, RG_EVISC, "eviscerate"))
+                return true;
+            // not enough energy: pool for the finisher
+            if (energy < 35)
+                return false;
+        }
+        // Slice and Dice at 2 points on a fresh fight (Combat)
+        uint32 snd = Rank(c, RG_SND);
+        if (tree != RogueTree::Assa && snd && cp >= 2 && !bot->HasAura(snd) && stun == 0 && Hp(t) > 50.0f &&
+            Cast(c, t, RG_SND, "slice and dice (early)"))
+            return true;
+        if (!inMelee)
+            return false;
+        // energy pool: target stunned, Kidney waiting and we have the points
+        if (stun > 0 && kidneyUp && cp >= needCp && energy < 25 + 40)
+            return false;
+        // ml3 Sub: pool to 50 for Shadow Dance -> Cheap Shot when the opening stun DR is free and the target is not
+        // stunned (the cast itself sits in the tricks hook)
+        uint32 dance = Rank(c, RG_DANCE);
+        if (tree == RogueTree::Sub && dance && !OnCd(bot, dance) && energy < 50 && stun == 0 && !Controlled(t) &&
+            BtPvp::DrAllows(t, RG_CHEAP) && Hp(t) > 20.0f)
+            return false;
+        Cast(c, t, RG_RIPOSTE, "riposte");
+        // generators
+        bool behind = t->isInBack(bot);
+        bool dagger = RogueDagger(bot, BASE_ATTACK);
+        switch (tree)
+        {
+            case RogueTree::Assa:
+                if (RogueDagger(bot, OFF_ATTACK) && dagger && Cast(c, t, RG_MUTILATE, "mutilate"))
+                    return true;
+                break;
+            case RogueTree::Sub:
+            {
+                if (behind && dagger && Cast(c, t, RG_BACKSTAB, "backstab"))
+                    return true;
+                if (MeleeOn(c, bot, 6.0f) && Cast(c, t, RG_GHOSTLY, "ghostly strike"))
+                    return true;
+                uint32 hemo = Rank(c, RG_HEMO);
+                if (hemo && Cast(c, t, RG_HEMO, "hemorrhage"))
+                    return true;
+                break;
+            }
+            default:
+                break;
+        }
+        if (Cast(c, t, RG_SS, "sinister strike"))
+            return true;
+        return false;
+    }
+
+    bool RogueAssaRotation(Ctx& c, Player* t, bool kw) { return RogueRotationT(c, t, kw, RogueTree::Assa); }
+    bool RogueCombatRotation(Ctx& c, Player* t, bool kw) { return RogueRotationT(c, t, kw, RogueTree::Combat); }
+    bool RogueSubRotation(Ctx& c, Player* t, bool kw) { return RogueRotationT(c, t, kw, RogueTree::Sub); }
+    bool RogueAssaMaintain(Ctx& c, Player* t) { return RogueMaintainT(c, t, RogueTree::Assa); }
+    bool RogueCombatMaintain(Ctx& c, Player* t) { return RogueMaintainT(c, t, RogueTree::Combat); }
+    bool RogueSubMaintain(Ctx& c, Player* t) { return RogueMaintainT(c, t, RogueTree::Sub); }
+    bool RogueAssaTricks(Ctx& c, Player* t, bool kw) { return RogueTricksT(c, t, kw, RogueTree::Assa); }
+    bool RogueCombatTricks(Ctx& c, Player* t, bool kw) { return RogueTricksT(c, t, kw, RogueTree::Combat); }
+    bool RogueSubTricks(Ctx& c, Player* t, bool kw) { return RogueTricksT(c, t, kw, RogueTree::Sub); }
+
+    MeleeSpec const SPEC_ROGUE_ASSA = {&KIT_ROGUE, &RogueAssaRotation, &RogueAssaMaintain, &RogueAssaTricks};
+    MeleeSpec const SPEC_ROGUE_COMBAT = {&KIT_ROGUE, &RogueCombatRotation, &RogueCombatMaintain, &RogueCombatTricks};
+    MeleeSpec const SPEC_ROGUE_SUB = {&KIT_ROGUE, &RogueSubRotation, &RogueSubMaintain, &RogueSubTricks};
+}  // namespace BrainImpl
