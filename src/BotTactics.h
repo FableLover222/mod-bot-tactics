@@ -7,6 +7,7 @@
 #define MOD_BOT_TACTICS_H
 
 #include "ObjectGuid.h"
+#include <string>
 
 class Player;
 
@@ -31,6 +32,11 @@ namespace BotTactics
     // True for a fighter (or its pet) of a running duel-bench lane. Safe on map threads. War-bands' forceActiveHook
     // counts these too: always active, no world-PvP odds roll (v101: world-fight rounds idled 150 s).
     bool DuelBenchFighter(Player* bot);
+
+    // Duel / arena bench fighter setup (after EquipSeason): removes spells of talents the character does not have,
+    // its non-passive auras and every spare weapon / armor item in its bags, so each fighter fights in exactly the
+    // season set on every bench. Returns a log line.
+    std::string NormalizeBenchFighter(Player* p);
 }
 
 #endif

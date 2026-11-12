@@ -1133,6 +1133,7 @@ namespace
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->ResetStrategies(false);
         bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
+        std::string norm = BotTactics::NormalizeBenchFighter(p);  // v113: no bag gear for equip-upgrade, no stray spells/auras
         uint32 sharp = ArenaKillTargetValue::SharpnessFor(p, g.arenaType);
         std::string note = (g.laneCount > 1 ? "L" + std::to_string(L.idx + 1) + " " : std::string()) +
                            std::string(s == 0 ? "A" : "B") + std::to_string(i + 1) + " " + p->GetName() + " guid " +
@@ -1141,7 +1142,7 @@ namespace
                            BotTacticsPremade::Name(sp.cls, sp.premade) + "' talents " + PvpLoadout::PointsText(p) +
                            " glyphs [" + PvpLoadout::GlyphText(p) + "] level " + std::to_string(p->GetLevel()) +
                            " ilvl " + std::to_string(uint32(p->GetAverageItemLevel())) + " sharpness " +
-                           std::to_string(sharp) + (geared ? "" : " (season set incomplete)");
+                           std::to_string(sharp) + (geared ? "" : " (season set incomplete)") + " | " + norm;
         g.botNotes.push_back(note);
         Say("arena: " + note);
     }

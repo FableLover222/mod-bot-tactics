@@ -40,7 +40,10 @@
 #include "WorldSession.h"
 #include "Opcodes.h"
 #include "Spell.h"
+#include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "DBCStores.h"
 
 #include "ArenaBench.h"
 #include "ArenaRosterGear.h"
@@ -62,6 +65,8 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <map>
+#include <set>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -266,6 +271,15 @@ namespace
         float startGap = 25.0f; // distance the fighters are moved to during the 3 s duel countdown (0 = stay at gap)
         uint32 timeoutMs = 150000;
         int pvpMask = -1;
+        // v113 pairing rotation (BotTactics.Bench.RotatePairs): fixed lane pairs gave per-character outcomes (a mirror
+        // lane's side A always won). Each round a lane takes its B fighter from a shared pool, preferred one
+        // = original B of lane (lane + rounds done) % lanes. Mirrors (same spec label on both sides)
+        // pool all 2N characters and give side A to the one that has been A less often.
+        bool rotate = false;
+        bool mirror = false;
+        std::vector<ObjectGuid> poolOrder; // all pool characters in their original order
+        std::vector<bool> poolFree;        // parallel to poolOrder
+        std::map<uint64, uint32> aRounds;  // mirror: rounds a character fought as side A
     } g;
 
     // Returns lane * 2 + side for a fighter (or its pet), -1 otherwise. Called from map threads.
@@ -354,6 +368,175 @@ namespace
 
     void StopRecording(uint32 l, std::string const& result, uint64 durMs);
 
+    // v113: spells of talents the character does NOT have in its active spec (rank spells, their higher ranks
+    // learned at trainers, spells the talent teaches) are left over in character_spell from earlier specs, e.g. arms
+    // bench warriors that once were prot keep Last Stand / Shockwave / Concussion Blow / Vigilance / Devastate and use
+    // them. That made mirror lanes per-character fixed (lane 2 side A always won). Removes them; returns the count.
+    uint32 PurgeForeignTalentSpells(Player* p)
+    {
+        std::set<uint32> drop;
+        uint8 spec = p->GetActiveSpec();
+        auto addChain = [&drop](uint32 spell)
+        {
+            if (!spell)
+                return;
+            for (uint32 s = sSpellMgr->GetFirstSpellInChain(spell); s; s = sSpellMgr->GetNextSpellInChain(s))
+                drop.insert(s);
+            drop.insert(spell);
+        };
+        for (uint32 i = 0; i < sTalentStore.GetNumRows(); ++i)
+        {
+            TalentEntry const* t = sTalentStore.LookupEntry(i);
+            if (!t)
+                continue;
+            TalentTabEntry const* tab = sTalentTabStore.LookupEntry(t->TalentTab);
+            if (!tab || !(tab->ClassMask & p->getClassMask()))
+                continue;
+            bool have = false;
+            for (uint32 r = 0; r < MAX_TALENT_RANK; ++r)
+                if (t->RankID[r] && p->HasTalent(t->RankID[r], spec))
+                    have = true;
+            if (have)
+                continue;
+            for (uint32 r = 0; r < MAX_TALENT_RANK; ++r)
+            {
+                uint32 sp = t->RankID[r];
+                if (!sp)
+                    continue;
+                addChain(sp);
+                if (SpellInfo const* info = sSpellMgr->GetSpellInfo(sp))
+                    for (uint8 e = 0; e < MAX_SPELL_EFFECTS; ++e)
+                        if (info->Effects[e].Effect == SPELL_EFFECT_LEARN_SPELL)
+                            addChain(info->Effects[e].TriggerSpell);
+            }
+        }
+        uint32 n = 0;
+        for (uint32 sp : drop)
+            if (p->HasSpell(sp))
+            {
+                p->removeSpell(sp, SPEC_MASK_ALL, false);
+                ++n;
+            }
+        return n;
+    }
+
+    // v113: Randomize() puts random gear into the bags (InitInventory: ICC 264-284 pieces on the light benches),
+    // EquipSeason replaces only the equipped items, and the bot's equip-upgrade logic then swapped the better bag
+    // pieces back on during round 1 (gear probe: ret with Glorenzelg 284 + ICC trinkets after round 1, season set
+    // in the bags). Destroys every weapon / armor item that is not equipped. Returns the count.
+    uint32 DestroyBagGear(Player* p)
+    {
+        uint32 n = 0;
+        auto zap = [&](uint8 bag, uint8 slot)
+        {
+            Item* it = p->GetItemByPos(bag, slot);
+            if (!it)
+                return;
+            ItemTemplate const* proto = it->GetTemplate();
+            if (proto && (proto->Class == ITEM_CLASS_WEAPON || proto->Class == ITEM_CLASS_ARMOR))
+            {
+                p->DestroyItem(bag, slot, true);
+                ++n;
+            }
+        };
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            zap(INVENTORY_SLOT_BAG_0, slot);
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* b = p->GetBagByPos(bag))
+                for (uint32 slot = 0; slot < b->GetBagSize(); ++slot)
+                    zap(bag, uint8(slot));
+        return n;
+    }
+
+    // Per-side AI switches of the pvp mask for one character (side 0 = A, 1 = B).
+    void ApplySide(ObjectGuid gd, int side)
+    {
+        int m = g.pvpMask;
+        BotTactics::SetPvpOverride(gd, m < 0 ? -1 : ((m & (side == 0 ? 1 : 2)) ? 1 : 0));        // "bt pvp"
+        PlayerbotAI::SetLegacyPvp(gd, m > 0 && (m & (side == 0 ? 4 : 8)));                       // legacy v22 AI
+        Brain::SetOverride(gd, m < 0 ? -1 : ((m & (side == 0 ? 16 : 32)) ? ((m & (side == 0 ? 256 : 512)) ? 2 : 1) : 0));
+    }
+
+    void PoolRelease(ObjectGuid gd)
+    {
+        for (size_t i = 0; i < g.poolOrder.size(); ++i)
+            if (g.poolOrder[i] == gd)
+                g.poolFree[i] = true;
+    }
+
+    // Takes a free pool character: strict = only the one at index `pref`, else the first free from `pref` on (wraps).
+    // Empty guid when none fits.
+    ObjectGuid PoolTake(size_t pref, ObjectGuid avoid, bool strict)
+    {
+        size_t n = g.poolOrder.size();
+        for (size_t k = 0; k < (strict ? size_t(1) : n); ++k)
+        {
+            size_t i = (pref + k) % n;
+            if (g.poolFree[i] && g.poolOrder[i] != avoid)
+            {
+                g.poolFree[i] = false;
+                return g.poolOrder[i];
+            }
+        }
+        return ObjectGuid::Empty;
+    }
+
+    // Round start (lane just claimed a round): fill the empty fighter slot(s) of the lane from the pool and set
+    // the side switches. strict: only the preferred characters (real rotation; concurrent lanes would otherwise just
+    // take back their own partner). Returns false when they are not free yet (lane waits; nothing is held meanwhile).
+    bool FillFromPool(uint32 l, bool strict)
+    {
+        Lane& L = g.lanes[l];
+        size_t n = g.poolOrder.size();
+        if (!n)
+            return true;
+        if (g.mirror)
+        {
+            if (L.guid[0].IsEmpty())
+                L.guid[0] = PoolTake((2 * l + L.done) % n, ObjectGuid::Empty, strict);
+            if (L.guid[1].IsEmpty())
+                L.guid[1] = PoolTake((2 * l + 1 + 3 * L.done) % n, L.guid[0], strict);
+            if (L.guid[0].IsEmpty() || L.guid[1].IsEmpty())
+            {
+                if (!L.guid[0].IsEmpty()) { PoolRelease(L.guid[0]); L.guid[0] = ObjectGuid::Empty; }
+                if (!L.guid[1].IsEmpty()) { PoolRelease(L.guid[1]); L.guid[1] = ObjectGuid::Empty; }
+                return false;
+            }
+            // side A to the one that was A less often (ties: alternate by the lane's rounds)
+            uint32 a0 = g.aRounds[L.guid[0].GetRawValue()], a1 = g.aRounds[L.guid[1].GetRawValue()];
+            if (a1 < a0 || (a1 == a0 && (L.done % 2) == 1))
+                std::swap(L.guid[0], L.guid[1]);
+            ++g.aRounds[L.guid[0].GetRawValue()];
+        }
+        else if (L.guid[1].IsEmpty())
+        {
+            L.guid[1] = PoolTake((l + L.done) % n, ObjectGuid::Empty, strict);
+            if (L.guid[1].IsEmpty())
+                return false;
+        }
+        g_lanes[l].raw[0] = L.guid[0].GetRawValue();
+        g_lanes[l].raw[1] = L.guid[1].GetRawValue();
+        ApplySide(L.guid[0], 0);
+        ApplySide(L.guid[1], 1);
+        return true;
+    }
+
+    // Round end: give the lane's rotating fighter(s) back to the pool.
+    void ReturnToPool(uint32 l)
+    {
+        Lane& L = g.lanes[l];
+        if (!g.rotate || g.poolOrder.empty())
+            return;
+        for (int s = (g.mirror ? 0 : 1); s < 2; ++s)
+        {
+            if (L.guid[s].IsEmpty())
+                continue;
+            PoolRelease(L.guid[s]);
+            L.guid[s] = ObjectGuid::Empty;
+            g_lanes[l].raw[s] = 0;
+        }
+    }
+
     // Stops the lane's duel, clears its hooks and logs its fighters out.
     void ReleaseLane(uint32 l)
     {
@@ -422,6 +605,21 @@ namespace
         {
             ReleaseLane(l);
             g.lanes[l].st = St::Idle;
+        }
+        // rotating fighters that sat in the pool (not in a lane) at the end
+        for (size_t i = 0; i < g.poolOrder.size(); ++i)
+        {
+            if (!g.poolFree[i])
+                continue;
+            ObjectGuid gd = g.poolOrder[i];
+            g.poolFree[i] = false;
+            if (Player* p = ObjectAccessor::FindConnectedPlayer(gd))
+                if (p->duel)
+                    p->DuelComplete(DUEL_INTERRUPTED);
+            BotTactics::SetPvpOverride(gd, -1);
+            PlayerbotAI::SetLegacyPvp(gd, false);
+            Brain::SetOverride(gd, -1);
+            sRandomPlayerbotMgr.LogoutPlayerBot(gd);
         }
         g.running = false;
     }
@@ -682,7 +880,9 @@ namespace
         ++L.done;
         L.claimed = false;
         Say("round " + std::to_string(g.round) + "/" + std::to_string(g.rounds) + " (" + LaneTag(l) + "): " + result +
-            " in " + std::to_string(durMs / 1000) + "s");
+            " in " + std::to_string(durMs / 1000) + "s" +
+            (g.rotate ? " [A " + std::to_string(L.guid[0].GetCounter()) + " vs B " + std::to_string(L.guid[1].GetCounter()) + "]" : ""));
+        ReturnToPool(l);
     }
 
     // One lane's state machine. prepBudget: only one lane runs the (heavy) Prep per world tick.
@@ -697,7 +897,8 @@ namespace
         Player* a = ObjectAccessor::FindConnectedPlayer(L.guid[0]);
         Player* b = ObjectAccessor::FindConnectedPlayer(L.guid[1]);
 
-        if (L.st != St::LoggingIn && (!a || !b))
+        bool slotOpen = L.guid[0].IsEmpty() || L.guid[1].IsEmpty(); // rotation: between rounds, fighter(s) in the pool
+        if (L.st != St::LoggingIn && !(L.st == St::Setup && slotOpen) && (!a || !b))
         {
             EndLane(l, "aborted: a fighter went offline");
             return;
@@ -744,6 +945,7 @@ namespace
                     if (PlayerbotAI* ai = GET_PLAYERBOT_AI(f[s]))
                         ai->ResetStrategies(false);
                     bool geared = ArenaRosterGear::EquipSeason(f[s], g.spec[s].tab, ArenaSeason(g.season));
+                    Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + ": " + BotTactics::NormalizeBenchFighter(f[s]));
                     Say(LaneTag(l) + ": " + std::string(f[s]->GetName()) + " (" + g.spec[s].Label() + ", premade " +
                         std::to_string(g.spec[s].premade) + " '" + BotTacticsPremade::Name(g.spec[s].cls, g.spec[s].premade) +
                         "') talents " + PvpLoadout::PointsText(f[s]) + " glyphs [" + PvpLoadout::GlyphText(f[s]) + "] level " +
@@ -772,6 +974,19 @@ namespace
                     }
                     ++g.claimed;
                     L.claimed = true;
+                }
+                if (slotOpen)
+                {
+                    // strict rotation first; after 30 s (preferred fighter held by an aborted lane) any free one
+                    if (!FillFromPool(l, L.stMs < 30000))
+                        break; // not free yet: try next tick (round stays claimed)
+                    a = ObjectAccessor::FindConnectedPlayer(L.guid[0]);
+                    b = ObjectAccessor::FindConnectedPlayer(L.guid[1]);
+                    if (!a || !b)
+                    {
+                        EndLane(l, "aborted: a pool fighter is offline");
+                        break;
+                    }
                 }
                 sh.ResetRound();
                 L.spread = false;
@@ -1353,6 +1568,25 @@ namespace
                 pairs += ", ";
             pairs += std::to_string(L.guid[0].GetCounter()) + "/" + std::to_string(L.guid[1].GetCounter());
         }
+        // v113 pairing rotation / mirror side swap (see BenchState::rotate)
+        g.rotate = sConfigMgr->GetOption<bool>("BotTactics.Bench.RotatePairs", true);
+        g.mirror = g.rotate && s[0].Label() == s[1].Label();
+        g.poolOrder.clear();
+        g.poolFree.clear();
+        g.aRounds.clear();
+        if (g.rotate)
+        {
+            for (uint32 l = 0; l < lanes; ++l)
+            {
+                if (g.mirror)
+                {
+                    g.poolOrder.push_back(pickA[l]);
+                    g.aRounds[pickA[l].GetRawValue()] = 1; // first round: lane l's A is side A
+                }
+                g.poolOrder.push_back(pickB[l]);
+            }
+            g.poolFree.assign(g.poolOrder.size(), false);
+        }
         g_laneCount = lanes;
         g.running = true;
         PvpTelemetry::RunStart("duel", g.csvPath);
@@ -1551,6 +1785,21 @@ public:
             g_lanes[fh / 2].stats[fh % 2].heal += gain;
     }
 };
+
+std::string BotTactics::NormalizeBenchFighter(Player* p)
+{
+    if (!p)
+        return "";
+    // same state on every bench and lane: no spells of foreign talents, no saved non-passive auras (trinket
+    // stacks, Forbearance, Hypothermia, mounts ... from earlier runs), no spare gear in the bags
+    uint32 purged = PurgeForeignTalentSpells(p);
+    p->RemoveAppliedAuras([](AuraApplication const* aurApp) { return !aurApp->GetBase()->IsPassive(); });
+    if (Pet* pet = p->GetPet())
+        pet->RemoveAppliedAuras([](AuraApplication const* aurApp) { return !aurApp->GetBase()->IsPassive(); });
+    uint32 bagGear = DestroyBagGear(p);
+    return "normalized: " + std::to_string(purged) + " foreign talent spell(s), " + std::to_string(bagGear) +
+           " spare gear item(s) removed";
+}
 
 bool BotTactics::DuelBenchRunning()
 {
