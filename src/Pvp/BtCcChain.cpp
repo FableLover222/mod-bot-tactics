@@ -11,6 +11,7 @@
 #include "CreatureAI.h"
 #include "GameTime.h"
 #include "GenericSpellActions.h"
+#include "PvpCastGate.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -398,6 +399,40 @@ namespace
         return best;
     }
 
+    // Own-CC window (2026-11-12, live: a warlock idled through his own Fear): a damage cast / cast bar at `t` that
+    // lands as our side's breakable control on `t` ends (castgate::DamageLandingMs + margin >= control left) is the
+    // precast, not a break. `castLeftMs` >= 0: a cast already running with that much cast time left.
+    bool PrecastLandsAfterCc(Player* bot, Unit* t, SpellInfo const* info, int32 castLeftMs = -1)
+    {
+        int32 const left = ai::pvp::castgate::TeamBreakableControlLeftMs(bot, t);
+        if (left <= 0 || info->IsAutoRepeatRangedSpell())
+            return false;
+        int32 landing = ai::pvp::castgate::DamageLandingMs(bot, t, info);
+        if (castLeftMs >= 0)
+        {
+            landing = castLeftMs;
+            if (info->Speed > 0.0f)
+                landing += int32(bot->GetDistance(t) / info->Speed * 1000.0f);
+        }
+        return landing + ai::pvp::castgate::OWN_CONTROL_LANDING_MARGIN_MS >= left;
+    }
+
+    // Something of ours still hits CC'd `u`: a melee swing, an auto-repeat shot or a damage cast landing early.
+    bool StillHits(Player* bot, Unit* u)
+    {
+        if (bot->GetVictim() == u && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+            return true;
+        if (Spell* sp = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL); sp && sp->m_targets.GetUnitTargetGUID() == u->GetGUID())
+            return true;
+        if (Spell* sp = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL); sp && sp->m_targets.GetUnitTargetGUID() == u->GetGUID() &&
+            IsDamageSpell(sp->GetSpellInfo()) && !PrecastLandsAfterCc(bot, u, sp->GetSpellInfo(), sp->GetCastTimeRemaining()))
+            return true;
+        if (Spell* sp = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL); sp && sp->m_targets.GetUnitTargetGUID() == u->GetGUID() &&
+            IsDamageSpell(sp->GetSpellInfo()))
+            return true;
+        return false;
+    }
+
     // Trigger -> action hand-over within one bot update (same map thread, same game-time ms).
     struct CachedDecision
     {
@@ -704,8 +739,11 @@ bool BtTargetInCcTrigger::IsActive()
 {
     if (!BtCcChain::ChainOn(bot))
         return false;
+    // Own-CC window (2026-11-12): with nobody else to hit, a victim in our breakable CC only needs action while
+    // something of ours still hits it (else the bot keeps it as its target and precasts / waits).
     Unit* v = bot->GetVictim();
-    if (v && BtCcChain::UnderBreakableCc(v))
+    if (v && BtCcChain::UnderBreakableCc(v) &&
+        (!ai::pvp::castgate::OwnControlWindowOn() || StillHits(bot, v) || AlternativeTarget(botAI, bot, v)))
         return true;
     if (Pet* pet = bot->GetPet())
         if (Unit* pv = pet->GetVictim())
@@ -732,11 +770,12 @@ bool BtLeaveCcTargetAction::Execute(Event /*event*/)
 
     if (ccd)
     {
-        // Stop a damage cast / auto shot already going at the CC'd unit.
-        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_AUTOREPEAT_SPELL})
+        // Stop a damage cast / auto shot already going at the CC'd unit - not a precast that lands as the CC ends.
+        for (CurrentSpellTypes type : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL, CURRENT_AUTOREPEAT_SPELL})
         {
             Spell* sp = bot->GetCurrentSpell(type);
-            if (sp && sp->m_targets.GetUnitTargetGUID() == ccd->GetGUID() && IsDamageSpell(sp->GetSpellInfo()))
+            if (sp && sp->m_targets.GetUnitTargetGUID() == ccd->GetGUID() && IsDamageSpell(sp->GetSpellInfo()) &&
+                !(type == CURRENT_GENERIC_SPELL && PrecastLandsAfterCc(bot, ccd, sp->GetSpellInfo(), sp->GetCastTimeRemaining())))
                 bot->InterruptSpell(type);
         }
         if (alt)
@@ -745,11 +784,18 @@ bool BtLeaveCcTargetAction::Execute(Event /*event*/)
             context->GetValue<Unit*>("current target")->Set(alt);
             bot->Attack(alt, bot->IsWithinMeleeRange(alt) || !PlayerbotAI::IsRanged(bot));
         }
-        else
+        else if (!ai::pvp::castgate::OwnControlWindowOn())
         {
             bot->AttackStop();
             if (cur == ccd)
                 context->GetValue<Unit*>("current target")->Set(nullptr);
+        }
+        else if (bot->GetVictim() == ccd && bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+        {
+            // Own-CC window (2026-11-12, live: a warlock idled through his own Fear): nobody else to hit - stop the
+            // swing only; the CC'd unit stays the "current target", so the bot precasts a nuke timed to the CC's
+            // end (BtNoDamageOnBreakableCcMultiplier) and uses the window for self-buffs / heals / mana meanwhile.
+            bot->Attack(ccd, false);
         }
     }
     if (petCcd)
@@ -783,6 +829,9 @@ float BtNoDamageOnBreakableCcMultiplier::GetValue(Action* action)
         uint32 id = BtPvp::SpellIdOf(botAI, cast->getSpell().c_str());
         SpellInfo const* info = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
         if (!info || !IsDamageSpell(info))
+            return 1.0f;
+        // Own-CC window (2026-11-12): the precast - a single-target nuke that lands as our CC on its target ends.
+        if (onCcd && !aoe && PrecastLandsAfterCc(bot, t, info))
             return 1.0f;
     }
     if (onCcd)
