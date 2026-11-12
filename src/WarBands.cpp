@@ -195,6 +195,8 @@ namespace
         uint32 maxLevelBonus = 8;  // hard cap 8 (owner rule: never more than 8 levels above the player)
         uint32 ilvlPerTier = 5;
         uint32 maxItemLevel = 0;  // empower gear ceiling never above this (0 = off; progression phase cap)
+        uint32 maxBandLevel = 79; // owner 2026-11-13: empower never raises a band above this (unless the prey is higher);
+                                  // the levels it would have added become extra gear ceiling instead
         uint32 deathTierLoss = 1;
         // safe hub (BotTactics.SafeHub.*; also drives playerbots' world-PvP target picks through ai::pvp::safehub)
         bool safeHubEnable = true;
@@ -355,6 +357,7 @@ namespace
         c.maxLevelBonus = std::min<uint32>(8, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxLevelBonus", 8));
         c.ilvlPerTier = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.IlvlPerTier", 5);
         c.maxItemLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxItemLevel", 0);
+        c.maxBandLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxBandLevel", 79);
         c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
         c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", true);
         c.safeHubRadius = std::clamp(sConfigMgr->GetOption<float>("BotTactics.SafeHub.Radius", 70.0f), 10.0f, 150.0f);
@@ -798,7 +801,20 @@ namespace
     // Level a band hunting `t` (tier `tier`) is raised to.
     uint8 TierTargetLevel(Player* t, uint32 tier)
     {
-        return uint8(std::min<uint32>(t->GetLevel() + TierLevelBonus(tier), MaxBotLevel()));
+        uint32 lvl = std::min<uint32>(t->GetLevel() + TierLevelBonus(tier), MaxBotLevel());
+        if (cfg.maxBandLevel)
+            lvl = std::min<uint32>(lvl, std::max<uint32>(cfg.maxBandLevel, t->GetLevel()));
+        return uint8(lvl);
+    }
+
+    // Gear tiers for the empower ceiling: the notoriety tier plus every level the band cap took away
+    // (each lost level becomes one more IlvlPerTier step; the MaxItemLevel ceiling still applies).
+    uint32 TierGearTiers(Player* t, uint32 tier)
+    {
+        uint32 wanted = t->GetLevel() + TierLevelBonus(tier);
+        uint32 got = TierTargetLevel(t, tier);
+        uint32 lost = wanted > got ? wanted - got : 0;
+        return tier + (cfg.levelPerTier ? lost / cfg.levelPerTier : lost);
     }
 
     // The player got away alive from an engaged band.
@@ -2280,7 +2296,7 @@ namespace
                 if (tier && !b.empowered.count(g))
                 {
                     b.empowered.insert(g);
-                    g_empowerQueue.push_back({b.id, g, targetLevel, tier});
+                    g_empowerQueue.push_back({b.id, g, targetLevel, TierGearTiers(t, tier)});
                     ++queued;
                 }
             }
@@ -2302,7 +2318,7 @@ namespace
                      "[Warband] notoriety: #{} empowering {} member(s) for {} (tier {}): level {} (+{} over the player), "
                      "ilvl ceiling +{}",
                      b.id, queued, t->GetName(), tier, uint32(targetLevel), int32(targetLevel) - int32(t->GetLevel()),
-                     tier * cfg.ilvlPerTier);
+                     TierGearTiers(t, tier) * cfg.ilvlPerTier);
     }
 
     void CommitBand(Band& b, Player* leader, Band& o)
