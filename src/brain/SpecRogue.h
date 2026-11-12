@@ -602,8 +602,14 @@ namespace BrainImpl
         switch (tree)
         {
             case RogueTree::Assa:
-                if (RogueDagger(bot, OFF_ATTACK) && dagger && Cast(c, t, RG_MUTILATE, "mutilate"))
-                    return true;
+                if (RogueDagger(bot, OFF_ATTACK) && dagger && Rank(c, RG_MUTILATE))
+                {
+                    if (Cast(c, t, RG_MUTILATE, "mutilate"))
+                        return true;
+                    // mv3: pool for Mutilate (60 energy, 2-3 points) - no Sinister Strike at 45-59 energy (mv3 Assa vs
+                    // Arms world: 145 Sinister Strikes vs 40 Mutilates in the lost rounds)
+                    return false;
+                }
                 break;
             case RogueTree::Sub:
             {

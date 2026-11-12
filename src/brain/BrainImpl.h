@@ -69,6 +69,7 @@ namespace BrainImpl
         {CLASS_SHAMAN, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_SHAMAN_ENH},
         {CLASS_WARRIOR, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_WARRIOR_FURY},
         {CLASS_DEATH_KNIGHT, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_DK_FROST},
+        {CLASS_ROGUE, 0, Role::Melee, 2, nullptr, nullptr, &SPEC_ROGUE_ASSA},
     };
 
     SpecDef const* FindSpec(uint8 cls, uint8 tab)
