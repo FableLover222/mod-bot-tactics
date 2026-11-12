@@ -30,6 +30,7 @@
 #include "brain/SpecDkUnholy.h"
 #include "brain/SpecPaladinRet.h"
 #include "brain/SpecRogue.h"
+#include "brain/SpecDruidFeral.h"
 
 namespace BrainImpl
 {
@@ -61,6 +62,7 @@ namespace BrainImpl
         {CLASS_DEATH_KNIGHT, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_DK_UNHOLY},
         {CLASS_PALADIN, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_PALADIN_RET},
         {CLASS_ROGUE, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_ROGUE_SUB},
+        {CLASS_DRUID, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_DRUID_FERAL},
     };
 
     SpecDef const* FindSpec(uint8 cls, uint8 tab)
