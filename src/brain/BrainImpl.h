@@ -504,7 +504,11 @@ namespace BrainImpl
 
         // duel area guard: knocked / charged / kited past br + 6 yd (flee countdown starts at 50) - walk back in
         // first; instant casts still go out from the role tick below only once we are inside again
-        if (c.bounded && bot->GetDistance2d(c.bx, c.by) > c.br + 6.0f && !Rooted(bot))
+        // mv7: once the countdown runs, the core cancels it only within 40 yd of the flag - walk back to there, not just to
+        // br + 6 (Blood DK feared past 50 by a priest kiting at 41 yd: back to 42, chased on at 41, "fled" 10 s later)
+        float flagD = bot->GetDistance2d(c.bx, c.by);
+        bool outOfBounds = bot->duel && bot->duel->OutOfBoundsTime && flagD > 37.0f;
+        if (c.bounded && (flagD > c.br + 6.0f || outOfBounds) && !Rooted(bot))
         {
             float a = std::atan2(bot->GetPositionY() - c.by, bot->GetPositionX() - c.bx);
             float x = c.bx + std::cos(a) * (c.br - 10.0f), y = c.by + std::sin(a) * (c.br - 10.0f), z = bot->GetPositionZ();
