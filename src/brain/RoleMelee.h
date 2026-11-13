@@ -105,6 +105,12 @@ namespace BrainImpl
         uint32 form = c.bot->GetShapeshiftForm();
         if (form && (si->Stances & (1u << (form - 1))))
             return true;
+        // an aura lifts the stance requirement (Warbringer: Charge / Intercept / Intervene in any stance) - no swap, the
+        // same check as Spell::CheckCast (mv11 Prot vs MM world: a battle / berserker swap per gap closer clamped rage
+        // to ~10 for the whole fight)
+        for (AuraEffect const* eff : c.bot->GetAuraEffectsByType(SPELL_AURA_MOD_IGNORE_SHAPESHIFT))
+            if (eff->IsAffectedOnSpell(si))
+                return true;
         if (c.now - c.s->lastStanceMs < 1200)
             return false;
         struct
