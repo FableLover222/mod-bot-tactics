@@ -1,0 +1,785 @@
+/*
+ * mod-bot-tactics - PvP brain: mage = RANGED role + KIT_MAGE + these hooks. This file holds the mage layer shared by
+ * the three trees (reflexes in Maintain: cast hold / fake cast, Ice Block, Cold Snap, Blink, Frost Nova, Deep Freeze,
+ * water elemental Freeze, Polymorph, Evocation, Spellsteal, Mirror Image, Ice Barrier, armor) and the Frost rotation.
+ * SpecMageFire.h / SpecMageArcane.h add their rotations on top.
+ *
+ * The ranged layer is the hunter model (kite and fire instants on the move, stand once the gap is open). A mage's
+ * damage is cast-time, so the spec decides itself when a cast can finish: no ready interrupt in reach and no free
+ * melee arriving before the cast ends (MageCastOk). A cast in flight holds the position while it still finishes
+ * before the melee arrives, and is cancelled when an interrupt comes into reach - except a cast of the bait school
+ * (the fake cast: Frost baits with Fireball, Fire / Arcane with Frostbolt; a kick then locks the school we do not need).
+ */
+
+namespace BrainImpl
+{
+    enum : uint32
+    {
+        M_FROSTBOLT = 116, M_ICELANCE = 30455, M_NOVA = 122, M_BLINK = 1953, M_POLY = 118, M_CS = 2139,
+        M_ICEBLOCK = 45438, M_COLDSNAP = 11958, M_DEEPFREEZE = 44572, M_BARRIER = 11426, M_STEAL = 30449,
+        M_MIRROR = 55342, M_EVOC = 12051, M_VEINS = 12472, M_ELEMENTAL = 31687, M_PET_FREEZE = 33395, M_CONE = 120,
+        M_FIREBLAST = 2136, M_FIREBALL = 133, M_FFB = 44614, M_PYRO = 11366, M_LIVINGBOMB = 44457, M_DRAGONS = 31661,
+        M_BLASTWAVE = 11113, M_COMBUST = 11129, M_SCORCH = 2948, M_ABLAST = 30451, M_AMISSILES = 5143,
+        M_ABARRAGE = 44425, M_APOWER = 12042, M_POM = 12043, M_SLOW = 31589, M_MAGEARMOR = 6117,
+        M_MOLTEN = 30482, M_ICEARMOR = 7302, M_FROSTARMOR = 168, M_REMOVECURSE = 475, M_FROSTWARD = 6143, M_FIREWARD = 543,
+        // auras
+        MA_FOF = 44544, MA_FOF2 = 74396, MA_BRAINFREEZE = 57761, MA_HOTSTREAK = 48108, MA_BARRAGE = 44401,
+        MA_HYPOTHERMIA = 41425, MA_AB_STACK = 36032, MA_WATER_ELEMENTAL = 510
+    };
+
+    Kit MakeMageKit()
+    {
+        Kit k;
+        k.interrupt[0] = M_CS;
+        k.ccHealer[0] = M_POLY;
+        // burst (Icy Veins / Combustion / Arcane Power) goes out from MageReflexes, not the ranged layer: it is held
+        // while an enemy that can steal / purge it is free (casters9: a pre-fight Icy Veins stolen by the old mage at 5 s)
+        return k;
+    }
+    Kit const KIT_MAGE_FROST = MakeMageKit();
+
+    // per-bot mage memory (the shared BotState stays untouched)
+    struct MageMem
+    {
+        uint32 baitMs = 0;
+        uint32 polyMs = 0;
+        uint32 blinkMs = 0;
+        uint32 freezeMs = 0;
+        uint32 evocMs = 0;
+        uint32 stealMs = 0;
+        uint32 summonMs = 0;
+    };
+    std::mutex g_mageLock;
+    std::unordered_map<uint64, MageMem> g_mage;
+
+    // The cast u is still casting: a finished cast of a projectile spell (Frostbolt, Shadow Bolt ...) stays in the
+    // generic slot as SPELL_STATE_DELAYED while it flies - that is not a cast to hold or cancel (cancelling it deletes
+    // the bolt in the air), and the next cast may start (casters11: 850 ms idle after every Frostbolt, old AI 140 ms)
+    Spell* CastingNow(Unit* u)
+    {
+        Spell* sp = u->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return sp && sp->getState() != SPELL_STATE_DELAYED ? sp : nullptr;
+    }
+
+    MageMem& MageOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_mageLock);
+        return g_mage[c.bot->GetGUID().GetRawValue()];
+    }
+
+    uint32 CastMsOf(Ctx& c, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        if (!id)
+            return 0;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (!si)
+            return 0;
+        if (si->IsChanneled())
+            return uint32(std::max<int32>(0, si->GetDuration()));
+        return si->CalcCastTime(c.bot);
+    }
+
+    bool InstantNow(Ctx& c, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        return si && !si->IsChanneled() && si->CalcCastTime(c.bot) <= 0;
+    }
+
+    // remaining ms of the longest root on u
+    int32 RootLeft(Unit* u)
+    {
+        int32 best = 0;
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            if (kv.second->IsPositive())
+                continue;
+            Aura const* a = kv.second->GetBase();
+            if (a->GetSpellInfo()->HasAura(SPELL_AURA_MOD_ROOT))
+                best = std::max(best, a->GetDuration());
+        }
+        return best;
+    }
+
+    // Seconds until the first enemy melee can hit us (control left + run time; a ready gap closer in its range = now).
+    float MeleeEta(Ctx& c)
+    {
+        Player* bot = c.bot;
+        float best = 99.0f;
+        for (Player* e : c.enemies)
+        {
+            if (!IsMeleeP(e) || InBreakableCc(e))
+                continue;
+            float hold = float(std::max(HardCcLeft(e), Rooted(e) ? RootLeft(e) : 0)) / 1000.0f;
+            float d = std::max(0.0f, Dist(bot, e) - 5.0f);
+            float sp = std::max(1.0f, 7.0f * e->GetSpeedRate(MOVE_RUN));
+            float t = hold + d / sp;
+            if (!Rooted(e) && hold <= 0.0f)
+                for (GapCloserInfo const& g : ENEMY_GAPCLOSERS)
+                {
+                    float de = Dist(e, bot);
+                    if (e->getClass() == g.cls && de >= g.minR && de <= g.maxR && e->HasSpell(g.spell) &&
+                        e->GetSpellCooldownDelay(g.spell) == 0)
+                        t = std::min(t, 0.4f);
+                }
+            best = std::min(best, t);
+        }
+        return best;
+    }
+
+    // a cast of castMs can finish: no interrupt reaches us in time, no melee arrives before it ends (rooted ourselves:
+    // we cannot run anyway)
+    // An interrupt we can play around: a kicker in melee reach (or about to be). A ranged interrupt (Counterspell,
+    // Silencing Shot, Spell Lock from 30 yd) cannot be dodged by holding the cast - holding only costs the damage
+    // (v2 vs MM hunter: 70 Frostbolts in 32 duels, 2-30; the old AI casts through and went 6-26).
+    Player* KickThreat(Ctx& c, uint32 castMs)
+    {
+        Player* thr = InterruptThreat(c, castMs);
+        return thr && Dist(c.bot, thr) <= 10.0f ? thr : nullptr;
+    }
+
+    bool MageCastOk(Ctx& c, uint32 castMs)
+    {
+        if (KickThreat(c, castMs + 200))
+            return false;
+        return Rooted(c.bot) || MeleeEta(c) > float(castMs) / 1000.0f + 0.3f;
+    }
+
+    bool MageFrozen(Ctx& c, Unit* t)
+    {
+        return t->HasAuraState(AURA_STATE_FROZEN) || c.bot->HasAura(MA_FOF) || c.bot->HasAura(MA_FOF2);
+    }
+
+    // the target is really frozen (not only Fingers of Frost)
+    bool TargetFrozen(Unit* t) { return t->HasAuraState(AURA_STATE_FROZEN); }
+
+    // Range keeper for cast-time spells: the ranged layer walks in only beyond 33 yd, mage spells reach 30 (35 with
+    // Arctic Reach / Flame Throwing). Returns true when it moved.
+    bool MageToRange(Ctx& c, Unit* t, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si)
+            return false;
+        float maxR = si->GetMaxRange(false, c.bot);
+        if (Dist(c.bot, t) > maxR - 1.0f || !Los(c.bot, t))
+        {
+            MoveTo(c, t->GetPositionX(), t->GetPositionY(), t->GetPositionZ(), "to spell range");
+            return true;
+        }
+        return false;
+    }
+
+    // Blink away from `from` (it goes forward: we turn our back to it). Duel area: the facing whose landing stays inside.
+    bool MageBlinkAway(Ctx& c, Unit* from, char const* why)
+    {
+        Player* bot = c.bot;
+        uint32 id = Rank(c, M_BLINK);
+        if (!id || !Ready(c, id))
+            return false;
+        float f = 0.0f;
+        if (from)
+        {
+            if (!LeapFacing(c, from, f))
+                return false;
+            f = Position::NormalizeOrientation(f + float(M_PI));
+        }
+        else
+            f = bot->GetOrientation();
+        if (MovingNow(bot))
+            StopMove(c);
+        bot->SetOrientation(f);
+        bot->SetFacingTo(f);
+        if (Cast(c, bot, M_BLINK, why, true))
+        {
+            MageOf(c).blinkMs = c.now;
+            c.s->kiteUntil = c.now + 1500;
+            return true;
+        }
+        return false;
+    }
+
+    // enemies (not controlled) hitting / casting at u
+    int AttackersOf(Ctx& c, Unit* u)
+    {
+        int n = 0;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == u || (e->GetTarget() == u->GetGUID() && !IsMeleeP(e))))
+                ++n;
+        return n;
+    }
+
+    // Hook for a hard-controlled caster (called from BrainImpl::Hook's Controlled branch, before BreakCc): a mage
+    // stunned with an enemy on it Blinks out (Blink is usable while stunned and removes the stun). true = acted.
+    bool CasterWhileControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_MAGE || !bot->HasAuraType(SPELL_AURA_MOD_STUN) || bot->HasAura(M_ICEBLOCK))
+            return false;
+        if (HardCcLeft(bot) < 1500 || c.now - MageOf(c).blinkMs < 1000)
+            return false;
+        Player* threat = MeleeOn(c, bot, 8.0f);
+        if (!threat && AttackersOf(c, bot) == 0)
+            return false;
+        return MageBlinkAway(c, threat, "blink (out of stun)");
+    }
+
+    // a ward (Frost / Fire Ward, any rank) of the given rank-1 id up on u
+    bool HasWard(Unit* u, uint32 first)
+    {
+        for (auto const& kv : u->GetAppliedAuras())
+            if (kv.second->IsPositive() && sSpellMgr->GetFirstSpellInChain(kv.first) == first)
+                return true;
+        return false;
+    }
+
+    bool MageArmorUp(Player* bot)
+    {
+        for (uint32 a : {M_MAGEARMOR, M_MOLTEN, M_ICEARMOR, M_FROSTARMOR})
+        {
+            uint32 last = sSpellMgr->GetLastSpellInChain(a);
+            for (uint32 id = last ? last : a, guard = 0; id && guard < 12; ++guard)
+            {
+                if (bot->HasAura(id))
+                    return true;
+                uint32 prev = sSpellMgr->GetPrevSpellInChain(id);
+                if (!prev || prev == id)
+                    break;
+                id = prev;
+            }
+        }
+        return false;
+    }
+
+    // Spellsteal: the buffs worth a GCD and the mana (freedom / protection / burst / healing / mana)
+    // Spellsteal / Purge / Devour Magic take a random stealable buff: worth it only when the valuable ones are at least
+    // half of the target's stealable buffs (v6: 5 steals per mirror duel, each took Arcane Intellect / armor / ward
+    // while Icy Veins stayed up)
+    bool StealWorth(Unit* e)
+    {
+        int worth = 0, all = 0;
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            if (!kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel != DISPEL_MAGIC || (si->AttributesEx4 & SPELL_ATTR4_CANNOT_BE_STOLEN))
+                continue;
+            ++all;
+            if (kv.second->GetBase()->GetDuration() < 3000 && kv.second->GetBase()->GetDuration() >= 0)
+                continue;
+            uint32 f = sSpellMgr->GetFirstSpellInChain(si->Id);
+            switch (f)
+            {
+                case 1044:   // Hand of Freedom
+                case 1022:   // Hand of Protection
+                case 6940:   // Hand of Sacrifice
+                case 53601:  // Sacred Shield
+                case 54428:  // Divine Plea
+                case 31884:  // Avenging Wrath
+                case 29166:  // Innervate
+                case 10060:  // Power Infusion
+                case 12472:  // Icy Veins
+                case 12042:  // Arcane Power
+                case 974:    // Earth Shield
+                case 16188:  // Nature's Swiftness (shaman)
+                case 17116:  // Nature's Swiftness (druid)
+                    ++worth;
+                    break;
+                // absorbs only in the kill window (casters13p mirror timeouts: the old mage sat at 19% for 70 s
+                // behind Ice Barrier / Mana Shield / Frost Ward recasts, our Frostbolts did 0 damage)
+                case 11426:  // Ice Barrier
+                case 1463:   // Mana Shield
+                case 17:     // Power Word: Shield
+                case 6143:   // Frost Ward
+                case 543:    // Fire Ward
+                    if (e->GetHealthPct() < 40.0f)
+                        ++worth;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return worth > 0 && worth * 2 >= all;
+    }
+
+    // An enemy that would take a burst buff off us (Spellsteal / Purge / Dispel Magic) is free and has mana for it
+    bool BuffStealerUp(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || Dist(c.bot, e) > 36.0f || ManaPct(e) < 15.0f)
+                continue;
+            if ((e->getClass() == CLASS_MAGE && e->HasSpell(M_STEAL)) ||
+                (e->getClass() == CLASS_SHAMAN && (e->HasSpell(370) || e->HasSpell(8012))) ||
+                (e->getClass() == CLASS_PRIEST && (e->HasSpell(527) || e->HasSpell(988))))
+                return true;
+        }
+        return false;
+    }
+
+    // Interrupt reflex of the caster specs on top of the layer's (which takes only healer casts, CC and long casts): any
+    // heal (a Shadow priest's Flash Heal), and in a duel any cast of a caster (a lockout of its school stops its damage).
+    // casters9: Frost vs Shadow priest landed 14 Counterspells in 16 duels (11-5); the old Frost 28 (16-0).
+    bool CasterKick(Ctx& c, uint32 spell, char const* what)
+    {
+        uint32 id = Rank(c, spell);
+        if (!id || !Ready(c, id))
+            return false;
+        bool duel = c.enemies.size() == 1;
+        for (Player* e : c.enemies)
+        {
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp)
+                sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (!sp || InBreakableCc(e))
+                continue;
+            SpellInfo const* esi = sp->GetSpellInfo();
+            bool channel = esi->IsChanneled();
+            if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 250))
+                continue;
+            bool heal = esi->IsPositive();
+            if (!heal && !(duel && !IsMeleeP(e) && e->getClass() != CLASS_HUNTER))
+                continue;
+            if (Cast(c, e, spell, what, true))
+                return true;
+        }
+        return false;
+    }
+
+    bool MageKick(Ctx& c, Player*, Player*, float) { return CasterKick(c, M_CS, "counterspell (cast)"); }
+
+    // Flavor of the mage reflexes per tree
+    struct MageFlavor
+    {
+        uint32 mainSchool;   // the school we deal damage with (a kick there costs us)
+        uint32 baitSpell;    // cast of another school, started as the fake cast
+        uint32 armorMelee;   // armor vs a team with melee
+        uint32 armorCaster;  // armor otherwise
+    };
+
+    // Shared mage reflexes, run as the ranged layer's Maintain hook every tick (also while casting). true = done
+    // for this tick (used the GCD, or a cast in flight that should go on).
+    bool MageReflexes(Ctx& c, Player* tgt, Player* onMe, float mana, MageFlavor const& fl)
+    {
+        Player* bot = c.bot;
+        MageMem& m = MageOf(c);
+        float hp = Hp(bot);
+        bool iceBlock = bot->HasAura(M_ICEBLOCK);
+        int attackers = 0;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == bot || (e->GetTarget() == bot->GetGUID() && !IsMeleeP(e))))
+                ++attackers;
+        bool attacked = attackers > 0 || onMe;
+
+        // Ice Block: hold it while something still hits us and it has time left; cancel it once the melee is
+        // controlled / gone and a few seconds passed (cooldowns ticked), or at its last half second
+        if (iceBlock)
+        {
+            Aura* ib = bot->GetAura(M_ICEBLOCK);
+            int32 left = ib ? ib->GetDuration() : 0;
+            Player* closeBy = MeleeOn(c, bot, 10.0f);
+            if (ib && left < 8000 && !closeBy && attackers == 0)
+            {
+                bot->RemoveAura(M_ICEBLOCK);
+                Act(c, "cancel ice block (safe)");
+            }
+            else
+                return true;
+        }
+
+        // cast in flight ------------------------------------------------------------------------------
+        if (Spell* cs = CastingNow(bot))
+        {
+            int32 left = cs->GetCastTimeRemaining();
+            bool bait = cs->GetSpellInfo()->GetSchoolMask() != fl.mainSchool && cs->GetSpellInfo()->Id != Rank(c, M_POLY);
+            if (!bait && left > 200 && KickThreat(c, uint32(left)))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (interrupt threat)");
+            }
+            else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
+            {
+                // emergencies stay possible (Ice Block interrupts our own cast)
+                if (hp < 20.0f && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
+                    return true;
+                return true;  // it lands before the melee: keep standing
+            }
+            else
+            {
+                // the melee arrives first: drop it now so Nova / Blink / the kite can go out this tick
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (melee arrives)");
+            }
+        }
+        if (Spell* ch = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        {
+            uint32 cid = ch->GetSpellInfo()->Id;
+            bool evoc = sSpellMgr->GetFirstSpellInChain(cid) == M_EVOC;
+            if ((evoc && (MeleeEta(c) < 1.0f || InterruptThreat(c, 800))) ||
+                (!evoc && (MeleeEta(c) < 0.6f || InterruptThreat(c, 600))))
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, evoc ? "cancel evocation (threat)" : "cancel channel (threat)");
+            }
+            else
+                return true;
+        }
+
+        // emergencies (off the GCD / instant) ---------------------------------------------------------------
+        if (hp < 22.0f && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)"))
+            return true;
+        // Cold Snap: the frost cooldowns are spent and we are pressed (Nova + Barrier down), or Ice Block is needed
+        // again after Hypothermia ended
+        uint32 nova = Rank(c, M_NOVA), barrier = Rank(c, M_BARRIER), block = Rank(c, M_ICEBLOCK);
+        if (Rank(c, M_COLDSNAP) && Ready(c, Rank(c, M_COLDSNAP)))
+        {
+            bool spent = OnCd(bot, nova) && (!barrier || OnCd(bot, barrier)) && (onMe || hp < 50.0f);
+            bool blockAgain = block && OnCd(bot, block) && !bot->HasAura(MA_HYPOTHERMIA) && hp < 35.0f && attacked;
+            if ((spent || blockAgain) && Cast(c, bot, M_COLDSNAP, blockAgain ? "cold snap (ice block)" : "cold snap (frost cds)"))
+                return true;
+        }
+        RacialSustain(c, attacked);
+
+        // Blink out of roots (a root is not a hard control: the role tick runs), and away from a free melee once
+        // Frost Nova is spent
+        if (Rooted(bot) && !Controlled(bot) && c.now - m.blinkMs > 1000)
+        {
+            Player* threat = MeleeOn(c, bot, 12.0f);
+            if ((threat || (attacked && hp < 60.0f)) && MageBlinkAway(c, threat ? threat : onMe, "blink (out of root)"))
+                return true;
+        }
+
+        // Frost Nova: any free enemy within its radius - a melee for the kite, a caster for the shatter combo (not one in
+        // our breakable CC: the damage breaks it)
+        Player* closeMelee = nullptr;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && !Rooted(e) && !InBreakableCc(e) && Dist(bot, e) <= 9.0f &&
+                (!closeMelee || Dist(bot, e) < Dist(bot, closeMelee)))
+                closeMelee = e;
+        if (closeMelee && !closeMelee->HasAura(A_HOF) && !closeMelee->HasAura(A_BLADESTORM) && !PhysImmune(closeMelee) && BtPvp::DrAllows(closeMelee, nova) &&
+            Cast(c, bot, M_NOVA, "frost nova"))
+        {
+            c.s->kiteUntil = c.now + 1500;
+            return true;
+        }
+        // water elemental Freeze on a free melee near us when Nova is down
+        if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500)
+            if (Pet* pet = bot->GetPet())
+                if (pet->IsAlive() && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
+                    pet->GetDistance(closeMelee) < 29.0f && pet->IsWithinLOSInMap(closeMelee) &&
+                    BtPvp::DrAllows(closeMelee, nova))
+                {
+                    m.freezeMs = c.now;
+                    if (pet->CastSpell(closeMelee->GetPositionX(), closeMelee->GetPositionY(), closeMelee->GetPositionZ(),
+                                       M_PET_FREEZE, false) == SPELL_CAST_OK)
+                    {
+                        Act(c, "elemental freeze");
+                        c.s->kiteUntil = c.now + 1500;
+                    }
+                }
+        // Blink away from a free melee on us when Nova is down (not right after a Nova / another Blink)
+        if (onMe && !Rooted(bot) && Dist(bot, onMe) <= 6.0f && !Controlled(onMe) && !Rooted(onMe) && OnCd(bot, nova) &&
+            c.now - m.blinkMs > 3000 && (hp < 85.0f || Slowed(bot)) && MageBlinkAway(c, onMe, "blink (melee on us)"))
+            return true;
+
+        // Deep Freeze: a frozen melee whose root is about to end / on a frozen kill target in the kill window
+        if (Rank(c, M_DEEPFREEZE))
+            for (Player* e : c.enemies)
+            {
+                if (!TargetFrozen(e) || InBreakableCc(e) || DamageImmune(e))
+                    continue;
+                bool meleeNear = IsMeleeP(e) && Dist(bot, e) <= 12.0f && RootLeft(e) < 3000;
+                bool killWin = e == tgt && Hp(e) < 45.0f;
+                if ((meleeNear || killWin) && BtPvp::DrAllows(e, Rank(c, M_DEEPFREEZE)) &&
+                    Cast(c, e, M_DEEPFREEZE, meleeNear ? "deep freeze (frozen melee)" : "deep freeze (kill window)"))
+                    return true;
+            }
+
+        // Mirror Image: pressed (two on us, or low with an attacker) - the images pull targets / damage
+        if (attacked && (attackers >= 2 || hp < 55.0f) && Cast(c, bot, M_MIRROR, "mirror image"))
+            return true;
+        // Ice Barrier: up whenever attacked (and before the fight's first hit)
+        if (barrier && !bot->HasAura(barrier) && (attacked || hp < 95.0f || MeleeEta(c) < 4.0f) &&
+            Cast(c, bot, M_BARRIER, "ice barrier"))
+            return true;
+
+        // Peel for our healer: Polymorph the melee on it when the healer is low (DR, no DoT on it)
+        if (c.healer && c.healer != bot)
+            if (Player* oh = MeleeOn(c, c.healer, 6.0f))
+                if (Hp(c.healer) < 50.0f && !InBreakableCc(oh) && !BtPvp::HasDamageOverTime(oh) &&
+                    BtPvp::DrAllows(oh, Rank(c, M_POLY)) && MageCastOk(c, CastMsOf(c, M_POLY)) &&
+                    Cast(c, oh, M_POLY, "polymorph (peel for healer)"))
+                {
+                    m.polyMs = c.now;
+                    return true;
+                }
+
+        // Polymorph ------------------------------------------------------------------------------------------
+        uint32 polyMs = CastMsOf(c, M_POLY);
+        if (Rank(c, M_POLY) && c.now - m.polyMs > 2000 && MageCastOk(c, polyMs))
+        {
+            Player* polyT = nullptr;
+            char const* why = nullptr;
+            if (c.enemies.size() >= 2)
+            {
+                // team fight: the enemy healer (or the other enemy) while the kill target is low
+                for (Player* e : c.enemies)
+                    if (e != tgt && tgt && Hp(tgt) < 50.0f && (IsHealerP(e) || !polyT))
+                    {
+                        polyT = e;
+                        why = "polymorph (kill window)";
+                    }
+            }
+            else if (c.enemies.size() == 1)
+            {
+                // duel: buy time to reset - out of mana (then Evocation), or low with our tools down
+                Player* e = c.enemies[0];
+                // never against a healer: Polymorph heals its target fast and the healer tops up meanwhile (v2: 36
+                // polys in 40 duels vs Disc, 27 draws)
+                // (Polymorph heals its target: never on a low one - v5 healed a 5% warrior to full and timed out)
+                bool oom = !IsHealerP(e) && Hp(e) > 60.0f && mana < 25.0f && Rank(c, M_EVOC) && !OnCd(bot, Rank(c, M_EVOC));
+                bool reset = !IsHealerP(e) && hp < 40.0f && Hp(e) > 70.0f && OnCd(bot, nova);
+                if ((oom || reset) && (Dist(bot, e) > 8.0f || Controlled(e) || Rooted(e)))
+                {
+                    polyT = e;
+                    why = oom ? "polymorph (evocation)" : "polymorph (reset)";
+                }
+            }
+            if (polyT && !InBreakableCc(polyT) && !Controlled(polyT) && !BtPvp::HasDamageOverTime(polyT) &&
+                BtPvp::DrAllows(polyT, Rank(c, M_POLY)) && Dist(bot, polyT) < 30.0f && Los(bot, polyT) &&
+                Cast(c, polyT, M_POLY, why))
+            {
+                m.polyMs = c.now;
+                return true;
+            }
+        }
+
+        // Burst when the target is in reach and nobody can steal / purge it right now (off the GCD)
+        if (!onMe && !Rooted(bot) && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) && Dist(bot, tgt) <= 30.0f &&
+            Los(bot, tgt) && !BuffStealerUp(c))
+            for (uint32 b : {M_VEINS, M_COMBUST, M_APOWER})
+                if (Rank(c, b) && !bot->HasAura(Rank(c, b)) &&
+                    Cast(c, bot, b, b == M_VEINS ? "icy veins" : (b == M_COMBUST ? "combustion" : "arcane power"), true))
+                    break;
+        // Mirror Image as damage vs a ranged target (the old mage opens with it: its images out-damaged our Frostbolts
+        // into Ice Barrier in the mirror, casters9 0-9 with 7 draws); vs a melee it stays a defensive
+        if (!onMe && tgt && !IsMeleeP(tgt) && !InBreakableCc(tgt) && !DamageImmune(tgt) && Dist(bot, tgt) <= 30.0f &&
+            Los(bot, tgt) && Cast(c, bot, M_MIRROR, "mirror image (offense)"))
+            return true;
+
+        // mana gem (off the GCD)
+        if (mana < 45.0f)
+            for (uint32 entry : {33312u, 22044u, 8008u, 8007u, 5513u, 5514u})
+                if (Item* gem = bot->GetItemByEntry(entry))
+                {
+                    _Spell const& gs = gem->GetTemplate()->Spells[0];
+                    if (gs.SpellId > 0 && !bot->HasSpellCooldown(gs.SpellId) &&
+                        bot->CastSpell(bot, gs.SpellId, false, gem) == SPELL_CAST_OK)
+                        Act(c, "mana gem");
+                    break;
+                }
+
+        // Evocation: low mana (glyphed: also health) while nothing can reach / interrupt us for a while
+        uint32 evoc = Rank(c, M_EVOC);
+        if (evoc && (mana < 22.0f || (hp < 40.0f && mana < 60.0f)) && !OnCd(bot, evoc) && MeleeEta(c) > 4.0f &&
+            !InterruptThreat(c, 4000) && Cast(c, bot, M_EVOC, "evocation"))
+        {
+            m.evocMs = c.now;
+            return true;
+        }
+
+        // Frost / Fire Ward vs an enemy caster of that school on us (shared cooldown)
+        if (!onMe)
+            for (Player* e : c.enemies)
+            {
+                if (IsMeleeP(e) && e->getClass() != CLASS_DEATH_KNIGHT)
+                    continue;
+                uint8 tab = AiFactory::GetPlayerSpecTab(e);
+                bool frost = (e->getClass() == CLASS_MAGE && tab == 2) || e->getClass() == CLASS_DEATH_KNIGHT;
+                bool fire = (e->getClass() == CLASS_MAGE && tab == 1) || (e->getClass() == CLASS_WARLOCK && tab == 2);
+                uint32 ward = frost ? M_FROSTWARD : (fire ? M_FIREWARD : 0);
+                if (ward && Rank(c, ward) && !bot->HasAura(Rank(c, ward)) && (e->GetTarget() == bot->GetGUID() || e->GetVictim() == bot) &&
+                    Cast(c, bot, ward, frost ? "frost ward" : "fire ward"))
+                    return true;
+            }
+        // Spellsteal / Remove Curse / armor / elemental (healthy enough, nothing urgent)
+        // (cheap buffs - shields, HoTs - are not worth the 20% mana: v1 stole a Disc's PW:S / Renew 20x per duel and went OOM)
+        // (casters16: Fire vs Frost stole 6x per duel - 120% of its mana - and ended on the wand: 50% mana, 8 s apart)
+        if (mana > 50.0f && !onMe && c.now - m.stealMs > 8000)
+            for (Player* e : c.enemies)
+                if (Dist(bot, e) < 30.0f && Los(bot, e) && !InBreakableCc(e) && StealWorth(e) && Cast(c, e, M_STEAL, "spellsteal"))
+                {
+                    m.stealMs = c.now;
+                    return true;
+                }
+        if (!onMe)
+            for (auto const& kv : bot->GetAppliedAuras())
+                if (!kv.second->IsPositive() && kv.second->GetBase()->GetSpellInfo()->Dispel == DISPEL_CURSE)
+                {
+                    if (Cast(c, bot, M_REMOVECURSE, "remove curse self"))
+                        return true;
+                    break;
+                }
+        if (!onMe && !MageArmorUp(bot))
+        {
+            bool meleeTeam = false;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e))
+                    meleeTeam = true;
+            uint32 want = meleeTeam ? fl.armorMelee : fl.armorCaster;
+            if ((Rank(c, want) && Cast(c, bot, want, "armor")) || Cast(c, bot, M_MOLTEN, "molten armor"))
+                return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Frost
+    // ------------------------------------------------------------------------------------------------
+    MageFlavor const FLAVOR_FROST = {SPELL_SCHOOL_MASK_FROST, M_FIREBALL, M_ICEARMOR, M_MOLTEN};
+
+    bool FrostMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        Player* bot = c.bot;
+        // water elemental first thing in the fight (not with a melee on us, not mid-cast); Cold Snap brings a second one
+        // once the first expired (casters11 mirror: our elemental came at 8 s and was gone at 56 s, the old mage's at 3 s
+        // and again at 76 s through Cold Snap - half our pet damage)
+        bool petUp = bot->GetPet() && bot->GetPet()->IsAlive();
+        if (!petUp && !onMe && tgt && Dist(bot, tgt) < 40.0f && !Casting(bot) && Hp(bot) > 40.0f && Rank(c, M_ELEMENTAL))
+        {
+            if (Cast(c, bot, M_ELEMENTAL, "summon water elemental"))
+            {
+                MageOf(c).summonMs = c.now;
+                return true;
+            }
+            uint32 block = Rank(c, M_ICEBLOCK);
+            // (not right after a summon: the new pet shows up a tick later - casters16 burned Cold Snap at 0.1 s)
+            if (c.now - MageOf(c).summonMs > 10000 && OnCd(bot, Rank(c, M_ELEMENTAL)) && Hp(tgt) > 25.0f && (!block || !OnCd(bot, block) || Hp(bot) > 60.0f) &&
+                Cast(c, bot, M_COLDSNAP, "cold snap (elemental)"))
+                return true;
+        }
+        if (MageReflexes(c, tgt, onMe, mana, FLAVOR_FROST))
+            return true;
+        return false;
+    }
+
+    // Fake cast: an interrupt is ready in reach - start the bait (another school) so the kick goes there.
+    bool MageBait(Ctx& c, Unit* t, uint32 bait)
+    {
+        MageMem& m = MageOf(c);
+        Player* thr = InterruptThreat(c, 1500);
+        if (!thr || MeleeEta(c) < 1.5f)
+            return false;
+        // a melee kicker: one bait per 5 s; a caster kicker (Counterspell from range): bait on every cast window -
+        // the bait is damage too, standing idle until its interrupt is spent is not (v1 frost mirror 7-22)
+        if (c.now - m.baitMs < (IsMeleeP(thr) ? 5000u : 1000u))
+            return false;
+        if (Cast(c, t, bait, "bait cast (fake cast)"))
+        {
+            m.baitMs = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    // A caster with its interrupt ready (Counterspell, Silence) kicks mid-cast from range: start the bait school first so
+    // the kick locks the school we do not need (casters11: Fire vs Frost, 3 Fireballs Counterspelled per duel, 0-16).
+    // Not a hunter: Silencing Shot is a silence, not a school lockout.
+    bool MageRangedBait(Ctx& c, Unit* t, uint32 castMs, uint32 bait)
+    {
+        // one bait per 6 s: an enemy that holds its interrupt must not keep us on the off-school forever
+        if (c.now - MageOf(c).baitMs < 6000)
+            return false;
+        Player* thr = InterruptThreat(c, castMs + 200);
+        return thr && !IsMeleeP(thr) && thr->getClass() != CLASS_HUNTER && MageBait(c, t, bait);
+    }
+
+    bool FrostRotation(Ctx& c, Unit* t, float mana, bool moving)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        bool frozen = MageFrozen(c, t);
+        float th = Hp(t);
+        // Brain Freeze: instant Frostfire Bolt (Fireball without it)
+        if (bot->HasAura(MA_BRAINFREEZE))
+        {
+            uint32 ffb = Rank(c, M_FFB) ? M_FFB : M_FIREBALL;
+            if (InstantNow(c, ffb) && Cast(c, t, ffb, moving ? "brain freeze (moving)" : "brain freeze"))
+                return true;
+        }
+        // Deep Freeze on a frozen target (Fingers of Frost counts): the frost mage's biggest hit + a stun
+        if (frozen && BtPvp::DrAllows(t, Rank(c, M_DEEPFREEZE)) && Cast(c, t, M_DEEPFREEZE, "deep freeze (shatter)"))
+            return true;
+        // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
+        uint32 fbMs = CastMsOf(c, M_FROSTBOLT);
+        bool fbOk = !moving && MageCastOk(c, fbMs);
+        if (frozen && (moving || !fbOk || th < 15.0f) && Cast(c, t, M_ICELANCE, moving ? "ice lance shatter (moving)" : "ice lance shatter"))
+            return true;
+        if (th < 12.0f && Cast(c, t, M_FIREBLAST, "fire blast (execute)"))
+            return true;
+        // a Frost Ward on the target eats (and may reflect) a Frostbolt: Fire Blast through it (casters11 popped it with
+        // Ice Lance: 17 per duel, 2-3 per ward - worse than one Frostbolt into it)
+        if (HasWard(t, M_FROSTWARD) && Cast(c, t, M_FIREBLAST, "fire blast (frost ward)"))
+            return true;
+        if (!moving)
+        {
+            // (v6 tried Fireball into a Frost Ward: 160 slow untalented Fireballs per 35 duels, worse - a ward eats one
+            // Frostbolt at most)
+            if (fbOk)
+            {
+                if (MageRangedBait(c, t, fbMs, FLAVOR_FROST.baitSpell))
+                    return true;
+                if (MageToRange(c, t, M_FROSTBOLT))
+                    return true;
+                if (Cast(c, t, M_FROSTBOLT, frozen ? "frostbolt (shatter)" : "frostbolt"))
+                    return true;
+                // Frost locked out (a kick landed): Fireball until it is back
+                if (Ready(c, Rank(c, M_FROSTBOLT)) && Cast(c, t, M_FIREBALL, "fireball (frost locked)"))
+                    return true;
+            }
+            else if (MageBait(c, t, FLAVOR_FROST.baitSpell))
+                return true;
+        }
+        // instants on the move / under an interrupt threat
+        Player* tp = t->ToPlayer();
+        if (tp && IsMeleeP(tp) && Dist(bot, t) <= 9.0f && !Slowed(t) && Cast(c, t, M_CONE, "cone of cold"))
+            return true;
+        if (Cast(c, t, M_FIREBLAST, moving ? "fire blast (moving)" : "fire blast"))
+            return true;
+        // a plain Ice Lance is a third of a Frostbolt: only with mana to spare (v3: OOM kiting a warrior to a timeout)
+        if (mana > 55.0f && Cast(c, t, M_ICELANCE, moving ? "ice lance (moving)" : "ice lance"))
+            return true;
+        return false;
+    }
+
+    // Wand when out of mana (attack mode of the ranged layer: armed only standing, dropped on the run)
+    void MageWand(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        Spell* cur = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+        bool oom = ManaPct(bot) < 12.0f;
+        if (!t || !oom || InBreakableCc(t) || DamageImmune(t))
+        {
+            if (cur)
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            return;
+        }
+        if (cur && cur->m_targets.GetUnitTarget() == t)
+            return;
+        if (cur)
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+        if (!bot->GetWeaponForAttack(RANGED_ATTACK) || Dist(bot, t) > 29.0f || !Los(bot, t) || Casting(bot))
+            return;
+        if (MovingNow(bot))
+            StopMove(c);
+        Face(bot, t);
+        bot->SetSelection(t->GetGUID());
+        if (bot->CastSpell(t, P_WAND, false) == SPELL_CAST_OK)
+            Act(c, "wand (oom)");
+    }
+
+    RangedSpec const SPEC_MAGE_FROST = {&KIT_MAGE_FROST, &FrostRotation, nullptr, &FrostMaintain, &MageWand, &MageKick};
+}  // namespace BrainImpl
