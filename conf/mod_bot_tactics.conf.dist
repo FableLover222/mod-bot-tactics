@@ -22,6 +22,13 @@ BotTactics.Bench.StartGap = 25.0
 #        A duel still running after this many seconds is stopped and recorded as a draw.
 BotTactics.Bench.RoundTimeoutSecs = 150
 
+#    BotTactics.Bench.HealerDampening
+#        Duel bench (duel and world rounds) with a healer spec on either side: arena-style dampening. From 120 s
+#        into a round, all healing done or received by the lane's fighters drops by 10% per 30 s (-10% at 120 s,
+#        -100% at 390 s), so healer pairings end in a kill instead of a timeout draw. Such rounds get a time
+#        limit of at least 480 s. Bench only. 0 = off.
+BotTactics.Bench.HealerDampening = 1
+
 #    BotTactics.Bench.RotatePairs
 #        Duel bench: each round a lane takes its B fighter from a shared pool, so no lane keeps a fixed pair.
 #        Mirrors (same spec on both sides) pool all fighters and balance who plays side A. 0 = fixed lane pairs.

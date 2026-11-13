@@ -41,6 +41,7 @@
 #include "Opcodes.h"
 #include "Spell.h"
 #include "SpellAuras.h"
+#include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "DBCStores.h"
@@ -216,6 +217,7 @@ namespace
         std::atomic<bool> duelEnded{false};
         std::atomic<uint64> winnerRaw{0};
         std::atomic<int> endType{-1};
+        std::atomic<uint32> liveSinceMs{0}; // getMSTime() when the round went live (healer dampening clock)
         SideStats stats[2];
 
         void ResetRound()
@@ -232,6 +234,18 @@ namespace
 
     LaneShared g_lanes[MAX_LANES];
     std::atomic<uint32> g_laneCount{0}; // lanes the hooks scan; 0 = bench idle
+    // Healer dampening (BotTactics.Bench.HealerDampening): set at bench start when a healer spec is in the pairing.
+    // From 120 s into a round all healing done or received by a fighter of that lane drops 10% per 30 s (-10% at 120 s,
+    // -100% at 390 s). Bench duel / world rounds only - live play never registers lanes.
+    std::atomic<bool> g_healerDamp{false};
+
+    uint32 DampeningPct(LaneShared const& sh)
+    {
+        uint32 el = getMSTimeDiff(sh.liveSinceMs.load(), getMSTime());
+        if (el < 120000)
+            return 0;
+        return std::min<uint32>(100, 10 * ((el - 120000) / 30000 + 1));
+    }
 
     // --- world thread only ---
     struct Lane
@@ -1213,6 +1227,7 @@ namespace
                     sh.ResetRound();
                     sh.stats[0].Reset();
                     sh.stats[1].Reset();
+                    sh.liveSinceMs = getMSTime();
                     sh.live = true;
                     PvpTelemetry::MatchStart(l, {{L.guid[0], g.spec[0].Label(), 'A'}, {L.guid[1], g.spec[1].Label(), 'B'}});
                     StartRecording(l, a, b);
@@ -1293,6 +1308,7 @@ namespace
                 {
                     sh.stats[0].Reset();
                     sh.stats[1].Reset();
+                    sh.liveSinceMs = getMSTime();
                     sh.live = true;
                     PvpTelemetry::MatchStart(
                         l, {{L.guid[0], g.spec[0].Label(), 'A'},
@@ -1673,6 +1689,14 @@ namespace
         if (IsHealerSpec(g.spec[0]) || IsHealerSpec(g.spec[1]))
             g.timeoutMs = std::max(g.timeoutMs,
                 sConfigMgr->GetOption<uint32>("BotTactics.Bench.HealerRoundTimeoutSecs", 300) * 1000);
+        // Healer dampening (arena-style): healer pairings otherwise stalemate to the time limit (Disc vs Holy paladin:
+        // 16 of 16 draws, both at 85-100% HP for 300 s)
+        g_healerDamp = (IsHealerSpec(g.spec[0]) || IsHealerSpec(g.spec[1])) &&
+                       sConfigMgr->GetOption<bool>("BotTactics.Bench.HealerDampening", true);
+        // full dampening (-100%) is reached at 390 s: give the round time to end in a kill (v126 with the 300 s limit:
+        // Disc vs Holy paladin still timed out at 65% / 91% HP, healing -70%)
+        if (g_healerDamp)
+            g.timeoutMs = std::max<uint32>(g.timeoutMs, 480000);
 
         char stamp[32];
         std::time_t now = std::time(nullptr);
@@ -1923,7 +1947,43 @@ public:
 class BotTacticsBenchUnit : public UnitScript
 {
 public:
-    BotTacticsBenchUnit() : UnitScript("BotTacticsBenchUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL}) {}
+    BotTacticsBenchUnit()
+        : UnitScript("BotTacticsBenchUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY})
+    {
+    }
+
+    // Healer dampening (see g_healerDamp). The core passes (healer, target) from HealBySpell and (target, caster) from
+    // periodic heals, so either unit may be the fighter.
+    void ModifyHealReceived(Unit* u1, Unit* u2, uint32& heal, SpellInfo const* /*spellInfo*/) override
+    {
+        if (!g_healerDamp || !heal)
+            return;
+        int f = FighterOf(u1);
+        if (f < 0)
+            f = FighterOf(u2);
+        if (f < 0 || !g_lanes[f / 2].live)
+            return;
+        if (uint32 pct = DampeningPct(g_lanes[f / 2]))
+            heal = uint32(uint64(heal) * (100 - pct) / 100);
+    }
+
+    // Dampening covers absorb shields too (PW:Shield, Sacred Shield, Ice Barrier ...): v127 Disc vs Holy paladin at
+    // -100% healing still timed out - both OOM, the paladin's Sacred Shield (a fresh absorb every 6 s) ate the wand.
+    void OnAuraApply(Unit* unit, Aura* aura) override
+    {
+        if (!g_healerDamp || !aura)
+            return;
+        int f = FighterOf(unit);
+        if (f < 0 || !g_lanes[f / 2].live)
+            return;
+        uint32 pct = DampeningPct(g_lanes[f / 2]);
+        if (!pct)
+            return;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (AuraEffect* eff = aura->GetEffect(i))
+                if (eff->GetAuraType() == SPELL_AURA_SCHOOL_ABSORB && eff->GetAmount() > 0)
+                    eff->ChangeAmount(int32(int64(eff->GetAmount()) * (100 - pct) / 100));
+    }
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
