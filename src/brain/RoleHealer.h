@@ -138,6 +138,20 @@ namespace BrainImpl
         return found && best + margin < cur;
     }
 
+    // v141: we outnumber a lone healer (every visible enemy is a healer, none hidden, more of us alive). Its DPS is
+    // dead and only damage ends the match. Before, our healer kept hiding behind pillars from the enemy healer and hit
+    // it only with the team above 80-85%: DK + Holy paladin mirror, 5 of 16 matches timed out in this 2v1 with our
+    // paladin at ~10 casts a minute; mage + Disc 2v1 endgames took 20-90 s.
+    bool LastHealerLeft(Ctx& c)
+    {
+        if (c.enemies.empty() || !c.hidden.empty() || c.allies.size() <= c.enemies.size())
+            return false;
+        for (Player* e : c.enemies)
+            if (!IsHealerP(e))
+                return false;
+        return true;
+    }
+
     void HealerTick(Ctx& c, HealerSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -182,6 +196,7 @@ namespace BrainImpl
             if (Hp(a) < Hp(low))
                 low = a;
         float lh = Hp(low);
+        Player* lastT = LastHealerLeft(c) ? DamageTarget(c) : nullptr;
 
         // state ---------------------------------------------------------------------------------------
         Player* casterOnMe = nullptr;
@@ -200,6 +215,18 @@ namespace BrainImpl
         // emergencies (instant, usable while moving) -------------------------------------------------------
         if (sp.Emergency && sp.Emergency(c, low, onMe, partner))
             return;
+
+        // v141: 2v1 on a lone healer - stun it while our partner hits it (no heals, free damage), and damage it ahead
+        // of the top-up heals while the team is above 60% (the spec's damage gates assume an enemy DPS alive)
+        if (lastT && lh >= 60.0f && !onMe)
+        {
+            if (k.stun && partner && partner != bot && partner->GetVictim() == lastT && Dist(partner, lastT) < 8.0f &&
+                Dist(bot, lastT) < 10.0f && !Controlled(lastT) && !DamageImmune(lastT) &&
+                BtPvp::DrAllows(lastT, Rank(c, k.stun)) && Cast(c, lastT, k.stun, "stun the last healer"))
+                return;
+            if (sp.Damage && Dist(bot, lastT) < 30.0f && Los(bot, lastT) && sp.Damage(c, lastT, 100.0f, !MovingNow(bot)))
+                return;
+        }
 
         // movement by state ----------------------------------------------------------------------------
         uint32 breakId = k.immunityBreak ? Rank(c, k.immunityBreak) : 0;
@@ -283,14 +310,20 @@ namespace BrainImpl
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
                 Player* closeMelee = MeleeOn(c, bot, 12.0f);
                 float x, y, z;
+                // v141: the last enemy is a healer - into its range and LOS (Holy Shock 20 yd), no pillar hiding from it
+                if (lastT && (Dist(bot, lastT) > 18.0f || !Los(bot, lastT)))
+                {
+                    MoveTo(c, lastT->GetPositionX(), lastT->GetPositionY(), lastT->GetPositionZ(), "close in on the last healer");
+                    break;
+                }
                 // proactive pillar play while the team is safe: a spot with LOS to the partner and out of the enemy
                 // casters' / healer's LOS (re-evaluated every 2 s, moved to only when clearly better)
-                if (lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
+                if (!lastT && lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
                 {
                     s.losValid = PillarSpot(c, partner, nullptr, 6.0f, s.lx, s.ly, s.lz);
                     s.losPickMs = c.now;
                 }
-                if (lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                if (!lastT && lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                     MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
                 else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
                     MoveTo(c, x, y, z, "keep distance");
@@ -339,7 +372,7 @@ namespace BrainImpl
         // the priest kept its last 30% of mana for heals it could no longer afford)
         bool finish = dt && c.enemies.size() == 1 && Hp(dt) < 35.0f;
         // v129: 1v1 against a healer: damage is what ends it (bench dampening), spend the mana on it down to 8%
-        bool healerDuel = c.enemies.size() == 1 && IsHealerP(c.enemies[0]);
+        bool healerDuel = (c.enemies.size() == 1 && IsHealerP(c.enemies[0])) || lastT;
         bool safe = lh >= (healerDuel ? 50.0f : 60.0f) && !MeleeOn(c, bot, 8.0f) && (mana > 30.0f || finish || (healerDuel && mana > 8.0f));
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
