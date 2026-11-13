@@ -167,6 +167,42 @@ namespace BrainImpl
         return Rooted(c.bot) || MeleeEta(c) > float(castMs) / 1000.0f + 0.3f;
     }
 
+    // A cast in flight: 1 = keep it going (lands before the melee / no interrupt reaches us), 0 = go on with the tick
+    // (it was cancelled, or the layer may move and cancel it). A cast of baitSchool (fake cast) is never cancelled.
+    // Shared by the caster specs (Shadow, Elemental, Balance).
+    int CasterInFlight(Ctx& c, uint32 baitSchool)
+    {
+        Player* bot = c.bot;
+        if (Spell* cs = CastingNow(bot))
+        {
+            int32 left = cs->GetCastTimeRemaining();
+            bool bait = baitSchool && cs->GetSpellInfo()->GetSchoolMask() == baitSchool;
+            if (!bait && left > 200 && KickThreat(c, uint32(left)))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (interrupt threat)");
+                return 0;
+            }
+            if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
+                return 1;
+            // the melee arrives first: drop it now so the peels / the kite can go out this tick
+            bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+            Act(c, "cancel cast (melee arrives)");
+            return 0;
+        }
+        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        {
+            if (InterruptThreat(c, 600) || (MeleeEta(c) < 0.5f && !Rooted(bot)))
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, "cancel channel (threat)");
+                return 0;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
     bool MageFrozen(Ctx& c, Unit* t)
     {
         return t->HasAuraState(AURA_STATE_FROZEN) || c.bot->HasAura(MA_FOF) || c.bot->HasAura(MA_FOF2);
