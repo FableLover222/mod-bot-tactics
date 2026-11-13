@@ -2136,6 +2136,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     uint32 numCount = 0;
     uint32 lanes = 1;
     std::string mapKey;
+    int teamBits[2] = {-1, -1};  // "team=<A>/<B>": arena team coordinator bits per side (brain/Team.h)
     std::string mapDefault = sConfigMgr->GetOption<std::string>("BotTactics.Bench.ArenaMap", "na");
     if (!NormalizeMapKey(mapDefault, mapKey))
         mapKey = "na";
@@ -2160,6 +2161,12 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         }
         else if (!numeric && NormalizeMapKey(t, mapKey))
             continue;
+        else if (!numeric && lower.rfind("team=", 0) == 0 && lower.find('/') != std::string::npos)
+        {
+            size_t sl = lower.find('/');
+            teamBits[0] = std::atoi(lower.substr(5, sl - 5).c_str());
+            teamBits[1] = std::atoi(lower.substr(sl + 1).c_str());
+        }
         else
         {
             handler->SendSysMessage("Unexpected argument '" + t + "'. " + Usage());
@@ -2314,6 +2321,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
                                               : ((pvpMask & (s == 0 ? 16 : 32)) ? ((pvpMask & (s == 0 ? 256 : 512)) ? 2 : 1) : 0));
             // Test option: mask 64 (A) / 128 (B) = that side's playerbots focus DPS first (e.g. train the hunter).
             BotTactics::SetTargetModeOverride(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 64 : 128)) ? 3 : -1);
+            // Arena team coordinator per side ("team=A/B", -1 = BotTactics.Brain.Team)
+            Brain::SetTeam(gd, teamBits[s]);
             if (!ObjectAccessor::FindConnectedPlayer(gd))
                 sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
             guids += std::string(guids.empty() || guids.back() == ':' ? "" : " ") + (s == 0 ? "A" : "B") +

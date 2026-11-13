@@ -735,6 +735,12 @@ namespace BrainImpl
         return found;
     }
 
+    // team coordinator (brain/Team.h): hold a cast / record it; the per-tick team actions
+    struct Kit;
+    bool TeamHold(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
+    void TeamOnCast(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
+    bool TeamTick(Ctx& c, Kit const& k);
+
     // Face-then-cast in the same tick. Stops movement first when the spell has a cast time or needs facing.
     bool Cast(Ctx& c, Unit* tgt, uint32 first, char const* what, bool allowInterruptOwn = false)
     {
@@ -782,11 +788,14 @@ namespace BrainImpl
             !si->HasEffect(SPELL_EFFECT_JUMP) && !si->HasEffect(SPELL_EFFECT_JUMP_DEST) && !si->HasEffect(SPELL_EFFECT_PULL_TOWARDS) &&
             !si->HasEffect(SPELL_EFFECT_PULL_TOWARDS_DEST) && (tgt->IsImmunedToSpell(si, bot) || !BtPvp::DrAllows(tgt, id)))
             return false;
+        if (TeamHold(c, tgt, id, si))
+            return false;
         if (hostile)
             bot->SetSelection(tgt->GetGUID());
         SpellCastResult r = bot->CastSpell(tgt, id, false);
         if (r == SPELL_CAST_OK)
         {
+            TeamOnCast(c, tgt, id, si);
             Act(c, what);
             return true;
         }

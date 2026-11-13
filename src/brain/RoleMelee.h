@@ -138,6 +138,8 @@ namespace BrainImpl
         uint32 id = Rank(c, first);
         if (!id || c.bot->HasSpellCooldown(id))
             return false;
+        if (TeamHold(c, t ? t : c.bot, id, sSpellMgr->GetSpellInfo(id)))  // no stance swap for a held cast
+            return false;
         if (c.bot->getClass() == CLASS_WARRIOR)
         {
             SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
@@ -433,6 +435,8 @@ namespace BrainImpl
 
         // peel for our healer ------------------------------------------------------------------------
         if (MeleePeel(c, k, tgt))
+            return;
+        if (TeamTick(c, k))
             return;
         tgt = MeleeTarget(c);  // a peel may have set a swap
 

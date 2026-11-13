@@ -45,6 +45,8 @@ namespace Brain
     // Bench prep (opponent known): warlock pet by matchup - Succubus vs a melee, Felhunter otherwise; Demonology keeps
     // its Felguard (BotTactics.Brain.WarlockMatchupPet)
     void PrepMatchupPet(Player* bot, Player* opponent);
+    // Arena team coordinator bits per bot (brain/Team.h): -1 = follow BotTactics.Brain.Team
+    void SetTeam(ObjectGuid guid, int bits);
 }
 
 #endif

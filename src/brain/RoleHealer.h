@@ -307,6 +307,8 @@ namespace BrainImpl
         // heals ------------------------------------------------------------------------------------------
         if (sp.Heal && sp.Heal(c, low, onMe, partner, wantStill))
             return;
+        if (TeamTick(c, *sp.kit))
+            return;
 
         // Immunity break (Mass Dispel a Divine Shield / Ice Block) when we are not about to be interrupted
         if (breakId && lh > 45.0f && CastSafe(c, 1700))

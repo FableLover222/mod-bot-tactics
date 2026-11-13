@@ -140,6 +140,8 @@ namespace BrainImpl
             if (k.slowRanged && !Slowed(onHealer) && !onHealer->HasAura(A_HOF) && Cast(c, onHealer, k.slowRanged, "concussive shot peel"))
                 return;
         }
+        if (!casting && TeamTick(c, k))
+            return;
 
         // Enemy melee on me ------------------------------------------------------------------------
         if (onMe && !PhysImmune(onMe))
