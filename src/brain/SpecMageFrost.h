@@ -61,6 +61,19 @@ namespace BrainImpl
         return sp && sp->getState() != SPELL_STATE_DELAYED ? sp : nullptr;
     }
 
+    // Our Water Elemental (entry 510): a minion, not the Player::GetPet() pet - GetPet() is null for it, so the old check
+    // re-summoned over a living one and burned Cold Snap at 10 s (casters18 mirror: 18 Waterbolts per duel vs 37)
+    Creature* WaterElemental(Player* bot)
+    {
+        if (Pet* p = bot->GetPet())
+            if (p->IsAlive() && p->GetEntry() == 510)
+                return p;
+        for (Unit* u : bot->m_Controlled)
+            if (u && u->IsAlive() && u->GetEntry() == 510 && u->ToCreature())
+                return u->ToCreature();
+        return nullptr;
+    }
+
     MageMem& MageOf(Ctx& c)
     {
         std::lock_guard<std::mutex> lock(g_mageLock);
@@ -133,10 +146,18 @@ namespace BrainImpl
     // An interrupt we can play around: a kicker in melee reach (or about to be). A ranged interrupt (Counterspell,
     // Silencing Shot, Spell Lock from 30 yd) cannot be dodged by holding the cast - holding only costs the damage
     // (v2 vs MM hunter: 70 Frostbolts in 32 duels, 2-30; the old AI casts through and went 6-26).
+    // a mana user below 8% cannot pay its Counterspell / Silence / Wind Shear (casters20 mirror timeout: we baited an
+    // old mage at 0% mana with 10 Fireballs while it sat at 23%)
+    bool KickAffordable(Player* e)
+    {
+        return e->getPowerType() != POWER_MANA || !e->GetMaxPower(POWER_MANA) ||
+               100.0f * e->GetPower(POWER_MANA) / e->GetMaxPower(POWER_MANA) >= 8.0f;
+    }
+
     Player* KickThreat(Ctx& c, uint32 castMs)
     {
         Player* thr = InterruptThreat(c, castMs);
-        return thr && Dist(c.bot, thr) <= 10.0f ? thr : nullptr;
+        return thr && Dist(c.bot, thr) <= 10.0f && KickAffordable(thr) ? thr : nullptr;
     }
 
     bool MageCastOk(Ctx& c, uint32 castMs)
@@ -342,6 +363,17 @@ namespace BrainImpl
             bool heal = esi->IsPositive();
             if (!heal && !(duel && !IsMeleeP(e) && e->getClass() != CLASS_HUNTER))
                 continue;
+            // our own cast in progress: the kick cancels it. Let ours land first when it ends before theirs; cancel it
+            // only for a heal or a CC (casters22 Ele vs Shadow priest: 55 own Lightning Bolts cut by our Wind Shear)
+            if (Spell* own = CastingNow(c.bot))
+            {
+                int32 ownLeft = own->GetCastTimeRemaining();
+                int32 theirLeft = channel ? 100000 : sp->GetCastTimeRemaining();
+                if (ownLeft + 150 < theirLeft)
+                    continue;
+                if (!heal && !BtPvp::IsCcSpell(esi))
+                    continue;
+            }
             if (Cast(c, e, spell, what, true))
                 return true;
         }
@@ -466,8 +498,8 @@ namespace BrainImpl
         }
         // water elemental Freeze on a free melee near us when Nova is down
         if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500)
-            if (Pet* pet = bot->GetPet())
-                if (pet->IsAlive() && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
+            if (Creature* pet = WaterElemental(bot))
+                if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
                     pet->GetDistance(closeMelee) < 29.0f && pet->IsWithinLOSInMap(closeMelee) &&
                     BtPvp::DrAllows(closeMelee, nova))
                 {
@@ -646,7 +678,7 @@ namespace BrainImpl
         // water elemental first thing in the fight (not with a melee on us, not mid-cast); Cold Snap brings a second one
         // once the first expired (casters11 mirror: our elemental came at 8 s and was gone at 56 s, the old mage's at 3 s
         // and again at 76 s through Cold Snap - half our pet damage)
-        bool petUp = bot->GetPet() && bot->GetPet()->IsAlive();
+        bool petUp = WaterElemental(bot) != nullptr;
         if (!petUp && !onMe && tgt && Dist(bot, tgt) < 40.0f && !Casting(bot) && Hp(bot) > 40.0f && Rank(c, M_ELEMENTAL))
         {
             if (Cast(c, bot, M_ELEMENTAL, "summon water elemental"))
@@ -670,7 +702,7 @@ namespace BrainImpl
     {
         MageMem& m = MageOf(c);
         Player* thr = InterruptThreat(c, 1500);
-        if (!thr || MeleeEta(c) < 1.5f)
+        if (!thr || !KickAffordable(thr) || MeleeEta(c) < 1.5f)
             return false;
         // a melee kicker: one bait per 5 s; a caster kicker (Counterspell from range): bait on every cast window -
         // the bait is damage too, standing idle until its interrupt is spent is not (v1 frost mirror 7-22)
@@ -693,7 +725,7 @@ namespace BrainImpl
         if (c.now - MageOf(c).baitMs < 6000)
             return false;
         Player* thr = InterruptThreat(c, castMs + 200);
-        return thr && !IsMeleeP(thr) && thr->getClass() != CLASS_HUNTER && MageBait(c, t, bait);
+        return thr && KickAffordable(thr) && !IsMeleeP(thr) && thr->getClass() != CLASS_HUNTER && MageBait(c, t, bait);
     }
 
     bool FrostRotation(Ctx& c, Unit* t, float mana, bool moving)
@@ -723,6 +755,10 @@ namespace BrainImpl
         // a Frost Ward on the target eats (and may reflect) a Frostbolt: Fire Blast through it (casters11 popped it with
         // Ice Lance: 17 per duel, 2-3 per ward - worse than one Frostbolt into it)
         if (HasWard(t, M_FROSTWARD) && Cast(c, t, M_FIREBLAST, "fire blast (frost ward)"))
+            return true;
+        // low ourselves: a reflected Frostbolt (Frost Warding) can kill us for real - Fireball through the ward instead
+        if (HasWard(t, M_FROSTWARD) && Hp(bot) < 35.0f && !moving && MageCastOk(c, CastMsOf(c, M_FIREBALL)) &&
+            Cast(c, t, M_FIREBALL, "fireball (frost ward, low)"))
             return true;
         if (!moving)
         {

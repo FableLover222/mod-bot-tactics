@@ -37,6 +37,7 @@
 #include "brain/SpecDkBlood.h"
 #include "brain/SpecMageFrost.h"
 #include "brain/SpecMageFire.h"
+#include "brain/SpecMageArcane.h"
 #include "brain/SpecWarriorProt.h"
 
 namespace BrainImpl
@@ -77,6 +78,7 @@ namespace BrainImpl
         {CLASS_DEATH_KNIGHT, 0, Role::Melee, 2, nullptr, nullptr, &SPEC_DK_BLOOD},
         {CLASS_ROGUE, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_ROGUE_COMBAT},
         {CLASS_MAGE, 1, Role::Ranged, 1, &SPEC_MAGE_FIRE, nullptr, nullptr},
+        {CLASS_MAGE, 0, Role::Ranged, 1, &SPEC_MAGE_ARCANE, nullptr, nullptr},
         {CLASS_WARRIOR, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_WARRIOR_PROT},
     };
 
