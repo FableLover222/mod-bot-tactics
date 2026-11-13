@@ -41,6 +41,7 @@
 #include "brain/SpecWarlockAffliction.h"
 #include "brain/SpecDruidBalance.h"
 #include "brain/SpecWarriorProt.h"
+#include "brain/SpecWarlockDemonology.h"
 
 namespace BrainImpl
 {
@@ -83,6 +84,7 @@ namespace BrainImpl
         {CLASS_MAGE, 0, Role::Ranged, 1, &SPEC_MAGE_ARCANE, nullptr, nullptr},
         {CLASS_DRUID, 0, Role::Ranged, 1, &SPEC_DRUID_BALANCE, nullptr, nullptr},
         {CLASS_WARRIOR, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_WARRIOR_PROT},
+        {CLASS_WARLOCK, 1, Role::Ranged, 1, &SPEC_WARLOCK_DEMO, nullptr, nullptr},
     };
 
     SpecDef const* FindSpec(uint8 cls, uint8 tab)
