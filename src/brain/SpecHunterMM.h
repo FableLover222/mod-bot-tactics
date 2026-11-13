@@ -7,8 +7,13 @@ namespace BrainImpl
     // v115: Tranquilizing Shot targets - enemy buffs worth a purge (first rank ids) and every enrage
     bool TranqUseful(Unit* u)
     {
-        static uint32 const PURGE[] = {11426, 1463, 12472, 12042, 11129, 543, 6143, 10060, 1044, 1022, 6940, 29166,
+        // v133: no Mana Shield (it burns the mage's own mana), no Fire / Frost Ward (they do not stop our shots), and
+        // only when the one random magic buff it takes is likely a worthwhile one (world vs Frost mage: 3.3 Tranqs per
+        // round, mostly on Mana Shield / Arcane Intellect, brain 9-7 vs old 14-2)
+        static uint32 const PURGE[] = {11426, 12472, 12042, 11129, 10060, 1044, 1022, 6940, 29166,
                                        17, 6346, 17116, 16188, 16166, 2825, 32182, 54428, 53601, 31842};
+        uint32 total = 0;
+        uint32 worth = 0;
         for (auto const& kv : u->GetAppliedAuras())
         {
             SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
@@ -16,12 +21,18 @@ namespace BrainImpl
                 continue;
             if (si->Dispel == DISPEL_ENRAGE)
                 return true;
+            if (kv.second->GetBase()->IsPassive() || !(kv.second->GetSlot() < MAX_AURAS))
+                continue;
+            ++total;
             uint32 first = sSpellMgr->GetFirstSpellInChain(si->Id);
             for (uint32 id : PURGE)
                 if (id == first || id == si->Id)
-                    return true;
+                {
+                    ++worth;
+                    break;
+                }
         }
-        return false;
+        return worth && worth * 2 >= total;
     }
 
     // Hunter instant shots (all usable on the move: Cast() turns to a target behind us for one tick). Shared by the
@@ -38,7 +49,11 @@ namespace BrainImpl
         if (Pet* pet = bot->GetPet())
             if (pet->IsAlive() && pet->GetDistance(t) < 8.0f && Cast(c, bot, H_KILLCMD, "kill command"))
                 return true;
-        // v115: Tranquilizing Shot - Ice Barrier / Mana Shield / Icy Veins / PI / HoF / BoP ... and enrages
+        // v133: Hunter's Mark on the target (+ranged AP; old AI 1.9 per world round vs Frost mage, brain 0.2)
+        if (uint32 hm = Rank(c, 1130))
+            if (!t->HasAura(hm) && Cast(c, t, 1130, "hunter's mark"))
+                return true;
+        // v115: Tranquilizing Shot - Ice Barrier / Icy Veins / PI / HoF / BoP ... and enrages
         for (Player* e : c.enemies)
             if (!InBreakableCc(e) && Dist(bot, e) < 35.0f && TranqUseful(e) && Cast(c, e, H_TRANQ, "tranquilizing shot"))
                 return true;
@@ -165,6 +180,20 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_HUNTER_MM = {&KIT_HUNTER, &HunterInstants, &HunterSteady, &HunterAspects, &AutoShot,
+    // v131: upkeep = racials / consumables (off-GCD: healing potion, Gift of the Naaru ...) first, then the aspects. The
+    // MM Maintain was HunterAspects only, so the brain hunter never drank a potion (melee agent mv23: old AI 0.4 potions +
+    // 0.6 Naaru per round vs Frost mage world)
+    bool HunterMmMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        Player* bot = c.bot;
+        bool attacked = onMe != nullptr;
+        for (Player* e : c.enemies)
+            if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                attacked = true;
+        RacialSustain(c, attacked);
+        return HunterAspects(c, tgt, onMe, mana);
+    }
+
+    RangedSpec const SPEC_HUNTER_MM = {&KIT_HUNTER, &HunterInstants, &HunterSteady, &HunterMmMaintain, &AutoShot,
                                        &HunterReflex};
 }  // namespace BrainImpl
