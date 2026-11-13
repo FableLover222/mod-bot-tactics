@@ -106,6 +106,9 @@ namespace BrainImpl
             if (c.now - c.s->stSince > 4000)
                 return false;  // nothing works: break prowl with a normal attack
         }
+        // a target at / over the fight-area edge: no clamped approach point, follow it directly (see ChaseOverEdge)
+        if (ChaseOverEdge(c, t, "prowl chase (area edge)"))
+            return true;
         bool behind = !BtPvp::DrAllows(t, FD_POUNCE) || Controlled(t);
         float x = t->GetPositionX(), y = t->GetPositionY(), z = t->GetPositionZ();
         if (behind && !t->isMoving())

@@ -52,6 +52,48 @@ namespace BrainImpl
         return false;
     }
 
+    // Target at / past the fight-area edge: MoveTo clamps an approach point to the edge and we stall short of the target
+    // (mv4 Combat vs Frost mage: 2 min in stealth 5.7 yd from a mage that blinked over the edge -> draw). Chase it
+    // directly instead; true = handled (we are on our way).
+    bool ChaseOverEdge(Ctx& c, Unit* t, char const* why)
+    {
+        Player* bot = c.bot;
+        if (!c.bounded || !t || Rooted(bot) || Controlled(bot) ||
+            std::hypot(t->GetPositionX() - c.bx, t->GetPositionY() - c.by) <= c.br - 3.0f)
+            return false;
+        if (bot->IsWithinMeleeRange(t))
+            return false;
+        // on our way: let it run (a fresh path every 1.5 s at most)
+        if ((MovingNow(bot) && c.now - c.s->moveMs < 1500) || c.now - c.s->moveMs < 1000)
+            return true;
+        MotionMaster* mm = bot->GetMotionMaster();
+        // mv6/mv9: a chase toward a mage that blinked over the edge stood still for 2 min, 7-12 yd short (partial path;
+        // draws). So: a fresh path to the target's own spot (unclamped) every 1.5 s; when that did not move us (still
+        // standing within 3.5 s of the last order) and only for a short, flat, open step (never through walls / off
+        // ledges: target within 10 yd, LOS, |dz| < 2 yd, ground at the destination within 2 yd of our height) the
+        // straight line without a path to 1.5 yd short of it.
+        float a = std::atan2(t->GetPositionY() - bot->GetPositionY(), t->GetPositionX() - bot->GetPositionX());
+        float d = std::max(0.0f, bot->GetDistance2d(t) - 1.5f);
+        float px = bot->GetPositionX() + std::cos(a) * d, py = bot->GetPositionY() + std::sin(a) * d;
+        bool straight = false;
+        float gz = bot->GetPositionZ();
+        if (!MovingNow(bot) && c.s->moveMs && c.now - c.s->moveMs < 3500 && bot->GetDistance2d(t) < 10.0f &&
+            std::fabs(t->GetPositionZ() - bot->GetPositionZ()) < 2.0f && Los(bot, t))
+        {
+            gz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), px, py, bot->GetPositionZ() + 2.0f, true, 10.0f);
+            straight = gz > INVALID_HEIGHT + 1.0f && std::fabs(gz - bot->GetPositionZ()) <= 2.0f;
+        }
+        mm->Clear();
+        if (straight)
+            mm->MovePoint(0, px, py, gz, FORCED_MOVEMENT_NONE, 0.f, 0.0f, false);
+        else
+            mm->MovePoint(0, t->GetPositionX(), t->GetPositionY(), t->GetPositionZ());
+        c.s->moving = true;
+        c.s->moveMs = c.now;
+        Act(c, straight ? "straight to target (no path)" : why);
+        return true;
+    }
+
     // Warrior stances: a stance-bound spell switches to a stance it allows first (battle > berserker > defensive).
     bool StanceFor(Ctx& c, uint32 id)
     {

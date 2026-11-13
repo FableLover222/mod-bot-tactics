@@ -285,6 +285,9 @@ namespace BrainImpl
                 return false;
             return true;
         }
+        // mv4: a target at / over the fight-area edge (Blink): no clamped approach point, follow it directly
+        if (ChaseOverEdge(c, t, "stealth chase (area edge)"))
+            return true;
         float x = t->GetPositionX(), y = t->GetPositionY(), z = t->GetPositionZ();
         if (wantBehind || (d < 8.0f && !t->isMoving()))
             BehindPoint(t, x, y, z);
