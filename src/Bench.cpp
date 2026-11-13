@@ -53,6 +53,7 @@
 #include "PvpLoadout.h"
 #include "PvpTelemetry.h"
 #include "PlayerbotAI.h"
+#include "PlayerbotAIConfig.h"
 #include "PlayerbotFactory.h"
 #include "Playerbots.h"
 #include "RandomPlayerbotMgr.h"
@@ -251,6 +252,8 @@ namespace
         uint32 spotMoves = 0;     // lane shifted along Y because the fighters did not land on the same level
         float sx[2] = {0.0f, 0.0f}; // v111: this round's start x of fighter a / b (y = y)
         uint32 misplaced = 0;     // v111: re-teleports because a fighter was not at its start spot
+        uint32 leashMs = 0;       // world round: L.stMs of the last leash teleport back to the start spots
+        bool invalidLogged = false; // world round: "not a valid attack target" diagnostics written
         uint32 places = 0;        // v97: lane-start placements right before this round's duel request
         uint32 placeMs = 0;       // L.stMs of the last placement
         bool recording = false;
@@ -295,6 +298,7 @@ namespace
         std::vector<bool> poolFree;        // parallel to poolOrder
         std::map<uint64, uint32> aRounds;  // mirror: rounds a character fought as side A
         bool debugStats = false;           // BotTactics.Bench.DebugStats: live stats + auras per fighter before each round
+        float worldLeash = 60.0f;          // BotTactics.Bench.WorldLeash: world round leash radius from the start spots (0 = off)
     } g;
 
     // Returns lane * 2 + side for a fighter (or its pet), -1 otherwise. Called from map threads.
@@ -1424,6 +1428,62 @@ namespace
                             LOG_INFO("module", "[Bench] {}: FFA flag lost on {} at {} ms - re-set", LaneTag(l),
                                      p->GetName(), L.stMs);
                         }
+                if (worldFight && L.stMs <= diff)
+                {
+                    L.leashMs = 0;
+                    L.invalidLogged = false;
+                }
+                // mv13: a kiting fight drifted 80-225 yd off the lane (Prot vs Frost mage world) and both fighters
+                // turned "invalid target" for each other -> 150 s timeout. Diagnostics once per round at the moment it
+                // happens (area / zone / FFA / sanctuary state, and the playerbots Playerbots.PvpProhibitedZoneIds / AreaIds: the
+                // bots drop an enemy player there as "invalid target" although the core still allows the attack), then the
+                // leash below.
+                if (worldFight && !ended && !timeout && !L.invalidLogged && a->IsAlive() && b->IsAlive() &&
+                    (!a->IsValidAttackTarget(b) || !b->IsValidAttackTarget(a) ||
+                     sPlayerbotAIConfig.IsPvpProhibited(a->GetZoneId(), a->GetAreaId()) ||
+                     sPlayerbotAIConfig.IsPvpProhibited(b->GetZoneId(), b->GetAreaId())))
+                {
+                    L.invalidLogged = true;
+                    for (Player* p : {a, b})
+                    {
+                        Player* o = p == a ? b : a;
+                        AreaTableEntry const* area = sAreaTableStore.LookupEntry(p->GetAreaId());
+                        LOG_INFO("module", "[Bench] {}: {} -> {} not a valid attack target at {} ms: pos ({:.0f},{:.0f}) "
+                                 "{:.0f} yd off lane, zone {} area {} areaFlags 0x{:X}, ffa {} pvp {} sanctuary {} noPvpArea {} "
+                                 "ffaArea {} hostile {} validTarget {} botPvpProhibited {} inCombat {}",
+                                 LaneTag(l), p->GetName(), o->GetName(), L.stMs, p->GetPositionX(), p->GetPositionY(),
+                                 p->GetDistance2d(L.x, L.y), p->GetZoneId(), p->GetAreaId(), area ? area->flags : 0,
+                                 p->IsFFAPvP() ? 1 : 0, p->IsPvP() ? 1 : 0, p->IsInSanctuary() ? 1 : 0,
+                                 p->pvpInfo.IsInNoPvPArea ? 1 : 0, p->pvpInfo.IsInFFAPvPArea ? 1 : 0,
+                                 p->IsHostileTo(o) ? 1 : 0, p->IsValidAttackTarget(o) ? 1 : 0,
+                                 sPlayerbotAIConfig.IsPvpProhibited(p->GetZoneId(), p->GetAreaId()) ? 1 : 0, p->IsInCombat() ? 1 : 0);
+                    }
+                }
+                // world-round leash: either fighter > BotTactics.Bench.WorldLeash (60) yd from its start spot -> both back to their spots (HP, mana,
+                // auras kept), still on each other. Not a flee: the bench must stay inside one valid FFA area.
+                if (worldFight && !ended && !timeout && a->IsAlive() && b->IsAlive() && L.stMs - L.leashMs > 3000 &&
+                    g.worldLeash > 0.0f &&
+                    (a->GetDistance2d(L.sx[0], L.y) > g.worldLeash || b->GetDistance2d(L.sx[1], L.y) > g.worldLeash))
+                {
+                    LOG_INFO("module", "[Bench] {}: world leash at {} ms - {} {:.0f} yd / {} {:.0f} yd off their spots, "
+                             "both back", LaneTag(l), L.stMs, a->GetName(), a->GetDistance2d(L.sx[0], L.y), b->GetName(),
+                             b->GetDistance2d(L.sx[1], L.y));
+                    L.leashMs = L.stMs;
+                    for (int s = 0; s < 2; ++s)
+                    {
+                        Player* p = s == 0 ? a : b;
+                        float x = L.sx[s], y = L.y, z = L.z + 2.0f;
+                        p->UpdateGroundPositionZ(x, y, z);
+                        p->StopMoving();
+                        p->GetMotionMaster()->Clear();
+                        p->NearTeleportTo(x, y, z, s == 0 ? 0.0f : 3.14159265f, false, false, true /*withPet*/);
+                    }
+                    for (Player* p : {a, b})
+                        if (!p->IsFFAPvP())
+                            p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                    a->Attack(b, true);
+                    b->Attack(a, true);
+                }
                 if (worldFight && !ended && !timeout && L.stMs > ((g.pvpMask & 128) ? 10000u : 3000u) &&
                     L.stMs % 3000 < diff)
                 {
@@ -1667,6 +1727,7 @@ namespace
         // v113 pairing rotation / mirror side swap (see BenchState::rotate)
         g.rotate = sConfigMgr->GetOption<bool>("BotTactics.Bench.RotatePairs", true);
         g.debugStats = sConfigMgr->GetOption<bool>("BotTactics.Bench.DebugStats", false);
+        g.worldLeash = sConfigMgr->GetOption<float>("BotTactics.Bench.WorldLeash", 60.0f);
         g.mirror = g.rotate && s[0].Label() == s[1].Label();
         g.poolOrder.clear();
         g.poolFree.clear();
