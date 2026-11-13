@@ -336,7 +336,9 @@ namespace BrainImpl
         // v118: the last enemy below 35% is worth the mana too (Disc vs Frost mage: the mage sat at 12% for 200 s while
         // the priest kept its last 30% of mana for heals it could no longer afford)
         bool finish = dt && c.enemies.size() == 1 && Hp(dt) < 35.0f;
-        bool safe = lh >= 60.0f && !MeleeOn(c, bot, 8.0f) && (mana > 30.0f || finish);
+        // v129: 1v1 against a healer: damage is what ends it (bench dampening), spend the mana on it down to 8%
+        bool healerDuel = c.enemies.size() == 1 && IsHealerP(c.enemies[0]);
+        bool safe = lh >= (healerDuel ? 50.0f : 60.0f) && !MeleeOn(c, bot, 8.0f) && (mana > 30.0f || finish || (healerDuel && mana > 8.0f));
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
         // v118: nothing else to do: wand the damage target (out of mana, or mana kept for heals) - no idle GCDs

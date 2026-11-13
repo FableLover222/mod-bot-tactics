@@ -6,11 +6,18 @@ namespace BrainImpl
 {
     bool DispelUseful(Unit* u, bool friendly);
 
+    // v129: a 1v1 against a healer (mirror, Holy paladin, Resto shaman): mana goes to damage, not to PoM on a healthy
+    // self or to dispelling every DoT (Disc mirror v128: 11.7 PoM and 8.5 self dispels per round, 23k damage vs the
+    // old priest's 73k from Smite / Holy Fire; the dampened end phase went to the side that had dealt the damage, 1-15)
+    bool HealerDuel(Ctx& c) { return c.enemies.size() == 1 && IsHealerP(c.enemies[0]); }
+
     // v120: an enemy that dispels magic off itself (priest, paladin) takes our SW:Pain / Devouring Plague right away;
     // re-applying it every GCD (Disc mirror: 10 SW:P per round) burned our mana. Against those, one DoT per 8 s.
     bool DotNotWar(Ctx& c, Unit* t)
     {
-        bool selfDispel = t->getClass() == CLASS_PRIEST || t->getClass() == CLASS_PALADIN;
+        // (v135: a shaman Cleanse Spirits Devouring Plague away - Disc vs Resto shaman: 14 Plagues and 18 Cleanse Spirits
+        // per round, the Disc OOM at 60 s)
+        bool selfDispel = t->getClass() == CLASS_PRIEST || t->getClass() == CLASS_PALADIN || t->getClass() == CLASS_SHAMAN;
         return !selfDispel || c.now - c.s->lastDotMs > 8000;
     }
 
@@ -173,12 +180,14 @@ namespace BrainImpl
                 else if (si->Dispel == DISPEL_DISEASE)
                     disease = true;
             }
-            if (magicDots >= (Hp(bot) < 70.0f ? 1u : 2u) && Cast(c, bot, P_DISPEL, "dispel dots self"))
+            if (magicDots >= (Hp(bot) < 70.0f ? 1u : (HealerDuel(c) ? 99u : 2u)) && Cast(c, bot, P_DISPEL, "dispel dots self"))
                 return true;
             if (disease && !bot->HasAura(552) && Hp(bot) < 90.0f && Cast(c, bot, 552, "abolish disease self"))
                 return true;
         }
-        if (lh < (stealer ? 70.0f : 95.0f) && (lowAttacked || lh < (stealer ? 70.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
+        // (v136: vs a Spellsteal mage shield below 85%, not 70% - the old Disc shields 8x per round vs Frost mage and won 6-10
+        // on v135, the brain 3.1 shields and 6.7 interruptible Flash Heals per round, 2-14)
+        if (lh < (stealer ? 85.0f : 95.0f) && (lowAttacked || lh < (stealer ? 85.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
             return true;
         // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
         if (onMe && Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "renew self"))
@@ -232,7 +241,8 @@ namespace BrainImpl
         // v122: not into a Shadow priest (Vampiric Touch / Dispersion refill it; Disc vs Shadow: 4.7 Mana Burns per round,
         // our mana gone at 90 s, the Shadow's at 25-50%)
         if (!trained && c.enemies.size() == 1 && !t->HasSpell(15473) && t->GetMaxPower(POWER_MANA) && t->GetPower(POWER_MANA) * 100 / t->GetMaxPower(POWER_MANA) > 35 &&
-            myMana > 40.0f && CastSafe(c, 3000) && Cast(c, t, P_MANABURN, "mana burn"))
+            // v126: and only while we are not far behind on mana (vs Holy paladin: 10 burns per round left us at 0% at 150 s, the paladin at 11% and regenerating)
+            myMana > 40.0f && myMana >= 100.0f * t->GetPower(POWER_MANA) / t->GetMaxPower(POWER_MANA) - 10.0f && CastSafe(c, 3000) && Cast(c, t, P_MANABURN, "mana burn"))
             return true;
         return false;
     }
@@ -242,13 +252,16 @@ namespace BrainImpl
         Player* bot = c.bot;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
+        // v130: 1v1 vs a healer: no top-ups - every heal is mana the race needs for damage (Disc mirror v129/v130: the
+        // brain healed 48k and dealt 24k per round, the old priest healed 18k and dealt 70k; 0-16)
+        bool hd = HealerDuel(c);
         if (lh < 50.0f && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance"))
             return true;
         // v114: Penance also through a ready interrupt below 60% (its first bolt heals on cast; a melee with Pummel always
         // ready next to us meant no Penance at all in a 1v1)
         if (lh < 60.0f && Cast(c, low, P_PENANCE, "penance (through interrupt)"))
             return true;
-        if (lh < 70.0f && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
+        if (lh < (hd ? 55.0f : 70.0f) && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
             return true;
         // Prayer of Mending on the attacked ally
         bool pomUp = false;
@@ -256,13 +269,13 @@ namespace BrainImpl
             if (a->HasAura(P_POM_BUFF))
                 pomUp = true;
         bool stealer = SpellStealer(c);
-        if (!pomUp && (!stealer || lh < 75.0f) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
+        if (!pomUp && (!stealer || lh < 75.0f) && !(HealerDuel(c) && lh >= 90.0f) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
             return true;
-        if (lh < (stealer ? 70.0f : 90.0f) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
+        if (lh < (stealer ? 70.0f : (hd ? 65.0f : 90.0f)) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
             return true;
-        if (lh < 80.0f && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance top-up"))
+        if (lh < (hd ? 55.0f : 80.0f) && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance top-up"))
             return true;
-        if (lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
+        if (!hd && lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
             return true;
         // v114b: trained but healthy: offense on the melee (matrix: Disc vs Sub rogue, 6 of 16 rounds over 120 s - the
         // priest sat at full HP topping itself up while the rogue never dropped below 55%)
@@ -329,11 +342,12 @@ namespace BrainImpl
             // v114b: execute / DoT / Mind Blast / offensive Penance first, then Holy Fire and Smite while standing
             if (!DamageImmune(dt) && DiscOffense(c, dt, false))
                 return true;
-            if (lh >= 75.0f && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_HOLYFIRE, lastOne ? "holy fire (last enemy)" : "holy fire (team safe)"))
+            // (v129: vs a healer down to 55% - the old priest smited at any HP and won the mirror on damage)
+            if (lh >= ((HealerDuel(c) || lastOne) ? 55.0f : 75.0f) && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_HOLYFIRE, lastOne ? "holy fire (last enemy)" : "holy fire (team safe)"))
                 return true;
             if (CastSafe(c, 1600) && Cast(c, dt, P_MINDBLAST, lastOne ? "mind blast (last enemy)" : "mind blast (team safe)"))
                 return true;
-            if (lh >= 75.0f && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_SMITE, lastOne ? "smite (last enemy)" : "smite (team safe)"))
+            if (lh >= ((HealerDuel(c) || lastOne) ? 55.0f : 75.0f) && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_SMITE, lastOne ? "smite (last enemy)" : "smite (team safe)"))
                 return true;
         }
         return false;

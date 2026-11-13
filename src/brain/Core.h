@@ -403,7 +403,9 @@ namespace BrainImpl
                 // 1.9 / min instead of 0.4, hunter+Disc vs HPal+Arms fell to 8/32 - a warrior always counts)
                 SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
                 float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
-                if (kickOnly && r > 10.0f)
+                // (v133: a ranged interrupt on a short cooldown - Wind Shear, 6 s - still counts: waiting it out is cheap,
+                // casting into it cost the Disc 17 interrupted casts per round vs Resto shaman, 0-16)
+                if (kickOnly && r > 10.0f && (!si || std::max(si->RecoveryTime, si->CategoryRecoveryTime) >= 10000))
                     continue;
                 float closing = 0.0f;
                 if (!Rooted(e) && r <= 6.0f)
