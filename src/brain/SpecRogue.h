@@ -188,13 +188,23 @@ namespace BrainImpl
         if (!IsMeleeP(t))
             if (Item* cr = c.ai->FindConsumable(RG_CRIPPLING_ITEM))
                 wants.push_back({EQUIPMENT_SLOT_OFFHAND, cr});
-        if (IsHealerP(t))
+        // ladder fix: Wound Poison also vs the self-healing classes (Arms healed 15k per duel vs the brain Sub rogue:
+        // Enraged Regeneration, Second Wind, potions; rogues went 1-3 of 16 vs Arms). The bench clears the bags, so a
+        // rogue without any Wound Poison gets one stack of the top rank.
+        uint8 tc = t->getClass();
+        bool selfHealer = tc == CLASS_WARRIOR || tc == CLASS_PALADIN || tc == CLASS_DEATH_KNIGHT || tc == CLASS_DRUID ||
+                          tc == CLASS_SHAMAN || tc == CLASS_PRIEST;
+        if (IsHealerP(t) || selfHealer)
+        {
+            Item* found = nullptr;
             for (uint32 id : RG_WOUND_ITEMS)
-                if (Item* w = c.ai->FindConsumable(id))
-                {
-                    wants.push_back({EQUIPMENT_SLOT_MAINHAND, w});
+                if ((found = c.ai->FindConsumable(id)))
                     break;
-                }
+            if (!found && bot->GetLevel() >= 80 && bot->AddItem(RG_WOUND_ITEMS[0], 5))
+                found = c.ai->FindConsumable(RG_WOUND_ITEMS[0]);
+            if (found)
+                wants.push_back({EQUIPMENT_SLOT_MAINHAND, found});
+        }
         for (Want const& w : wants)
         {
             Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, w.slot);
@@ -300,11 +310,47 @@ namespace BrainImpl
 
     // Retaliation (warrior, 12 s) counters melee attacks from the front: stop swinging and walk behind the target.
     // true = we own the tick (no attack this tick).
+    // ladder fix: a target that keeps turning to face us cannot be got behind - after 1.5 s of chasing (Retaliation) the
+    // rogue sets it up instead (Gouge / Kidney / Dismantle) and otherwise fights from the front; the rear orbit gives up
+    // for 10 s after two failed attempts (brain ladder v140: Sub / Assa / Combat 1-2 of 16 vs Arms, ~580 "move behind"
+    // decisions per 16 duels chasing a warrior that turned with us)
+    std::unordered_map<uint64, uint32> g_rgRetalStart;    // bot -> first ms of the current Retaliation chase
+    std::unordered_map<uint64, uint32> g_rgRearFails;     // bot -> failed rear repositions in a row
+    std::unordered_map<uint64, uint32> g_rgRearBlockedTo; // bot -> no rear repositioning until this ms
+    std::unordered_map<uint64, uint32> g_rgRearCounted;   // bot -> start ms of the last reposition already counted
+
     bool RetaliationFront(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        uint64 key = bot->GetGUID().GetRawValue();
         if (!t->HasAura(W_RETALIATION) || t->isInBack(bot) || Dist(bot, t) > 8.0f || Controlled(t))
+        {
+            std::lock_guard<std::mutex> lock(g_rgLock);
+            g_rgRetalStart.erase(key);
             return false;
+        }
+        uint32 start;
+        {
+            std::lock_guard<std::mutex> lock(g_rgLock);
+            uint32& s0 = g_rgRetalStart[key];
+            if (!s0)
+                s0 = c.now;
+            start = s0;
+        }
+        if (c.now - start > 1500)
+        {
+            // the chase failed: put it in control (it cannot counter while incapacitated / stunned), or take its weapon
+            if (bot->IsWithinMeleeRange(t))
+            {
+                if (BtPvp::DrAllows(t, Rank(c, RG_GOUGE)) && Cast(c, t, RG_GOUGE, "gouge (retaliation)"))
+                    return true;
+                if (bot->GetComboPoints(t) >= 2 && BtPvp::DrAllows(t, Rank(c, RG_KIDNEY)) && Cast(c, t, RG_KIDNEY, "kidney (retaliation)"))
+                    return true;
+                if (Cast(c, t, RG_DISMANTLE, "dismantle (retaliation)"))
+                    return true;
+            }
+            return false;  // fight from the front
+        }
         if (bot->GetVictim())
             bot->AttackStop();
         if (!Rooted(bot))
@@ -327,14 +373,39 @@ namespace BrainImpl
     bool RogueWantsBehind(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
-        if (!t || Rooted(bot) || !bot->IsWithinMeleeRange(t) || t->isInBack(bot) || DamageImmune(t))
+        if (!t)
             return false;
         uint64 key = bot->GetGUID().GetRawValue();
+        if (t->isInBack(bot))
+        {
+            std::lock_guard<std::mutex> lock(g_rgLock);
+            g_rgRearFails[key] = 0;  // got behind: the orbit works against this target
+            return false;
+        }
+        if (Rooted(bot) || !bot->IsWithinMeleeRange(t) || DamageImmune(t))
+            return false;
         std::lock_guard<std::mutex> lock(g_rgLock);
         uint32& start = g_rgBehindStart[key];
         if (start && c.now - start < 1200)
             return true;  // reposition in progress
         bool held = StunLeft(t) > 800 || Controlled(t);
+        // ladder fix: a reposition that ended still in front (we are here, not behind) is a failure; two in a row against
+        // a free target: no rear orbit for 10 s
+        uint32& fails = g_rgRearFails[key];
+        uint32& counted = g_rgRearCounted[key];
+        if (start && counted != start)
+        {
+            ++fails;
+            counted = start;
+        }
+        if (!held && g_rgRearBlockedTo[key] > c.now)
+            return false;
+        if (!held && fails >= 2)
+        {
+            g_rgRearBlockedTo[key] = c.now + 10000;
+            fails = 0;
+            return false;
+        }
         if (held || (WeaponClass(t) && (!start || c.now - start > 3500)))
         {
             start = c.now;
