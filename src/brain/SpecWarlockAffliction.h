@@ -103,7 +103,48 @@ namespace BrainImpl
         uint32 baitSpell;   // fake cast of the other school
     };
 
+    // ------------------------------------------------------------------------------------------------
+    // Pet by matchup (owner request 2026-11-13): Succubus vs a melee (Seduction peel), Felhunter vs casters / healers
+    // (Spell Lock, Devour Magic). Swapped only out of combat when the opponent is known in advance (bench prep, arena
+    // preparation, a duel before it starts); otherwise the default Felhunter stays. Demonology keeps its Felguard.
+    // BotTactics.Brain.WarlockMatchupPet (default 1).
+    // ------------------------------------------------------------------------------------------------
+    std::atomic<bool> g_lockMatchPet{true};
+    enum : uint32
+    {
+        L_SUM_FELHUNTER = 691, L_SUM_SUCCUBUS = 712, L_FELDOM = 18708, L_SEDUCTION = 6358,
+        PET_FELHUNTER = 417, PET_SUCCUBUS = 1863, PET_FELGUARD = 17252
+    };
+
+    // instant = bench prep (triggered summon, like the bench's hunter pet restore); otherwise a real cast, with Fel
+    // Domination first when it is ready. true = a summon went out / was started.
+    bool LockMatchupPet(Player* bot, std::vector<Player*> const& opponents, bool instant)
+    {
+        if (!g_lockMatchPet.load(std::memory_order_relaxed) || bot->getClass() != CLASS_WARLOCK || opponents.empty() ||
+            bot->IsInCombat() || !bot->IsAlive() || bot->IsMounted() || AiFactory::GetPlayerSpecTab(bot) == 1)
+            return false;
+        bool melee = false;
+        for (Player* o : opponents)
+            if (o && IsMeleeP(o))
+                melee = true;
+        uint32 summon = melee ? L_SUM_SUCCUBUS : L_SUM_FELHUNTER;
+        uint32 entry = melee ? PET_SUCCUBUS : PET_FELHUNTER;
+        if (!bot->HasSpell(summon))
+            return false;
+        Pet* pet = bot->GetPet();
+        if (pet && pet->IsAlive() && pet->GetEntry() == entry)
+            return false;
+        if (instant)
+            return bot->CastSpell(bot, summon, true) == SPELL_CAST_OK;
+        if (bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || bot->isMoving())
+            return false;
+        if (bot->HasSpell(L_FELDOM) && !bot->HasSpellCooldown(L_FELDOM) && !bot->HasAura(L_FELDOM))
+            bot->CastSpell(bot, L_FELDOM, false);
+        return bot->CastSpell(bot, summon, false) == SPELL_CAST_OK;
+    }
+
     // Felhunter: Spell Lock a heal / CC / long cast in its reach, Devour Magic a CC off a teammate or a buff off an enemy
+    // Succubus: Seduction on a melee on us (peel), never on a target our DoTs would break it on, fear DR checked
     void LockPet(Ctx& c)
     {
         Player* bot = c.bot;
@@ -111,6 +152,29 @@ namespace BrainImpl
         LockMem& lm = LockOf(c);
         if (!pet || !pet->IsAlive() || c.now - lm.petMs < 500)
             return;
+        if (pet->GetEntry() == PET_SUCCUBUS)
+        {
+            uint32 sed = 0;
+            for (uint32 id : {6358u})
+                if (pet->HasSpell(id))
+                    sed = id;
+            if (!sed || pet->HasSpellCooldown(sed) || pet->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                return;
+            for (Player* e : c.enemies)
+            {
+                if (!IsMeleeP(e) || Dist(e, bot) > 8.0f || Controlled(e) || InBreakableCc(e) || FearImmune(e) ||
+                    BtPvp::HasDamageOverTime(e) || !BtPvp::DrAllows(e, sed) || pet->GetDistance(e) > 28.0f ||
+                    !pet->IsWithinLOSInMap(e))
+                    continue;
+                if (pet->CastSpell(e, sed, false) == SPELL_CAST_OK)
+                {
+                    lm.petMs = c.now;
+                    Act(c, "seduction (succubus peel)");
+                    return;
+                }
+            }
+            return;
+        }
         uint32 lockId = pet->HasSpell(19647) ? 19647 : (pet->HasSpell(L_SPELLLOCK) ? L_SPELLLOCK : 0);
         if (lockId && !pet->HasSpellCooldown(lockId))
             for (Player* e : c.enemies)

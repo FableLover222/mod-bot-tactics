@@ -1220,6 +1220,9 @@ namespace
                 RestorePet(b);
                 TopUp(a);
                 TopUp(b);
+                // the opponent is known here: warlock pet by matchup (Succubus vs a melee, Felhunter otherwise)
+                Brain::PrepMatchupPet(a, b);
+                Brain::PrepMatchupPet(b, a);
                 if (!L.dbgLogged)
                 {
                     DebugFighterStats(l, a, 0);

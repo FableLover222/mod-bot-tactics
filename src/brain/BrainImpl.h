@@ -249,7 +249,19 @@ namespace BrainImpl
         if (bg && bg->isArena())
         {
             if (bg->GetStatus() != STATUS_IN_PROGRESS)
+            {
+                // arena preparation: the enemy team is known - warlock pet by matchup (the AI engine keeps running)
+                if (bg->GetStatus() == STATUS_WAIT_JOIN && bot->getClass() == CLASS_WARLOCK &&
+                    (g_enabled.load(std::memory_order_relaxed) || g_anyOverride.load(std::memory_order_relaxed)))
+                {
+                    std::vector<Player*> opp;
+                    for (auto const& kv : bg->GetPlayers())
+                        if (kv.second && kv.second->GetBgTeamId() != bot->GetBgTeamId())
+                            opp.push_back(kv.second);
+                    LockMatchupPet(bot, opp, false);
+                }
                 return false;
+            }
         }
         else
         {
@@ -258,6 +270,9 @@ namespace BrainImpl
                 !g_bgOn.load(std::memory_order_relaxed) && !g_anyOverride.load(std::memory_order_relaxed))
                 return g_activeCount.load(std::memory_order_relaxed) ? Off(bot) : false;
             bool duel = bot->duel && bot->duel->State == DUEL_STATE_IN_PROGRESS && bot->duel->Opponent;
+            // a duel before it starts (challenged / countdown): the opponent is known - warlock pet by matchup
+            if (!duel && bot->duel && bot->duel->Opponent && bot->getClass() == CLASS_WARLOCK && !bot->IsInCombat())
+                LockMatchupPet(bot, {bot->duel->Opponent}, false);
             if (!duel && !bot->IsInCombat())
                 return Off(bot);
             if (duel)
@@ -565,6 +580,7 @@ namespace Brain
     {
         BrainImpl::g_enabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Enable", false);
         BrainImpl::g_meleeEnabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false);
+        BrainImpl::g_lockMatchPet = sConfigMgr->GetOption<bool>("BotTactics.Brain.WarlockMatchupPet", true);
         // outside arenas (each default 0): duels, open-world PvP, battlegrounds - only while the bot itself fights an
         // enemy player; PvE / dungeons / no enemy player = playerbots as always
         BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);
@@ -605,6 +621,12 @@ namespace Brain
     void OnSpellCast(Player* p, uint32 spellId) { BrainImpl::SeenCast(p, spellId); }
 
     void ForgetSeen(ObjectGuid guid) { BrainImpl::SeenForget(guid.GetRawValue()); }
+
+    void PrepMatchupPet(Player* bot, Player* opponent)
+    {
+        if (bot && opponent)
+            BrainImpl::LockMatchupPet(bot, {opponent}, true);
+    }
 
     std::string Status()
     {

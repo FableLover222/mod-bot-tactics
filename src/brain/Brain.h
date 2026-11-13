@@ -42,6 +42,9 @@ namespace Brain
     // a fighter's cooldowns
     void OnSpellCast(Player* p, uint32 spellId);
     void ForgetSeen(ObjectGuid guid);
+    // Bench prep (opponent known): warlock pet by matchup - Succubus vs a melee, Felhunter otherwise; Demonology keeps
+    // its Felguard (BotTactics.Brain.WarlockMatchupPet)
+    void PrepMatchupPet(Player* bot, Player* opponent);
 }
 
 #endif
