@@ -168,7 +168,7 @@ namespace BrainImpl
     bool RoguePoisons(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
-        if (!t || bot->IsInCombat() || Casting(bot))
+        if (bot->IsInCombat() || Casting(bot))
             return false;
         for (Player* e : c.enemies)
             if (Dist(bot, e) < 15.0f)
@@ -185,16 +185,15 @@ namespace BrainImpl
             Item* poison;
         };
         std::vector<Want> wants;
-        if (!IsMeleeP(t))
-            if (Item* cr = c.ai->FindConsumable(RG_CRIPPLING_ITEM))
-                wants.push_back({EQUIPMENT_SLOT_OFFHAND, cr});
         // ladder fix: Wound Poison also vs the self-healing classes (Arms healed 15k per duel vs the brain Sub rogue:
         // Enraged Regeneration, Second Wind, potions; rogues went 1-3 of 16 vs Arms). The bench clears the bags, so a
         // rogue without any Wound Poison gets one stack of the top rank.
-        uint8 tc = t->getClass();
-        bool selfHealer = tc == CLASS_WARRIOR || tc == CLASS_PALADIN || tc == CLASS_DEATH_KNIGHT || tc == CLASS_DRUID ||
-                          tc == CLASS_SHAMAN || tc == CLASS_PRIEST;
-        if (IsHealerP(t) || selfHealer)
+        // owner rule (2026-11-14): the 50% healing reduction is ALWAYS on - every class (mage / warlock: potions, Drain
+        // Life, healthstones) except a rogue or a hunter (no self healing, Instant / Deadly hit harder); no target yet =
+        // Wound Poison as the default
+        uint8 tc = t ? t->getClass() : 0;
+        bool wound = tc != CLASS_ROGUE && tc != CLASS_HUNTER;
+        if (wound)
         {
             Item* found = nullptr;
             for (uint32 id : RG_WOUND_ITEMS)
@@ -205,6 +204,11 @@ namespace BrainImpl
             if (found)
                 wants.push_back({EQUIPMENT_SLOT_MAINHAND, found});
         }
+        // (Wound Poison first: one 3 s imbue fits before the opener, the second often does not - v145 vs Fire mage:
+        // Crippling went on first in 4 of 13 rounds and the main hand kept the body's Instant Poison)
+        if (t && !IsMeleeP(t))
+            if (Item* cr = c.ai->FindConsumable(RG_CRIPPLING_ITEM))
+                wants.push_back({EQUIPMENT_SLOT_OFFHAND, cr});
         for (Want const& w : wants)
         {
             Item* weapon = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, w.slot);
@@ -422,6 +426,10 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (RogueStealthed(bot))
             return RogueStealthPhase(c, t, tree);
+        // owner rule: poisons (Wound Poison on the main hand) also before a fight that does not start from stealth (world
+        // fights, BGs, a reset that dropped stealth); re-applied whenever the enchant is gone
+        if (!bot->IsInCombat() && RoguePoisons(c, t))
+            return true;
         // not in combat yet (duel start / after a reset): Stealth when the enemy is not right on us
         Player* closest = nullptr;
         for (Player* e : c.enemies)
