@@ -486,6 +486,9 @@ namespace BrainImpl
             if (def->melee && def->melee->kit->antiFear && bot->HasAuraType(SPELL_AURA_MOD_FEAR) &&
                 Cast(c, bot, def->melee->kit->antiFear, "anti-fear (break)", true))
                 return true;
+            // a stunned mage with an enemy on it Blinks out (Blink removes stuns) before spending the trinket
+            if (CasterWhileControlled(c))
+                return true;
             BreakCc(c);
             return true;
         }
