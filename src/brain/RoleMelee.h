@@ -516,7 +516,11 @@ namespace BrainImpl
         // keep the target snared (it cannot kite us); not on a target with Hand of Freedom / in our CC
         if (!Slowed(tgt) && !tgt->HasAura(A_HOF) && !InBreakableCc(tgt))
         {
-            if (k.slowMelee && inMelee && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
+            // ladder fix: not on a melee that is fighting us face to face - it does not run, the GCD belongs to the
+            // rotation (brain Arms vs Prot: 7.8 Hamstrings and 2.4 Mortal Strikes per 42 s duel, 21k vs 44k damage,
+            // 0-16); a melee that turned away / targets someone else still gets it
+            bool meleeOnUs = IsMeleeP(tgt) && tgt->GetVictim() == bot && !tgt->isInBack(bot) && Hp(bot) > 35.0f;
+            if (k.slowMelee && inMelee && !meleeOnUs && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
             if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && !SnareImmune(c, tgt, k.slowRanged) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
                 return;
