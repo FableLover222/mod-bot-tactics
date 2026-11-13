@@ -399,6 +399,31 @@ namespace
         return "lane " + std::to_string(l + 1);
     }
 
+    // World rounds (mask 1024): the FFA flag on the fighter AND its pets / guardians, like Player::UpdateFFAPvPState.
+    // The flag was set on the players only: Unit::_IsValidAttackTarget checks the attacker's own FFA flag
+    // ("IsFFAPvP() && target->IsFFAPvP()"), so a pet was no valid attacker of the unflagged-PvP enemy - PetAI::
+    // _needToStop dropped every attack and the pet went back to its owner (melee agent mv16: 0 of 6 world rounds with
+    // the hunter pet > 5 yd from the hunter, 6 of 6 in duels; old AI and brain alike). Returns true if anything changed.
+    bool SetWorldFfa(Player* p, bool on)
+    {
+        bool changed = false;
+        auto apply = [&](Unit* u)
+        {
+            if (u->HasByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP) == on)
+                return;
+            if (on)
+                u->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+            else
+                u->RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+            changed = true;
+        };
+        apply(p);
+        for (Unit* controlled : p->m_Controlled)
+            if (controlled && controlled->IsInWorld())
+                apply(controlled);
+        return changed;
+    }
+
     void StopRecording(uint32 l, std::string const& result, uint64 durMs);
 
     // v113: spells of talents the character does NOT have in its active spec (rank spells, their higher ranks
@@ -1206,7 +1231,7 @@ namespace
                 if (g.pvpMask > 0 && (g.pvpMask & 1024))
                 {
                     for (Player* p : {a, b})
-                        p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                        SetWorldFfa(p, true);
                     a->SetSelection(b->GetGUID());
                     b->SetSelection(a->GetGUID());
                     // v98: mask 128 = both start on a ground mount, out of combat (world PvP opener test: the bots
@@ -1438,9 +1463,8 @@ namespace
                 // timed out with no fight). Re-assert it every tick from the round start, a cheap flag check.
                 if (worldFight && !ended && !timeout)
                     for (Player* p : {a, b})
-                        if (!p->IsFFAPvP())
+                        if (bool const lost = !p->IsFFAPvP(); SetWorldFfa(p, true) && lost)  // pets too
                         {
-                            p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
                             LOG_INFO("module", "[Bench] {}: FFA flag lost on {} at {} ms - re-set", LaneTag(l),
                                      p->GetName(), L.stMs);
                         }
@@ -1495,8 +1519,7 @@ namespace
                         p->NearTeleportTo(x, y, z, s == 0 ? 0.0f : 3.14159265f, false, false, true /*withPet*/);
                     }
                     for (Player* p : {a, b})
-                        if (!p->IsFFAPvP())
-                            p->SetByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                        SetWorldFfa(p, true);
                     a->Attack(b, true);
                     b->Attack(a, true);
                 }
@@ -1518,7 +1541,7 @@ namespace
                 {
                     for (Player* p : {a, b})
                     {
-                        p->RemoveByteFlag(UNIT_FIELD_BYTES_2, 1, UNIT_BYTE2_FLAG_FFA_PVP);
+                        SetWorldFfa(p, false);
                         p->AttackStop();
                         p->CombatStop(true);
                     }
