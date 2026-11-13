@@ -36,6 +36,11 @@ namespace BrainImpl
         uint32 fearMs = 0;
         uint32 petMs = 0;
         uint32 tapMs = 0;
+        // DoT re-apply limit vs a dispeller: when our last Corruption went on (and on whom); one gone within 8 s was
+        // dispelled -> no second one before corrDispelMs + 8 s
+        uint32 corrMs = 0;
+        uint64 corrTgt = 0;
+        uint32 corrDispelMs = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -61,8 +66,26 @@ namespace BrainImpl
     bool LockDots(Ctx& c, Unit* t, bool corruption, uint32 curse, char const* tag)
     {
         Player* bot = c.bot;
-        if (corruption && Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()) && Cast(c, t, L_CORR, "corruption"))
-            return true;
+        if (corruption && Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()))
+        {
+            // mv22 Destro vs Shadow priest: the priest dispelled every Corruption (8 per duel) and the warlock re-dotted
+            // into it until out of mana. Ours gone within 8 s of the cast = dispelled: no re-dot for 8 s, the fire /
+            // shadow casts go first.
+            LockMem& lm = LockOf(c);
+            uint64 tg = t->GetGUID().GetRawValue();
+            if (lm.corrTgt == tg && lm.corrMs && c.now - lm.corrMs < 8000 && c.now - lm.corrMs > 1500)
+            {
+                lm.corrDispelMs = c.now;
+                lm.corrMs = 0;
+            }
+            bool hold = lm.corrTgt == tg && lm.corrDispelMs && c.now - lm.corrDispelMs < 8000;
+            if (!hold && Cast(c, t, L_CORR, "corruption"))
+            {
+                lm.corrMs = c.now;
+                lm.corrTgt = tg;
+                return true;
+            }
+        }
         if (!HasOurCurse(c, t))
         {
             Player* tp = t->ToPlayer();
@@ -173,7 +196,8 @@ namespace BrainImpl
         if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
         {
             // Drain Life / Drain Soul: through a melee only when we are rooted anyway; an interrupt in reach ends it
-            if (InterruptThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot)))
+            // a kick in reach ends it (KickThreat: <= 10 yd, the kicker has the mana; a ranged silence only locks a school)
+            if (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot)))
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (threat)");
