@@ -80,6 +80,20 @@ namespace BrainImpl
         {D_GRIP, CLASS_DEATH_KNIGHT, 5.0f, 30.0f},
     };
 
+    // Battle Shout does not stack with (Greater) Blessing of Might: with a paladin's blessing on us the shout still
+    // "succeeds" but no aura lands, so a "shout missing" check recast it every GCD (Arms + Holy paladin 2v2 mirror:
+    // 180 shouts per match, the rage gone, 16 of 16 matches timed out at 28k damage per side).
+    bool HasMightBlessing(Unit* u)
+    {
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            uint32 first = sSpellMgr->GetFirstSpellInChain(kv.first);
+            if (first == 19740 || first == 25782)
+                return true;
+        }
+        return false;
+    }
+
     Kit MakeHunterKit()
     {
         Kit k;

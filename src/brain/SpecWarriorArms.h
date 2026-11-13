@@ -26,7 +26,7 @@ namespace BrainImpl
             Act(c, "battle stance (back)");
         }
         uint32 shout = Rank(c, W_BATTLESHOUT);
-        if (shout && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
+        if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
             return true;
         if (t && bot->GetPower(POWER_RAGE) < 200 && Hp(bot) > 50.0f && Cast(c, bot, W_BLOODRAGE, "bloodrage"))
