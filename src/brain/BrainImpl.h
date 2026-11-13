@@ -40,6 +40,7 @@
 #include "brain/SpecMageArcane.h"
 #include "brain/SpecWarlockAffliction.h"
 #include "brain/SpecDruidBalance.h"
+#include "brain/SpecPriestShadow.h"
 #include "brain/SpecWarriorProt.h"
 #include "brain/SpecWarlockDemonology.h"
 #include "brain/SpecHunterBM.h"
@@ -85,6 +86,7 @@ namespace BrainImpl
         {CLASS_MAGE, 1, Role::Ranged, 1, &SPEC_MAGE_FIRE, nullptr, nullptr},
         {CLASS_MAGE, 0, Role::Ranged, 1, &SPEC_MAGE_ARCANE, nullptr, nullptr},
         {CLASS_DRUID, 0, Role::Ranged, 1, &SPEC_DRUID_BALANCE, nullptr, nullptr},
+        {CLASS_PRIEST, 2, Role::Ranged, 1, &SPEC_PRIEST_SHADOW, nullptr, nullptr},
         {CLASS_WARRIOR, 2, Role::Melee, 2, nullptr, nullptr, &SPEC_WARRIOR_PROT},
         {CLASS_WARLOCK, 1, Role::Ranged, 1, &SPEC_WARLOCK_DEMO, nullptr, nullptr},
         {CLASS_HUNTER, 0, Role::Ranged, 1, &SPEC_HUNTER_BM, nullptr, nullptr},
