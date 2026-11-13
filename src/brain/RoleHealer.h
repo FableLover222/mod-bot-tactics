@@ -316,14 +316,29 @@ namespace BrainImpl
                     MoveTo(c, lastT->GetPositionX(), lastT->GetPositionY(), lastT->GetPositionZ(), "close in on the last healer");
                     break;
                 }
+                // v142: arena, team healthy, mana to spend: be where the damage target can be hit - next to the partner
+                // when it sees the target, else toward the target - and stand there instead of behind the pillar.
+                // Mage + Disc mirror: the Disc was idle 39.5% of engaged time, 10-15 s without a cast at 50-90% mana
+                // after each "reposition (pillar)" (no enemy in LOS), 7 of 16 matches timed out.
+                Player* pk = DamageTarget(c);
+                float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+                bool offense = !c.world && !lastT && pk && lh >= 80.0f && myMana > 30.0f && !closeMelee;
+                if (offense && (Dist(bot, pk) > 30.0f || !Los(bot, pk)))
+                {
+                    if (partner && partner != bot && Los(partner, pk) && Dist(partner, pk) < 30.0f && Dist(bot, partner) > 3.0f)
+                        MoveTo(c, partner->GetPositionX(), partner->GetPositionY(), partner->GetPositionZ(), "peek (to partner)");
+                    else
+                        MoveTo(c, pk->GetPositionX(), pk->GetPositionY(), pk->GetPositionZ(), "peek (into los)");
+                    break;
+                }
                 // proactive pillar play while the team is safe: a spot with LOS to the partner and out of the enemy
                 // casters' / healer's LOS (re-evaluated every 2 s, moved to only when clearly better)
-                if (!lastT && lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
+                if (!offense && !lastT && lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))
                 {
                     s.losValid = PillarSpot(c, partner, nullptr, 6.0f, s.lx, s.ly, s.lz);
                     s.losPickMs = c.now;
                 }
-                if (!lastT && lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
+                if (!offense && !lastT && lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                     MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
                 else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
                     MoveTo(c, x, y, z, "keep distance");

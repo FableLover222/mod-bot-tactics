@@ -96,6 +96,36 @@ namespace BrainImpl
         return false;
     }
 
+    // A friendly dispel of only a root / snare (Frost Nova, Frostbite) on a ranged partner nobody is in melee with is
+    // not worth 14% base mana (mage + Disc 2v2 mirror: ~16 partner dispels per match, both priests OOM by ~120 s and
+    // 9 of 16 matches went to the 300 s timeout as a wand fight).
+    bool PartnerDispelWorth(Ctx& c, Player* partner)
+    {
+        bool hard = false, root = false;
+        for (auto const& kv : partner->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel != DISPEL_MAGIC || kv.second->IsPositive())
+                continue;
+            if (BtPvp::IsCcSpell(si) || si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) ||
+                si->HasAura(SPELL_AURA_MOD_SILENCE) || si->HasAura(SPELL_AURA_MOD_CONFUSE))
+            {
+                if (!(si->HasAura(SPELL_AURA_MOD_ROOT) && !si->HasAura(SPELL_AURA_MOD_STUN) && !si->HasAura(SPELL_AURA_MOD_FEAR) &&
+                      !si->HasAura(SPELL_AURA_MOD_SILENCE) && !si->HasAura(SPELL_AURA_MOD_CONFUSE)))
+                    hard = true;
+                else
+                    root = true;
+            }
+            else if (si->HasAura(SPELL_AURA_MOD_ROOT))
+                root = true;
+        }
+        if (hard)
+            return true;
+        if (!root)
+            return false;
+        return IsMeleeP(partner) || MeleeOn(c, partner, 10.0f) || Hp(partner) < 50.0f;
+    }
+
     // v116: an enemy mage with Spellsteal in reach - our buffs are its buffs (matrix Disc vs Frost mage: 21.6 Spellsteals
     // per round on 11 PoM / 8 Renew / 6 PW:S, 0-12 with 4 timeouts)
     bool SpellStealer(Ctx& c)
@@ -155,7 +185,8 @@ namespace BrainImpl
             onMe->getClass() == CLASS_WARRIOR && Cast(c, bot, P_FEARWARD, "fear ward self"))
             return true;
         // friendly dispel of hard CC on the partner (HoJ, Repentance, Polymorph, Fear, root)
-        if (partner && Hp(low) > 25.0f && DispelUseful(partner, true) && Cast(c, partner, P_DISPEL, "dispel partner cc"))
+        if (partner && Hp(low) > 25.0f && DispelUseful(partner, true) && PartnerDispelWorth(c, partner) &&
+            Cast(c, partner, P_DISPEL, "dispel partner cc"))
             return true;
         if (!Controlled(bot) && DispelUseful(bot, true) && Cast(c, bot, P_DISPEL, "dispel self"))
             return true;
@@ -308,6 +339,12 @@ namespace BrainImpl
             return true;
         if (lh > 92.0f && partner && !partner->HasAura(P_WEAKSOUL) && MeleeOn(c, partner, 8.0f) && Cast(c, partner, P_SHIELD, "pw:shield partner"))
             return true;
+        // v142: pre-shield the partner an enemy is targeting (a caster too, not only a melee in contact) while mana allows
+        if (partner && partner != bot && mana > 50.0f && !partner->HasAura(P_WEAKSOUL) && !partner->HasAura(Rank(c, P_SHIELD)))
+            for (Player* e : c.enemies)
+                if (e->GetVictim() == partner && Dist(e, partner) < 40.0f && Los(e, partner) &&
+                    Cast(c, partner, P_SHIELD, "pw:shield partner (pre-shield)"))
+                    return true;
         return false;
     }
 
