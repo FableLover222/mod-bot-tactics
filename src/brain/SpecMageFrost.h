@@ -247,11 +247,27 @@ namespace BrainImpl
     }
 
     // a ward (Frost / Fire Ward, any rank) of the given rank-1 id up on u
+    // (explicit rank lists: the ward ranks are not chained in spell_ranks here - GetFirstSpellInChain(43010) is 43010, so the
+    // chain check never saw a max-rank Fire Ward and a reflected Flame Shock killed our Ele at 1 HP: casters26 draw)
     bool HasWard(Unit* u, uint32 first)
     {
+        static uint32 const FIRE[] = {543, 8457, 8458, 10223, 10225, 27128, 43010};
+        static uint32 const FROST[] = {6143, 8461, 8462, 10177, 28609, 32796, 43012};
         for (auto const& kv : u->GetAppliedAuras())
-            if (kv.second->IsPositive() && sSpellMgr->GetFirstSpellInChain(kv.first) == first)
+        {
+            if (!kv.second->IsPositive())
+                continue;
+            if (sSpellMgr->GetFirstSpellInChain(kv.first) == first)
                 return true;
+            if (first == 543)
+                for (uint32 id : FIRE)
+                    if (kv.first == id)
+                        return true;
+            if (first == 6143)
+                for (uint32 id : FROST)
+                    if (kv.first == id)
+                        return true;
+        }
         return false;
     }
 
