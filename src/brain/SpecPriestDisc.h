@@ -6,6 +6,14 @@ namespace BrainImpl
 {
     bool DispelUseful(Unit* u, bool friendly);
 
+    // v120: an enemy that dispels magic off itself (priest, paladin) takes our SW:Pain / Devouring Plague right away;
+    // re-applying it every GCD (Disc mirror: 10 SW:P per round) burned our mana. Against those, one DoT per 8 s.
+    bool DotNotWar(Ctx& c, Unit* t)
+    {
+        bool selfDispel = t->getClass() == CLASS_PRIEST || t->getClass() == CLASS_PALADIN;
+        return !selfDispel || c.now - c.s->lastDotMs > 8000;
+    }
+
     // v118: an offensive Dispel Magic takes 2 random visible magic buffs. A worthwhile one among many (Frost mage:
     // Arcane Intellect, Ice / Molten Armor, Mana Shield, Ice Barrier, Icy Veins, Fingers of Frost) mostly missed it - the
     // priest re-dispelled the same Icy Veins up to 5 times (v117: 5.4 offensive dispels per round, mana gone by 100 s).
@@ -16,6 +24,9 @@ namespace BrainImpl
             return false;
         uint32 total = 0;
         uint32 worth = 0;
+        // v120: priest buffs (Renew, PW:S, Inner Fire, PoM) only count as Spellstolen ones, on a mage. On an enemy priest
+        // the brain dispelled every Renew / Shield it put up (Disc mirror: 11.5 dispels per round, OOM at 60 s, 0-16)
+        bool stolen = u->getClass() == CLASS_MAGE;
         for (auto const& kv : *u->GetVisibleAuras())
         {
             Aura* a = kv.second->GetBase();
@@ -25,9 +36,10 @@ namespace BrainImpl
             ++total;
             uint32 id = si->Id;
             uint32 first = sSpellMgr->GetFirstSpellInChain(id);
-            if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 53601 || id == 54428 || id == 6940 ||
-                id == 10060 || id == 12472 || id == 29166 || id == 53563 || first == 139 || first == 17 || first == 588 ||
-                id == 41635 || (first == 11426 && u->GetHealthPct() < 50.0f))
+            // (v124: no Sacred Shield - a Holy paladin recasts it for free; Disc vs Holy pal: 16.6 dispels on it per round, OOM at 60 s)
+            if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 54428 || id == 6940 ||
+                id == 10060 || id == 12472 || id == 29166 || id == 53563 ||
+                (stolen && (first == 139 || first == 17 || first == 588 || id == 41635)) || (first == 11426 && u->GetHealthPct() < 50.0f))
                 ++worth;
         }
         if (!worth)
@@ -61,12 +73,12 @@ namespace BrainImpl
                 if (!kv.second->IsPositive())
                     continue;
                 uint32 id = si->Id;
-                if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 53601 || id == 54428 ||
+                if (id == A_HOF || id == 1022 || id == 5599 || id == 10278 || id == 54428 ||
                     id == 6940 || id == 10060 || id == 12472 || id == 29166 || id == 53563)
                     return true;
                 // v116: our own buffs a mage Spellstole (Renew, PW:S, Inner Fire, PoM)
                 uint32 first = sSpellMgr->GetFirstSpellInChain(id);
-                if (first == 139 || first == 17 || first == 588 || id == 41635)
+                if (u->getClass() == CLASS_MAGE && (first == 139 || first == 17 || first == 588 || id == 41635))
                     return true;
                 // v117: Ice Barrier only when it shields a kill (below 50%); never Mana Shield - it burns the mage's own mana,
                 // and a dispel war on it cost v116 21 Dispel Magics per round (Disc vs Frost mage 1-27, 17 of 32 over 120 s)
@@ -140,6 +152,32 @@ namespace BrainImpl
             return true;
         if (!Controlled(bot) && DispelUseful(bot, true) && Cast(c, bot, P_DISPEL, "dispel self"))
             return true;
+        // v122: enemy DoTs on us. Dispel Magic takes 2 magic DoTs (SW:Pain, Vampiric Touch, Corruption, Immolate ...; never
+        // Unstable Affliction: its dispel silences us); Abolish Disease on Devouring Plague. Disc vs Shadow was 0-16 with
+        // no dispel on ourselves at all.
+        if (!Controlled(bot))
+        {
+            uint32 magicDots = 0;
+            bool disease = false;
+            for (auto const& kv : bot->GetAppliedAuras())
+            {
+                Aura const* a = kv.second->GetBase();
+                SpellInfo const* si = a->GetSpellInfo();
+                if (kv.second->IsPositive() || !(si->HasAura(SPELL_AURA_PERIODIC_DAMAGE) || si->HasAura(SPELL_AURA_PERIODIC_LEECH)))
+                    continue;
+                Unit* by = a->GetCaster();
+                if (!by || !bot->IsHostileTo(by))
+                    continue;
+                if (si->Dispel == DISPEL_MAGIC && sSpellMgr->GetFirstSpellInChain(si->Id) != 30108)
+                    ++magicDots;
+                else if (si->Dispel == DISPEL_DISEASE)
+                    disease = true;
+            }
+            if (magicDots >= (Hp(bot) < 70.0f ? 1u : 2u) && Cast(c, bot, P_DISPEL, "dispel dots self"))
+                return true;
+            if (disease && !bot->HasAura(552) && Hp(bot) < 90.0f && Cast(c, bot, 552, "abolish disease self"))
+                return true;
+        }
         if (lh < (stealer ? 70.0f : 95.0f) && (lowAttacked || lh < (stealer ? 70.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
             return true;
         // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
@@ -169,13 +207,19 @@ namespace BrainImpl
             return false;
         uint32 scream = Rank(c, P_SCREAM);
         uint32 screamLeft = OnCd(bot, scream) ? bot->GetSpellCooldownDelay(scream) : 0;
-        bool dotOk = !IsMeleeP(t) || screamLeft > (c.enemies.size() == 1 ? 4000u : 8000u);
+        bool dotOk = (!IsMeleeP(t) || screamLeft > (c.enemies.size() == 1 ? 4000u : 8000u)) && DotNotWar(c, t);
         if (Hp(t) < 30.0f && Hp(bot) > 50.0f && Cast(c, t, P_SWD, "sw:death (execute)"))
             return true;
         if (dotOk && !t->HasAura(Rank(c, P_DEVOUR), bot->GetGUID()) && Cast(c, t, P_DEVOUR, "devouring plague"))
+        {
+            c.s->lastDotMs = c.now;
             return true;
+        }
         if (dotOk && !t->HasAura(Rank(c, P_SWP), bot->GetGUID()) && Cast(c, t, P_SWP, "sw:pain (offense)"))
+        {
+            c.s->lastDotMs = c.now;
             return true;
+        }
         // v117: healthy and not trained: Mind Blast also into a ready interrupt (a Counterspell on it locks only Shadow;
         // Penance / Holy Fire / Smite stay castable) - waiting for the interrupt to go on cooldown meant no damage at all
         bool baitOk = !trained && Hp(bot) > 70.0f;
@@ -185,7 +229,9 @@ namespace BrainImpl
             return true;
         // v116: Mana Burn a mana user with a full bar in a 1v1 (a Frost mage out of mana stops at Frostbolt)
         float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
-        if (!trained && c.enemies.size() == 1 && t->GetMaxPower(POWER_MANA) && t->GetPower(POWER_MANA) * 100 / t->GetMaxPower(POWER_MANA) > 35 &&
+        // v122: not into a Shadow priest (Vampiric Touch / Dispersion refill it; Disc vs Shadow: 4.7 Mana Burns per round,
+        // our mana gone at 90 s, the Shadow's at 25-50%)
+        if (!trained && c.enemies.size() == 1 && !t->HasSpell(15473) && t->GetMaxPower(POWER_MANA) && t->GetPower(POWER_MANA) * 100 / t->GetMaxPower(POWER_MANA) > 35 &&
             myMana > 40.0f && CastSafe(c, 3000) && Cast(c, t, P_MANABURN, "mana burn"))
             return true;
         return false;
@@ -270,8 +316,13 @@ namespace BrainImpl
             // in a 1v1 the fear is our free-cast window: SW:P on the warrior blocked half of our Screams)
             if (IsMeleeP(e) && !screamFar)
                 continue;
+            if (!DotNotWar(c, e))
+                continue;
             if (Dist(bot, e) < 30.0f && Cast(c, e, P_SWP, lastOne ? "sw:pain (last enemy)" : "sw:pain"))
+            {
+                c.s->lastDotMs = c.now;
                 return true;
+            }
         }
         if (dt && !InBreakableCc(dt))
         {

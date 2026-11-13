@@ -27,7 +27,20 @@ namespace BrainImpl
     bool CastSafe(Ctx& c, uint32 castMs)
     {
         // a melee next to us whose interrupt is on cooldown cannot stop the cast: heal through it
-        return !InterruptThreat(c, castMs);
+        return !InterruptThreat(c, castMs, true);  // v122: melee kicks only
+    }
+
+    // v124: an enemy with an offensive cooldown up (Recklessness, Death Wish, Bladestorm, Avenging Wrath, Adrenaline
+    // Rush, Shadow Dance, Killing Spree, Berserk, Unholy Frenzy, Rapid Fire, Icy Veins, Arcane Power, Bloodlust /
+    // Heroism, Metamorphosis)
+    bool EnemyBursting(Unit* e)
+    {
+        static uint32 const ids[] = {1719, 12292, 46924, 31884, 13750, 51713, 51690, 50334, 49016, 3045, 12472, 12042,
+                                     2825, 32182, 47241};
+        for (uint32 id : ids)
+            if (e->HasAura(id))
+                return true;
+        return false;
     }
 
     // v118: wand (Shoot) on t while standing with nothing else to cast. Any later cast cancels it (a wand auto-repeat
@@ -134,12 +147,14 @@ namespace BrainImpl
         Player* partner = c.partner;
 
         // Cancel a cast that is about to be interrupted (enemy with a ready interrupt got in reach).
-        if (Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+        // (a finished projectile cast - Smite / Holy Fire in the air, SPELL_STATE_DELAYED - is no cast: go on)
+        Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if (cs && cs->getState() != SPELL_STATE_DELAYED)
         {
             int32 left = cs->GetCastTimeRemaining();
             // a bait-school cast is the fake cast: let them kick it, it only locks that school
             bool bait = sp.baitSchoolMask && cs->GetSpellInfo()->GetSchoolMask() == sp.baitSchoolMask;
-            if (!bait && left > 250 && InterruptThreat(c, uint32(left)))
+            if (!bait && left > 250 && InterruptThreat(c, uint32(left), true))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
@@ -152,7 +167,7 @@ namespace BrainImpl
             // v114: a healing channel (Penance) is never cancelled - its first bolt already landed and every further one
             // is a heal; cancelling it on a melee with a ready interrupt left the priest with no heal at all in a duel
             // vs a warrior (matrix: Disc duel vs old Arms 0-16, 15k healing per round vs the old priest's 46k)
-            if (!ch->GetSpellInfo()->IsPositive() && InterruptThreat(c, 600) && Hp(bot) > 30.0f)
+            if (!ch->GetSpellInfo()->IsPositive() && InterruptThreat(c, 600, true) && Hp(bot) > 30.0f)
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (interrupt threat)");
@@ -214,7 +229,10 @@ namespace BrainImpl
                     }
                     if (!c.world && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                         MoveTo(c, s.lx, s.ly, s.lz, "kite pillar to pillar");
-                    else if (!Controlled(onMe) && (Slowed(onMe) || d > 4.0f) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
+                    // v124: outside arenas (no pillars) kite a slowed melee only when low or while it bursts; otherwise
+                    // stand and cast (Resto shaman vs warrior: 132 "kite slowed melee" per duel instead of casting)
+                    else if (!Controlled(onMe) && (Slowed(onMe) || d > 4.0f) &&
+                             (!c.world || Hp(bot) < 50.0f || EnemyBursting(onMe)) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite slowed melee");
                     else
                     {

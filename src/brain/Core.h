@@ -166,6 +166,7 @@ namespace BrainImpl
         bool losValid = false;
         uint32 lastShieldMs = 0;
         uint32 lastBaitMs = 0;
+        uint32 lastDotMs = 0;   // v120: last SW:Pain / Devouring Plague we put out (no re-apply into a dispel war)
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
         // melee
@@ -381,7 +382,10 @@ namespace BrainImpl
     }
 
     // Enemy whose ready interrupt can reach us before a cast of castMs ends.
-    Player* InterruptThreat(Ctx& c, uint32 castMs)
+    // kickOnly (v122, healers): melee-range kicks only (Pummel, Kick, Mind Freeze, Rebuke, Shield Bash). A ranged
+    // interrupt (Counterspell, Silence, Wind Shear) ready all duel long meant no cast-time heal at all; a ranged kick only
+    // locks that school.
+    Player* InterruptThreat(Ctx& c, uint32 castMs, bool kickOnly = false)
     {
         Player* bot = c.bot;
         for (Player* e : c.enemies)
@@ -399,6 +403,8 @@ namespace BrainImpl
                 // 1.9 / min instead of 0.4, hunter+Disc vs HPal+Arms fell to 8/32 - a warrior always counts)
                 SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
                 float r = si ? std::max(si->GetMaxRange(false), 5.0f) : 5.0f;
+                if (kickOnly && r > 10.0f)
+                    continue;
                 float closing = 0.0f;
                 if (!Rooted(e) && r <= 6.0f)
                     closing = (Slowed(e) ? 2.5f : 6.0f) * float(castMs) / 1000.0f;
