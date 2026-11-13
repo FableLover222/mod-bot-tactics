@@ -38,6 +38,7 @@
 #include "brain/SpecMageFrost.h"
 #include "brain/SpecMageFire.h"
 #include "brain/SpecMageArcane.h"
+#include "brain/SpecWarlockAffliction.h"
 #include "brain/SpecWarriorProt.h"
 
 namespace BrainImpl
