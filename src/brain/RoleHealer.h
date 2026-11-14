@@ -71,6 +71,15 @@ namespace BrainImpl
         return false;
     }
 
+    // an enemy melee in a fear with > 2.5 s left within r (MeleeOn skips controlled enemies)
+    Player* FearedMeleeNear(Ctx& c, float r)
+    {
+        for (Player* e : c.enemies)
+            if (IsMeleeP(e) && e->HasAuraType(SPELL_AURA_MOD_FEAR) && HardCcLeft(e) > 2500 && Dist(c.bot, e) < r)
+                return e;
+        return nullptr;
+    }
+
     // Healer positioning score of a point (lower = better): keep LOS / range to our partner, break LOS to enemy
     // casters and the enemy healer (pillar play), stay out of enemy melee reach, short walk. trained = a melee is on
     // us: points that do not gain distance from it are penalised, the enemy healer's LOS weighs more (its melee
@@ -340,6 +349,10 @@ namespace BrainImpl
                 }
                 if (!offense && !lastT && lh > 60.0f && !closeMelee && s.losValid && bot->GetDistance2d(s.lx, s.ly) > 1.5f)
                     MoveTo(c, s.lx, s.ly, s.lz, "reposition (pillar)");
+                // priest peel package (owner feedback 2026-11-14: "Psychic Scream, then run out of melee range"): while our
+                // fear holds the melee (> 2.5 s left), open the gap - the melee then has to cross it again under our casts
+                else if (Player* fm = FearedMeleeNear(c, 18.0f); fm && bot->getClass() == CLASS_PRIEST && AwayPoint(c, fm, 10.0f, partner, x, y, z))
+                    MoveTo(c, x, y, z, "run from feared melee");
                 else if (closeMelee && !Controlled(closeMelee) && Slowed(closeMelee) && AwayPoint(c, closeMelee, 6.0f, partner, x, y, z))
                     MoveTo(c, x, y, z, "keep distance");
                 else
