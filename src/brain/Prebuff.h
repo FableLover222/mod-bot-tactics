@@ -1,0 +1,134 @@
+/*
+ * mod-bot-tactics - PvP brain: prebuff during the duel countdown (owner feedback 2026-11-14: "the mage started a duel
+ * without Ice Barrier, the shaman dropped no totems"). The 3 s countdown is free time: self buffs, absorbs, forms and
+ * totems go up before the first hit. Self-targeted spells only (nothing hostile before the duel starts); each one only
+ * when it is missing; one GCD per call, in priority order per class / spec.
+ */
+
+namespace BrainImpl
+{
+    // ids of spells whose spec headers may not be registered (Prebuff only needs the rank-1 id)
+    enum : uint32
+    {
+        PB_EARTHSHIELD = 974, PB_WATERSHIELD = 52127, PB_SACREDSHIELD = 53601, PB_SEAL_WISDOM = 20166
+    };
+
+    // a totem of this element (SUMMON_SLOT_TOTEM_FIRE + 0 fire, 1 earth, 2 water, 3 air) is down
+    bool TotemUp(Player* bot, uint8 element)
+    {
+        return !bot->m_SummonSlot[SUMMON_SLOT_TOTEM_FIRE + element].IsEmpty();
+    }
+
+    bool PreAura(Ctx& c, uint32 first, char const* what)
+    {
+        uint32 id = Rank(c, first);
+        return id && !c.bot->HasAura(id) && Cast(c, c.bot, first, what);
+    }
+
+    bool PreTotem(Ctx& c, uint8 element, uint32 first, char const* what)
+    {
+        return Rank(c, first) && !TotemUp(c.bot, element) && Cast(c, c.bot, first, what);
+    }
+
+    // true = a buff went out this tick
+    bool Prebuff(Ctx& c, Player* opp)
+    {
+        Player* bot = c.bot;
+        if (Casting(bot) || bot->IsMounted())
+            return false;
+        uint8 tab = AiFactory::GetPlayerSpecTab(bot);
+        bool oppMelee = opp && IsMeleeP(opp);
+        switch (bot->getClass())
+        {
+            case CLASS_MAGE:
+            {
+                if (!MageArmorUp(bot))
+                {
+                    uint32 armor = tab == 2 ? (oppMelee ? M_ICEARMOR : M_MOLTEN) : (tab == 1 ? M_MOLTEN : M_MAGEARMOR);
+                    if (Cast(c, bot, armor, "prebuff armor"))
+                        return true;
+                }
+                if (PreAura(c, M_BARRIER, "prebuff ice barrier"))
+                    return true;
+                if (tab == 2 && !WaterElemental(bot) && Cast(c, bot, M_ELEMENTAL, "prebuff water elemental"))
+                    return true;
+                if (!bot->HasAuraType(SPELL_AURA_SCHOOL_ABSORB) && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD) &&
+                    Cast(c, bot, 1463, "prebuff mana shield"))
+                    return true;
+                return false;
+            }
+            case CLASS_PRIEST:
+            {
+                if (tab == 2 && PreAura(c, S_FORM, "prebuff shadowform"))
+                    return true;
+                if (PreAura(c, P_INNERFIRE, "prebuff inner fire"))
+                    return true;
+                if (opp && opp->getClass() == CLASS_WARRIOR && PreAura(c, P_FEARWARD, "prebuff fear ward"))
+                    return true;
+                if (!bot->HasAura(P_WEAKSOUL) && PreAura(c, P_SHIELD, "prebuff pw:shield"))
+                    return true;
+                if (tab == 2 && PreAura(c, S_VE, "prebuff vampiric embrace"))
+                    return true;
+                return false;
+            }
+            case CLASS_SHAMAN:
+            {
+                if (tab == 2 && Rank(c, PB_EARTHSHIELD) && !bot->HasAura(Rank(c, PB_EARTHSHIELD), bot->GetGUID()) &&
+                    Cast(c, bot, PB_EARTHSHIELD, "prebuff earth shield"))
+                    return true;
+                if (PreAura(c, PB_WATERSHIELD, "prebuff water shield"))
+                    return true;
+                if (PreTotem(c, 1, 8071, "prebuff stoneskin totem"))  // earth
+                    return true;
+                if (PreTotem(c, 0, tab == 0 && Rank(c, 30706) ? 30706u : 8227u, "prebuff fire totem"))
+                    return true;
+                if (PreTotem(c, 2, 5675, "prebuff mana spring totem"))  // water
+                    return true;
+                if (PreTotem(c, 3, 3738, "prebuff wrath of air totem"))  // air
+                    return true;
+                return false;
+            }
+            case CLASS_WARLOCK:
+            {
+                uint32 fa = Rank(c, L_FELARMOR), da = Rank(c, L_DEMONARMOR);
+                if (!(fa && bot->HasAura(fa)) && !(da && bot->HasAura(da)) &&
+                    (Cast(c, bot, L_FELARMOR, "prebuff fel armor") || Cast(c, bot, L_DEMONARMOR, "prebuff demon armor")))
+                    return true;
+                float mana = ManaPct(bot);
+                if (mana < 90.0f && Hp(bot) > 80.0f && Cast(c, bot, L_LIFETAP, "prebuff life tap"))
+                    return true;
+                return false;
+            }
+            case CLASS_DRUID:
+            {
+                if (PreAura(c, 1126, "prebuff mark of the wild"))
+                    return true;
+                if (oppMelee && PreAura(c, B_THORNS, "prebuff thorns"))
+                    return true;
+                if (tab == 0 && PreAura(c, B_MOONKIN, "prebuff moonkin form"))
+                    return true;
+                if (tab == 2 && Rank(c, B_REJUV) && !bot->HasAura(Rank(c, B_REJUV), bot->GetGUID()) &&
+                    Cast(c, bot, B_REJUV, "prebuff rejuvenation"))
+                    return true;
+                if (tab == 2 && PreAura(c, B_TREE, "prebuff tree of life"))
+                    return true;
+                return false;
+            }
+            case CLASS_PALADIN:
+            {
+                if (tab != 0)
+                    return false;
+                if (Rank(c, PB_SACREDSHIELD) && !bot->HasAura(Rank(c, PB_SACREDSHIELD), bot->GetGUID()) &&
+                    Cast(c, bot, PB_SACREDSHIELD, "prebuff sacred shield"))
+                    return true;
+                if (PreAura(c, PB_SEAL_WISDOM, "prebuff seal of wisdom"))
+                    return true;
+                if (PreAura(c, 19746, "prebuff concentration aura"))
+                    return true;
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
+}  // namespace BrainImpl

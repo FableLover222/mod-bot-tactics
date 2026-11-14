@@ -45,6 +45,7 @@
 #include "brain/SpecWarlockDemonology.h"
 #include "brain/SpecHunterBM.h"
 #include "brain/SpecHunterSurv.h"
+#include "brain/Prebuff.h"
 #include "brain/Team.h"
 
 namespace BrainImpl
@@ -274,6 +275,24 @@ namespace BrainImpl
             // a duel before it starts (challenged / countdown): the opponent is known - warlock pet by matchup
             if (!duel && bot->duel && bot->duel->Opponent && bot->getClass() == CLASS_WARLOCK && !bot->IsInCombat())
                 LockMatchupPet(bot, {bot->duel->Opponent}, false);
+            // the duel countdown: self buffs, absorbs, forms, totems before the first hit (owner feedback 2026-11-14)
+            if (!duel && bot->duel && bot->duel->Opponent && bot->duel->State == DUEL_STATE_COUNTDOWN && !bot->IsInCombat() &&
+                bot->IsAlive())
+            {
+                int ovp = g_anyOverride.load(std::memory_order_relaxed) ? OverrideOf(bot->GetGUID().GetRawValue()) : -1;
+                SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+                if (d0 && (ovp > 0 || (ovp < 0 && g_duelOn.load(std::memory_order_relaxed))) && !ai->IsLegacyPvp() &&
+                    (d0->stage < 2 || ovp >= 2 || (ovp < 0 && g_meleeEnabled.load(std::memory_order_relaxed))))
+                {
+                    Ctx pc;
+                    pc.bot = bot;
+                    pc.ai = ai;
+                    pc.s = &StateOf(bot);
+                    pc.now = getMSTime();
+                    pc.world = true;
+                    Prebuff(pc, bot->duel->Opponent);
+                }
+            }
             if (!duel && !bot->IsInCombat())
                 return Off(bot);
             if (duel)
