@@ -513,6 +513,32 @@ namespace BrainImpl
         }
         if (!inMelee && Rooted(bot) && d > 8.0f && Hp(tgt) < 30.0f && Hp(bot) > 35.0f && UseMedallion(c, "root, kill target low"))
             return;
+        // ladder fix (Arms vs Surv hunter 0-16: 26% of the duel in melee, 63% snared at 5-10 yd; vs Fire mage rooted 8-12 s
+        // at 8 yd with full rage): against a kiting ranged / caster target, break a root that still holds > 2 s, or a
+        // snare that has kept us out of reach for 2.5 s, with the PvP trinket / Every Man for Himself
+        if (!IsMeleeP(tgt) && !inMelee && d > 5.5f && d < 30.0f && Hp(tgt) > 15.0f)
+        {
+            bool held = false;
+            if (Rooted(bot))
+                for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+                    if (eff->GetBase()->GetDuration() > 2000)
+                        held = true;
+            if (Slowed(bot) && !Rooted(bot))
+            {
+                if (!s.deadZoneSince)
+                    s.deadZoneSince = c.now;
+                held = held || c.now - s.deadZoneSince > 2500;
+            }
+            else if (!Rooted(bot))
+                s.deadZoneSince = 0;
+            if (held && UseMedallion(c, "snare / root vs kiting target"))
+            {
+                s.deadZoneSince = 0;
+                return;
+            }
+        }
+        else
+            s.deadZoneSince = 0;
         // keep the target snared (it cannot kite us); not on a target with Hand of Freedom / in our CC
         if (!Slowed(tgt) && !tgt->HasAura(A_HOF) && !InBreakableCc(tgt))
         {

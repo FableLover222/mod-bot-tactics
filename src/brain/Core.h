@@ -167,6 +167,7 @@ namespace BrainImpl
         uint32 lastShieldMs = 0;
         uint32 lastBaitMs = 0;
         uint32 lastDotMs = 0;   // v120: last SW:Pain / Devouring Plague we put out (no re-apply into a dispel war)
+        uint32 deadZoneSince = 0;  // melee: first ms snared out of reach of a kiting ranged target (0 = not)
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
         // melee
