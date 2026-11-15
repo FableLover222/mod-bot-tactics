@@ -4,18 +4,23 @@
  * The coach (Core.h UpdateCoach) already keeps one sticky kill target per arena team and a "CC pending" marker. This
  * layer adds team play on top of it, each piece behind its own bit so the bench can measure it on vs off:
  *
- *   TB_BURST (1)  synced burst: offensive cooldowns (Kit burst spells, Shadow Dance, Icy Veins ...) are held until a
- *                 window - the off-target in our hard CC, the kill target stunned / low, a teammate bursting - and are
- *                 not spent into a big defensive (Pain Suppression, Divine Shield, Ice Block, Deterrence, IBF ...).
- *                 A cooldown wanted for 20 s without a window goes out anyway; a bot below 45% never holds.
+ *   TB_BURST (1)  synced burst: no offensive cooldown into a big defensive on our damage target (Pain Suppression,
+ *                 Divine Shield, Ice Block, Deterrence, IBF, Shield Wall, Dispersion; BoP / Evasion vs physical, Cloak / AMS
+ *                 vs magic), held at most 6 s; a teammate's burst makes the other one CC the off-target (the window).
  *   TB_CC    (2)  CC discipline + chains: no hard CC on a target that is already in hard CC for > 1 s (overlap), none
  *                 onto a target a teammate is casting a CC at (claims), no breakable CC on the kill target a teammate is
  *                 hitting; a breakable cast-time CC announces itself (coach ccPending) so the team stops hitting it.
  *                 The chain driver puts the next CC on the off-target when ours ends (<= 0.9 s left) and opens a chain
- *                 when the kill target is low or a teammate bursts; DR: only at full / half duration (BtPvp::DrAllows).
+ *                 when the kill target is below 70%; DR: only at full / half duration (BtPvp::DrAllows).
  *   TB_PEEL  (4)  healer peel: the DPS stuns / CCs / snares an enemy on our healer (healer < 70% or 2 on it); a stun
  *                 also on the kill target, a breakable CC on it only with the healer < 40%.
  *   TB_LOS   (8)  LOS: a melee below 55% out of our healer's LOS for > 2 s walks back into it (the kill target follows).
+ *   TB_FOCUS (32) coach kill target: an enemy healer is -25 in the score unless it is below 35% or in hard CC (not a kill that
+ *                 gets healed through)
+ *   TB_MANA (64)  healer: damage spells only above 60% mana (RoleHealer.h; default 30%) - arena 2v2 healers are out of mana by 60-80 s
+ *   TB_PEEL_CHEAP (16)  the peel with only cheap CC: rogue Gouge / Blind, warrior Intimidating Shout on an enemy on our
+ *                 healer that is not the kill target, then the snare; no stun / Strangulate spent (other classes: off).
+ *                 Bench tm6, full TB_PEEL: rogue + Disc 22-10, DK + Holy paladin 12-19 (stun / Strangulate spent).
  *
  * Switch: per bot from the arena bench (".bench arena ... team=<A bits>/<B bits>"), else BotTactics.Brain.Team (bits,
  * default 0). Arena only. Every hold / action goes to lastExecAction ("team ...") for the recorder.
@@ -33,7 +38,10 @@ namespace BrainImpl
         TB_BURST = 1,
         TB_CC = 2,
         TB_PEEL = 4,
-        TB_LOS = 8
+        TB_LOS = 8,
+        TB_PEEL_CHEAP = 16,
+        TB_FOCUS = 32,
+        TB_MANA = 64
     };
 
     std::atomic<uint32> g_teamCfg{0};
@@ -143,32 +151,6 @@ namespace BrainImpl
         return false;
     }
 
-    bool TeamBurstWindow(Ctx& c, TeamPlan& pl, Player*& why)
-    {
-        why = nullptr;
-        Player* bot = c.bot;
-        uint64 me = bot->GetGUID().GetRawValue();
-        Player* kill = TeamKill(c);
-        Player* off = TeamOff(c, kill);
-        for (auto const& kv : pl.burstMs)
-            if (kv.first != me && c.now - kv.second < 8000)
-                return true;  // join a teammate's burst
-        if (Hp(bot) < 45.0f)
-            return true;
-        if (!kill)
-            return false;
-        if (off && HardCcLeft(off) >= 2500)
-            return true;
-        if (HardCcLeft(kill) >= 1500 && !InBreakableCc(kill))
-            return true;
-        if (Hp(kill) < 40.0f)
-            return true;
-        if (!off && Hp(kill) < 75.0f)
-            return true;
-        why = kill;
-        return false;
-    }
-
     // ------------------------------------------------------------------------------------------------
     // gate: called by Cast (Core.h) right before the cast. true = hold this cast.
     // ------------------------------------------------------------------------------------------------
@@ -181,21 +163,26 @@ namespace BrainImpl
         bool hostile = tgt && tgt != bot && bot->IsHostileTo(tgt);
         if ((bits & TB_BURST) && !hostile && TeamBurstSpell(id))
         {
+            // tm2: no waiting for a window (tm1 bench: holding until a CC window cost the tempo - rogue + Disc mirror
+            // 9-20 for the holding side, Arms + Disc 4-12); only no burst into a big defensive on our damage target,
+            // at most 6 s. The window is made instead: a burst asks the teammate to CC the off-target (TeamTick).
             TeamPlan& pl = PlanOf(c);
             uint64 me = bot->GetGUID().GetRawValue();
-            Player* why = nullptr;
-            bool open = TeamBurstWindow(c, pl, why);
-            Player* kill = TeamKill(c);
-            bool def = kill && TeamBigDefensive(bot, kill) && Hp(bot) >= 45.0f;
+            Player* dt = DamageTarget(c);
+            bool def = dt && TeamBigDefensive(bot, dt) && Hp(bot) >= 45.0f;
             uint32& want = pl.wantMs[me];
+            if (!def)
+            {
+                want = 0;
+                return false;
+            }
             if (!want)
                 want = c.now;
-            if (def || (!open && c.now - want < 20000))
+            if (c.now - want < 6000)
             {
-                Act(c, def ? "team: hold burst (defensive up)" : "team: hold burst (no window)");
+                Act(c, "team: hold burst (defensive up)");
                 return true;
             }
-            want = 0;
             return false;
         }
         if ((bits & TB_CC) && hostile && TeamHardCcSpell(si))
@@ -277,7 +264,37 @@ namespace BrainImpl
         return Cast(c, t, first, what);
     }
 
-    bool TeamChain(Ctx& c, Kit const& k)
+    // Single-target CC a class puts on the off-target (rank-1 ids; the kit's own CC comes after these).
+    std::vector<uint32> const& TeamClassCc(Player* bot)
+    {
+        static std::vector<uint32> const none;
+        static std::vector<uint32> const rogue = {2094, 1776};          // Blind, Gouge
+        static std::vector<uint32> const warrior = {5246};             // Intimidating Shout
+        static std::vector<uint32> const mage = {118};                 // Polymorph
+        static std::vector<uint32> const dk = {47476};                 // Strangulate
+        static std::vector<uint32> const hunter = {19503};             // Scatter Shot
+        static std::vector<uint32> const lock = {5782, 6789};          // Fear, Death Coil
+        static std::vector<uint32> const pal = {20066, 853};           // Repentance, Hammer of Justice
+        static std::vector<uint32> const druid = {33786};              // Cyclone
+        static std::vector<uint32> const shaman = {51514};             // Hex
+        static std::vector<uint32> const priest = {64044};             // Psychic Horror (Shadow)
+        switch (bot->getClass())
+        {
+            case CLASS_ROGUE: return rogue;
+            case CLASS_WARRIOR: return warrior;
+            case CLASS_MAGE: return mage;
+            case CLASS_DEATH_KNIGHT: return dk;
+            case CLASS_HUNTER: return hunter;
+            case CLASS_WARLOCK: return lock;
+            case CLASS_PALADIN: return pal;
+            case CLASS_DRUID: return druid;
+            case CLASS_SHAMAN: return shaman;
+            case CLASS_PRIEST: return priest;
+            default: return none;
+        }
+    }
+
+    bool TeamChain(Ctx& c, Kit const& k, uint32 bits)
     {
         Player* bot = c.bot;
         Player* kill = TeamKill(c);
@@ -298,25 +315,52 @@ namespace BrainImpl
         for (auto const& kv : pl.burstMs)
             if (kv.first != bot->GetGUID().GetRawValue() && c.now - kv.second < 6000)
                 mateBurst = true;
-        bool chain = left > 0 && left <= 900;
-        bool open = left == 0 && (Hp(kill) < 60.0f || mateBurst);
+        // TB_CC: the next link when ours ends, a chain opened on a low kill target; TB_BURST: a teammate's burst opens one
+        bool chain = (bits & TB_CC) && left > 0 && left <= 900;
+        bool open = left == 0 && (((bits & TB_CC) && Hp(kill) < 70.0f) || ((bits & TB_BURST) && mateBurst));
         if (!chain && !open)
             return false;
-        for (uint32 cc : k.ccHealer)
-            if (TeamTryCc(c, off, cc, chain ? "team: cc chain (off-target)" : "team: cc off-target (burst window)"))
+        char const* what = chain ? "team: cc chain (off-target)" : "team: cc off-target";
+        // tm3: the class's off-target CCs first (tm1: the kits hold only the kill-window / peel CC - a Sub rogue has no
+        // ccHealer, a Disc only the Psychic Scream - and the driver fired ~once per 16 matches)
+        for (uint32 cc : TeamClassCc(bot))
+            if (TeamTryCc(c, off, cc, what))
                 return true;
-        if (TeamTryCc(c, off, k.stun, chain ? "team: stun chain (off-target)" : "team: stun off-target (burst window)"))
+        // Psychic Scream: only next to the off-target with the kill target out of its radius
+        if (bot->getClass() == CLASS_PRIEST && Dist(bot, off) <= 7.0f && Dist(bot, kill) > 10.0f && !FearImmune(off) &&
+            BtPvp::DrAllows(off, Rank(c, P_SCREAM)) && Cast(c, bot, P_SCREAM, what))
             return true;
-        if (k.ccShort != k.stun && TeamTryCc(c, off, k.ccShort, chain ? "team: cc chain (off-target)" : "team: cc off-target"))
+        for (uint32 cc : k.ccHealer)
+            if (TeamTryCc(c, off, cc, what))
+                return true;
+        if (TeamTryCc(c, off, k.stun, what))
+            return true;
+        if (k.ccShort != k.stun && TeamTryCc(c, off, k.ccShort, what))
             return true;
         return false;
     }
 
-    bool TeamPeel(Ctx& c, Kit const& k)
+    // TB_PEEL_CHEAP: the peel CCs that cost the kill no stun - rogue Gouge / Blind, warrior Intimidating Shout (rank-1 ids)
+    std::vector<uint32> const& TeamCheapPeelCc(Player* bot)
+    {
+        static std::vector<uint32> const none;
+        static std::vector<uint32> const rogue = {1776, 2094};  // Gouge, Blind
+        static std::vector<uint32> const warrior = {5246};      // Intimidating Shout
+        switch (bot->getClass())
+        {
+            case CLASS_ROGUE: return rogue;
+            case CLASS_WARRIOR: return warrior;
+            default: return none;
+        }
+    }
+
+    bool TeamPeel(Ctx& c, Kit const& k, bool cheap)
     {
         Player* bot = c.bot;
         Player* h = c.healer && c.healer != bot ? c.healer : nullptr;
         if (!h || IsHealerP(bot))
+            return false;
+        if (cheap && TeamCheapPeelCc(bot).empty())
             return false;
         TeamPlan& pl = PlanOf(c);
         uint32& last = pl.peelMs[bot->GetGUID().GetRawValue()];
@@ -340,14 +384,25 @@ namespace BrainImpl
         if (!att || (Hp(h) >= 70.0f && n < 2) || PhysImmune(att))
             return false;
         Player* kill = TeamKill(c);
+        if (cheap)
+        {
+            // only the cheap CC, never on the kill target (the stun / Strangulate stay for the kill); then the snare
+            if (att != kill)
+                for (uint32 cc : TeamCheapPeelCc(bot))
+                    if (TeamTryCc(c, att, cc, "team: peel cc (cheap)"))
+                    {
+                        last = c.now;
+                        return true;
+                    }
+        }
         // a stun is fine on anyone; a breakable CC on the kill target only when the healer is in real danger
-        if (k.stun && TeamTryCc(c, att, k.stun, "team: peel stun"))
+        else if (k.stun && TeamTryCc(c, att, k.stun, "team: peel stun"))
         {
             last = c.now;
             return true;
         }
         bool cheapCc = att != kill || Hp(h) < 40.0f;
-        if (cheapCc)
+        if (!cheap && cheapCc)
         {
             for (uint32 cc : {k.ccShort, k.ccHealer[0], k.ccHealer[1]})
                 if (cc && cc != k.stun && TeamTryCc(c, att, cc, "team: peel cc"))
@@ -390,15 +445,27 @@ namespace BrainImpl
         return true;
     }
 
+    // TB_FOCUS: kill-target score. A healer that is healing and kiting is the slowest kill in a 2v2 (rogue mirror: the side whose
+    // DPS spent 65% of the time on the enemy healer lost, the winners 43%): the coach prefers a DPS and takes the healer only
+    // when it is low or cannot heal (hard CC) - then it is the kill.
+    float TeamCoachAdjust(Ctx& c, Player* e)
+    {
+        if (!(TeamBits(c) & TB_FOCUS) || !IsHealerP(e))
+            return 0.0f;
+        if (Hp(e) < 35.0f || HardCcLeft(e) >= 1500)
+            return 0.0f;
+        return -25.0f;
+    }
+
     // One call per role tick (after survival / interrupts).
     bool TeamTick(Ctx& c, Kit const& k)
     {
         uint32 bits = TeamBits(c);
         if (!bits)
             return false;
-        if ((bits & TB_PEEL) && TeamPeel(c, k))
+        if ((bits & (TB_PEEL | TB_PEEL_CHEAP)) && TeamPeel(c, k, !(bits & TB_PEEL)))
             return true;
-        if ((bits & TB_CC) && TeamChain(c, k))
+        if ((bits & (TB_CC | TB_BURST)) && TeamChain(c, k, bits))
             return true;
         if ((bits & TB_LOS) && TeamLos(c))
             return true;

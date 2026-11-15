@@ -748,6 +748,8 @@ namespace BrainImpl
     void TeamOnCast(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
     bool TeamTick(Ctx& c, Kit const& k);
 
+    uint32 TeamBits(Ctx& c);
+    float TeamCoachAdjust(Ctx& c, Player* e);  // kill-target score term (TB_FOCUS)
     // Face-then-cast in the same tick. Stops movement first when the spell has a cast time or needs facing.
     bool Cast(Ctx& c, Unit* tgt, uint32 first, char const* what, bool allowInterruptOwn = false)
     {
@@ -1342,3 +1344,4 @@ namespace BrainImpl
 
 }  // namespace BrainImpl
 
+            sc += TeamCoachAdjust(c, e);

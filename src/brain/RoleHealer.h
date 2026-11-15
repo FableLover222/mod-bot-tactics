@@ -401,7 +401,10 @@ namespace BrainImpl
         bool finish = dt && c.enemies.size() == 1 && Hp(dt) < 35.0f;
         // v129: 1v1 against a healer: damage is what ends it (bench dampening), spend the mana on it down to 8%
         bool healerDuel = (c.enemies.size() == 1 && IsHealerP(c.enemies[0])) || lastT;
-        bool safe = lh >= (healerDuel ? 50.0f : 60.0f) && !MeleeOn(c, bot, 8.0f) && (mana > 30.0f || finish || (healerDuel && mana > 8.0f));
+        // TB_MANA (64, Team.h): in an arena team fight damage spells only above 60% mana (both healers of a 2v2 mirror are at 0%
+        // by 60-80 s: the priest's free-cast time went into Smite / Holy Fire / Mind Blast, and casting stops the spirit regen)
+        float dmgMana = (!c.world && !healerDuel && !finish && (TeamBits(c) & 64u)) ? 60.0f : 30.0f;
+        bool safe = lh >= (healerDuel ? 50.0f : 60.0f) && !MeleeOn(c, bot, 8.0f) && (mana > dmgMana || finish || (healerDuel && mana > 8.0f));
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
         // v118: nothing else to do: wand the damage target (out of mana, or mana kept for heals) - no idle GCDs
