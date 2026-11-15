@@ -127,6 +127,15 @@ namespace BrainImpl
                     return true;
                 return false;
             }
+            case CLASS_ROGUE:
+            {
+                // s151: the body imbues Instant Poison for 3 s from ~1.4 s into the countdown, the fight opens with the rogue
+                // still casting (Assa vs Ret: no stealth, no opener, the Ret was on us at 4.4 s). Stealth first, then our own
+                // poison choice (Wound on the main hand, Crippling vs a caster) before the body gets to it.
+                if (!bot->HasStealthAura() && Cast(c, bot, RG_STEALTH, "prebuff stealth"))
+                    return true;
+                return RoguePoisons(c, opp);
+            }
             default:
                 return false;
         }
