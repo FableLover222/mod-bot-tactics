@@ -412,6 +412,67 @@ namespace BrainImpl
         return false;
     }
 
+    // Owner request 2026-11-14: an enemy rogue Vanishes (or any enemy stealths mid-fight) next to a warrior with rage -> a
+    // self-centred AoE pulls it out (area spells ignore stealth, a hostile hit removes it): Piercing Howl (Fury talent),
+    // Thunder Clap when the stance allows it, else Demoralizing Shout. No stance swap. At most 2 tries per
+    // disappearance, 1.5 s apart, and only while it is likely still in the radius: last seen <= 3 s ago, and its last
+    // position plus 2.5 yd/s since then (a Vanish usually comes back at us for the opener) inside the radius.
+    // Never next to our own breakable CC (the AoE would break it).
+    bool WarriorAntiStealth(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_WARRIOR || c.hidden.empty())
+            return false;
+        BotState& s = *c.s;
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (!g.p->IsAlive() || !g.p->HasStealthAura() || g.age > 3000)
+                continue;
+            uint64 key = g.p->GetGUID().GetRawValue();
+            uint32 seenMs = c.now - g.age;
+            if (s.asKey != key || s.asSeenMs != seenMs)
+            {
+                s.asKey = key;
+                s.asSeenMs = seenMs;
+                s.asTries = 0;
+                s.asLastMs = 0;
+            }
+            if (s.asTries >= 2 || (s.asLastMs && c.now - s.asLastMs < 1500))
+                continue;
+            float d = bot->GetDistance(g.x, g.y, g.z) + 2.5f * float(g.age) / 1000.0f;
+            uint32 form = bot->GetShapeshiftForm();
+            for (uint32 first : {uint32(W_HOWL), uint32(W_THUNDERCLAP), uint32(W_DEMOSHOUT)})
+            {
+                // Vanish = Sanctuary: instant hostile spells within 400 ms of it are absorbed (Spell.cpp), and a pure-snare
+                // Piercing Howl stayed ineffective up to ~1 s (Vanish Purge). as1/as2 replays: Thunder Clap / Demoralizing
+                // Shout <= 0.3 s after the Vanish left it stealthed 9 of 13 times, from 0.43 s 0 of 10; Howl < 1 s 10 of 15,
+                // later 1 of 15. So no try before 0.5 s, Howl from 1.1 s.
+                if (g.age < 500 || (first == W_HOWL && g.age < 1100))
+                    continue;
+                uint32 id = Rank(c, first);
+                if (!id || !Ready(c, id))
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+                if (si->Stances && !(form && (si->Stances & (1u << (form - 1)))))
+                    continue;
+                float rad = si->GetEffect(EFFECT_0).CalcRadius(bot);
+                if (rad <= 0.0f || d > rad)
+                    continue;
+                if (OurCcNear(c, rad + 2.0f))
+                    return false;
+                char const* what = first == W_HOWL ? "piercing howl (anti-stealth)"
+                                 : first == W_THUNDERCLAP ? "thunder clap (anti-stealth)" : "demoralizing shout (anti-stealth)";
+                if (Cast(c, bot, first, what))
+                {
+                    ++s.asTries;
+                    s.asLastMs = c.now;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     void MeleeTick(Ctx& c, MeleeSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -439,6 +500,10 @@ namespace BrainImpl
         if (TeamTick(c, k))
             return;
         tgt = MeleeTarget(c);  // a peel may have set a swap
+
+        // an enemy just vanished / stealthed next to us: AoE it out (warrior)
+        if (WarriorAntiStealth(c))
+            return;
 
         if (sp.Maintain && sp.Maintain(c, tgt))
             return;

@@ -179,6 +179,12 @@ namespace BrainImpl
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;
+        // warrior anti-stealth AoE (RoleMelee WarriorAntiStealth): the disappearance being answered (enemy + the ms it
+        // was last seen), tries spent on it, time of the last try
+        uint64 asKey = 0;
+        uint32 asSeenMs = 0;
+        uint32 asLastMs = 0;
+        uint8 asTries = 0;
     };
 
     struct Coach
