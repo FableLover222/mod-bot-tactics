@@ -268,7 +268,7 @@ namespace BrainImpl
                     // v124: outside arenas (no pillars) kite a slowed melee only when low or while it bursts; otherwise
                     // stand and cast (Resto shaman vs warrior: 132 "kite slowed melee" per duel instead of casting)
                     else if (!Controlled(onMe) && (Slowed(onMe) || d > 4.0f) &&
-                             (!c.world || Hp(bot) < 50.0f || EnemyBursting(onMe)) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
+                             (Hp(bot) < (c.world ? 50.0f : 75.0f) || EnemyBursting(onMe)) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite slowed melee");
                     else
                     {
