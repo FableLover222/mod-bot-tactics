@@ -413,7 +413,9 @@ namespace BrainImpl
             if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 250))
                 continue;
             bool heal = esi->IsPositive();
-            if (!heal && !(duel && !IsMeleeP(e) && e->getClass() != CLASS_HUNTER))
+            // (a hunter only for Counterspell: it locks Aimed / Steady Shot for 8 s - the old Frost mage Counterspelled the MM
+            // hunter 1.7x per duel; a 45 s Silence is not worth a Steady Shot)
+            if (!heal && !(duel && !IsMeleeP(e) && (e->getClass() != CLASS_HUNTER || spell == M_CS)))
                 continue;
             // our own cast in progress: the kick cancels it. Let ours land first when it ends before theirs; cancel it
             // only for a heal or a CC (casters22 Ele vs Shadow priest: 55 own Lightning Bolts cut by our Wind Shear)
@@ -588,6 +590,13 @@ namespace BrainImpl
         if (barrier && !bot->HasAura(barrier) && (attacked || hp < 95.0f || MeleeEta(c) < 4.0f) &&
             Cast(c, bot, M_BARRIER, "ice barrier"))
             return true;
+        // Mana Shield vs physical damage once the Barrier is down (the old Frost mage vs MM hunter: ~3 per duel, 7-25; brain
+        // none, 6-26) - not while a Barrier still absorbs, and only with mana to spare
+        if ((!barrier || !bot->HasAura(barrier)) && attacked && hp < 80.0f && mana > 45.0f && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD))
+            for (Player* e : c.enemies)
+                if ((e->getClass() == CLASS_HUNTER || IsMeleeP(e)) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
+                    Cast(c, bot, 1463, "mana shield"))
+                    return true;
 
         // Peel for our healer: Polymorph the melee on it when the healer is low (DR, no DoT on it)
         if (c.healer && c.healer != bot)
@@ -667,7 +676,8 @@ namespace BrainImpl
 
         // Evocation: low mana (glyphed: also health) while nothing can reach / interrupt us for a while
         uint32 evoc = Rank(c, M_EVOC);
-        if (evoc && (mana < 22.0f || (hp < 40.0f && mana < 60.0f)) && !OnCd(bot, evoc) && MeleeEta(c) > 4.0f &&
+        // (not while something shoots at us: casters43 world vs MM hunter channelled Evocation 29x per 32 rounds under fire, 1-31)
+        if (evoc && (mana < 22.0f || (hp < 40.0f && mana < 60.0f)) && (attackers == 0 || mana < 8.0f) && !OnCd(bot, evoc) && MeleeEta(c) > 4.0f &&
             !InterruptThreat(c, 4000) && Cast(c, bot, M_EVOC, "evocation"))
         {
             m.evocMs = c.now;
