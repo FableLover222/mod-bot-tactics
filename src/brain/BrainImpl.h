@@ -507,6 +507,7 @@ namespace BrainImpl
         c.bg = bg;
         c.s = &s;
         c.now = nowMs;
+        c.pv = PrmRow(bot->GetGUID().GetRawValue(), s.cls, s.tab);
         c.world = where != Where::Arena;
         if (duelFlag)
         {
@@ -621,6 +622,50 @@ namespace Brain
         BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);
         BrainImpl::g_worldOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.WorldPvp", false);
         BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", false);
+        // tunable numbers (brain/Params.h): built-in defaults + BotTactics.Brain.Params items
+        std::string params = sConfigMgr->GetOption<std::string>("BotTactics.Brain.Params", "", false);
+        {
+            std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
+            BrainImpl::PrmFill(0, 0);
+            std::string err = BrainImpl::PrmApply(0, params);
+            BrainImpl::g_prmText[0] = params;
+            if (!err.empty())
+                LOG_ERROR("module", "mod-bot-tactics: BotTactics.Brain.Params:{}", err);
+            if (!params.empty())
+                LOG_INFO("module", "mod-bot-tactics: brain params (config): {}", BrainImpl::PrmReport(0));
+        }
+    }
+
+    std::string SetBenchParams(int side, std::string const& items)
+    {
+        if (side < 0 || side > 1)
+            return " bad side";
+        uint32 set = uint32(side) + 1;
+        std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
+        BrainImpl::PrmFill(set, 0);
+        BrainImpl::g_prmText[set] = items;
+        std::string err = BrainImpl::PrmApply(set, items);
+        if (!err.empty())
+            BrainImpl::PrmFill(set, 0);
+        return err;
+    }
+
+    void SetParamSide(ObjectGuid guid, int side)
+    {
+        std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
+        if (side < 0 || side > 1)
+            BrainImpl::g_prmSide.erase(guid.GetRawValue());
+        else
+            BrainImpl::g_prmSide[guid.GetRawValue()] = uint8(side + 1);
+        BrainImpl::g_anyPrmSide = !BrainImpl::g_prmSide.empty();
+    }
+
+    std::string ParamsReport(int set)
+    {
+        if (set < 0 || set >= int(BrainImpl::PRM_SETS))
+            return "";
+        std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
+        return BrainImpl::PrmReport(uint32(set));
     }
 
     void Install()
@@ -644,6 +689,8 @@ namespace Brain
         else
             BrainImpl::g_overrides[guid.GetRawValue()] = state;
         BrainImpl::g_anyOverride = !BrainImpl::g_overrides.empty();
+        if (state < 0)
+            SetParamSide(guid, -1);  // a released bench fighter is back on the config numbers
     }
 
     void ClearOverrides()
@@ -651,6 +698,9 @@ namespace Brain
         std::lock_guard<std::mutex> lock(BrainImpl::g_ovLock);
         BrainImpl::g_overrides.clear();
         BrainImpl::g_anyOverride = false;
+        std::lock_guard<std::mutex> plock(BrainImpl::g_prmLock);
+        BrainImpl::g_prmSide.clear();
+        BrainImpl::g_anyPrmSide = false;
     }
 
     void OnSpellCast(Player* p, uint32 spellId) { BrainImpl::SeenCast(p, spellId); }

@@ -1,0 +1,272 @@
+/*
+ * mod-bot-tactics - PvP brain: tunable numbers (self-tuning registry).
+ *
+ * Each X(ID, "key", default, lo, hi) is one number the brain used to hard-code (HP thresholds for defensives, trinket
+ * timing, rage dumps ...). The code reads it through Pm(c, PRM_ID); the default is the old literal, so nothing changes
+ * unless a value is overridden. Overrides are clamped to [lo, hi].
+ *
+ * Value sets (rows per spec slot = class * 3 + talent tab, so a role-layer number can differ per spec):
+ *   0  config: BotTactics.Brain.Params (default empty), e.g. "warrior:0/melee.defminor_hp_warrior=55, arms.hs_rage=50"
+ *      (an item without "class:tab/" applies to every spec)
+ *   1  duel bench side A, 2 duel bench side B: ".bench duel ... pA=<items> pB=<items>" (a copy of set 0 plus the
+ *      items; items comma-separated, key=value or key:value). Only bench fighters are mapped to sets 1 / 2.
+ * The optimizer (tools/tune.py) parses this list for keys and defaults - keep one X(...) per line.
+ */
+
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+// clang-format off
+#define BRAIN_PARAMS(X) \
+    /* core: PvP trinket / racials / potions (BreakCc, RacialSustain) */ \
+    X(CORE_TRINKET_MIN_CC_MS,   "core.trinket_min_cc_ms",    2000, 500, 8000)  /* hard CC left before any break */ \
+    X(CORE_TRINKET_HP,          "core.trinket_hp",             65,   0, 100)   /* break when below this HP% */ \
+    X(CORE_TRINKET_LONG_CC_MS,  "core.trinket_long_cc_ms",   5000, 2000, 12000) /* ... or the CC lasts longer */ \
+    X(CORE_TRINKET_SHORT_CC_MS, "core.trinket_short_cc_ms",  2500, 1000, 6000) /* short CC: keep it ... */ \
+    X(CORE_TRINKET_SHORT_HP,    "core.trinket_short_hp",       50,   0, 100)   /* ... while HP >= this */ \
+    X(CORE_TRINKET_HOLD_CC_MS,  "core.trinket_hold_cc_ms",   6000, 2000, 12000) /* hold vs enemy trinket up up to */ \
+    X(CORE_POTION_HP,           "core.potion_hp",              35,   0, 100)   /* heal item when attacked */ \
+    X(CORE_POTION_HP_ANY,       "core.potion_hp_any",          25,   0, 100)   /* heal item always */ \
+    X(CORE_NAARU_HP,            "core.naaru_hp",               65,   0, 100) \
+    X(CORE_STONEFORM_HP,        "core.stoneform_hp",           60,   0, 100) \
+    /* melee role layer (RoleMelee.h) */ \
+    X(MELEE_UNATTACKED_HP,      "melee.unattacked_hp",         30,   0, 100)   /* survival also when not attacked */ \
+    X(MELEE_IMMUNE_HP,          "melee.immune_hp",             35,   0, 100) \
+    X(MELEE_SELFSAVE_HP,        "melee.selfsave_hp",           18,   0, 100) \
+    X(MELEE_DEFMAJOR_HP,        "melee.defmajor_hp",           40,   0, 100) \
+    X(MELEE_DEFMINOR_HP_WAR,    "melee.defminor_hp_warrior",   60,   0, 100)   /* Enraged Regeneration */ \
+    X(MELEE_DEFMINOR_HP,        "melee.defminor_hp",           50,   0, 100) \
+    X(MELEE_ANTIMAGIC_HP,       "melee.antimagic_hp",          50,   0, 100) \
+    X(MELEE_ANTIMAGIC_HP_MM,    "melee.antimagic_hp_magicmelee", 65, 0, 100)   /* vs a DK / Ret on us */ \
+    X(MELEE_PEEL_START_HP,      "melee.peel_start_hp",         85,   0, 100)   /* our healer below this: peel */ \
+    X(MELEE_PEEL_PROTECT_HP,    "melee.peel_protect_hp",       40,   0, 100) \
+    X(MELEE_PEEL_PRESSURE_HP,   "melee.peel_pressure_hp",      65,   0, 100)   /* swap onto the healer's attacker */ \
+    X(MELEE_PEEL_CD_MS,         "melee.peel_cd_ms",          1200, 0, 5000) \
+    X(MELEE_KILLWINDOW_HP,      "melee.killwindow_hp",         45,   0, 100) \
+    X(MELEE_BURST_TGT_HP,       "melee.burst_tgt_hp",          90,   0, 101)   /* burst once the target is below */ \
+    X(MELEE_GAP_MIN_YD,         "melee.gap_min_yd",             8,   5, 25) \
+    X(MELEE_LOSSWAP_MS,         "melee.losswap_ms",          3000, 500, 10000) \
+    X(MELEE_ROOT_TRINKET_MS,    "melee.root_trinket_ms",     2000, 0, 8000)    /* root left vs a kiter: trinket it */ \
+    X(MELEE_DEADZONE_MS,        "melee.deadzone_ms",         2500, 0, 10000)   /* snared out of reach this long */ \
+    X(MELEE_ROOT_MEDAL_TGT_HP,  "melee.root_medal_tgt_hp",     30,   0, 100) \
+    X(MELEE_SNARE_SELF_HP,      "melee.snare_self_hp",         35,   0, 100)   /* below: snare even a melee on us */ \
+    X(MELEE_HEALERCC_WALK_YD,   "melee.healercc_walk_yd",      12,   0, 30) \
+    /* healer role layer (RoleHealer.h) */ \
+    X(HEALER_KITE_HP_DUEL,      "healer.kite_hp_duel",         75,   0, 100)   /* kite a slowed melee below this */ \
+    X(HEALER_KITE_HP_WORLD,     "healer.kite_hp_world",        50,   0, 100) \
+    X(HEALER_CASTER_MOVE_HP,    "healer.caster_move_hp",       70,   0, 100) \
+    X(HEALER_DMG_MANA,          "healer.dmg_mana",             30,   0, 100)   /* mana% kept for heals before damage */ \
+    X(HEALER_DMG_SAFE_HP,       "healer.dmg_safe_hp",          60,   0, 100)   /* lowest ally HP for damage */ \
+    X(HEALER_FINISH_HP,         "healer.finish_hp",            35,   0, 100) \
+    /* Arms warrior (SpecWarriorArms.h) */ \
+    X(ARMS_RETAL_HP,            "arms.retal_hp",               70,   0, 100) \
+    X(ARMS_RETAL_1V1,           "arms.retal_1v1",               1,   0, 1)     /* Retaliation at once in a 1v1 */ \
+    X(ARMS_INTIM_HP,            "arms.intim_hp",               35,   0, 100)   /* defensive Intimidating Shout */ \
+    X(ARMS_DISARM_SELF_HP,      "arms.disarm_self_hp",         40,   0, 100) \
+    X(ARMS_DISARM_TGT_HP,       "arms.disarm_tgt_min_hp",      20,   0, 100) \
+    X(ARMS_DISARM_HEALER_HP,    "arms.disarm_healer_hp",       60,   0, 100) \
+    X(ARMS_HS_RAGE,             "arms.hs_rage",                40,  10, 100)   /* Heroic Strike rage dump */ \
+    X(ARMS_REND_MIN_HP,         "arms.rend_min_hp",            25,   0, 100) \
+    X(ARMS_BLOODRAGE_RAGE,      "arms.bloodrage_rage",         20,   0, 100) \
+    X(ARMS_BLOODRAGE_HP,        "arms.bloodrage_min_hp",       50,   0, 100) \
+    X(ARMS_BATTLE_BACK_MS,      "arms.battle_back_ms",       3000, 1200, 10000) \
+    X(ARMS_BATTLE_BACK_RAGE,    "arms.battle_back_rage",       25,   0, 100) \
+    X(ARMS_THROW_MIN_YD,        "arms.throw_min_yd",            8,   5, 30) \
+    X(ARMS_EXECUTE_HP,          "arms.execute_hp",             20,   0, 20) \
+    /* Fury warrior (SpecWarriorFury.h) */ \
+    X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
+    X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \
+    X(FURY_DISARM_TGT_HP,       "fury.disarm_tgt_min_hp",      20,   0, 100) \
+    X(FURY_HS_RAGE,             "fury.hs_rage",                50,  10, 100) \
+    X(FURY_BLOODRAGE_RAGE,      "fury.bloodrage_rage",         20,   0, 100) \
+    X(FURY_BLOODRAGE_HP,        "fury.bloodrage_min_hp",       50,   0, 100) \
+    X(FURY_ZERKER_BACK_MS,      "fury.zerker_back_ms",       3000, 1200, 10000) \
+    X(FURY_ZERKER_RAGE,         "fury.zerker_rage",            25,   0, 100) \
+    X(FURY_THROW_MIN_YD,        "fury.throw_min_yd",            8,   5, 30) \
+    X(FURY_EXECUTE_HP,          "fury.execute_hp",             20,   0, 20)
+// clang-format on
+
+namespace BrainImpl
+{
+    enum Prm : uint16
+    {
+#define BRAIN_PRM_ENUM(id, key, def, lo, hi) PRM_##id,
+        BRAIN_PARAMS(BRAIN_PRM_ENUM)
+#undef BRAIN_PRM_ENUM
+        PRM_COUNT
+    };
+
+    struct PrmDef
+    {
+        char const* key;
+        float def, lo, hi;
+    };
+
+    PrmDef const PRM_DEFS[PRM_COUNT] = {
+#define BRAIN_PRM_DEF(id, key, def, lo, hi) {key, float(def), float(lo), float(hi)},
+        BRAIN_PARAMS(BRAIN_PRM_DEF)
+#undef BRAIN_PRM_DEF
+    };
+
+    constexpr uint32 PRM_SETS = 3;       // 0 config, 1 bench side A, 2 bench side B
+    constexpr uint32 PRM_SLOTS = 12 * 3; // class (1-11) * 3 + talent tab
+    std::atomic<float> g_prm[PRM_SETS][PRM_SLOTS][PRM_COUNT];
+    std::mutex g_prmLock;                          // writers + g_prmSide
+    std::unordered_map<uint64, uint8> g_prmSide;   // bench fighter -> set 1 / 2
+    std::atomic<bool> g_anyPrmSide{false};
+    std::string g_prmText[PRM_SETS];               // the items each set was built from (reports)
+
+    inline uint32 PrmSlot(uint8 cls, uint8 tab) { return std::min<uint32>(uint32(cls) * 3 + std::min<uint8>(tab, 2), PRM_SLOTS - 1); }
+
+    void PrmFill(uint32 set, uint32 fromSet)
+    {
+        for (uint32 s = 0; s < PRM_SLOTS; ++s)
+            for (uint32 i = 0; i < PRM_COUNT; ++i)
+                g_prm[set][s][i].store(set == fromSet ? PRM_DEFS[i].def : g_prm[fromSet][s][i].load(std::memory_order_relaxed),
+                                       std::memory_order_relaxed);
+    }
+
+    struct PrmInit
+    {
+        PrmInit()
+        {
+            for (uint32 set = 0; set < PRM_SETS; ++set)
+                PrmFill(set, set);
+        }
+    } const g_prmInit;
+
+    int PrmIndex(std::string const& key)
+    {
+        for (uint32 i = 0; i < PRM_COUNT; ++i)
+            if (key == PRM_DEFS[i].key)
+                return int(i);
+        return -1;
+    }
+
+    int PrmClassId(std::string const& n)
+    {
+        static struct
+        {
+            char const* name;
+            int id;
+        } const names[] = {{"warrior", 1}, {"paladin", 2}, {"hunter", 3}, {"rogue", 4}, {"priest", 5}, {"dk", 6},
+                           {"deathknight", 6}, {"shaman", 7}, {"mage", 8}, {"warlock", 9}, {"druid", 11}};
+        for (auto const& c : names)
+            if (n == c.name)
+                return c.id;
+        if (!n.empty() && std::all_of(n.begin(), n.end(), ::isdigit))
+            return std::atoi(n.c_str());
+        return -1;
+    }
+
+    // Applies "[class:tab/]key=value" items (comma / semicolon / space separated) to `set`. Returns "" or an error.
+    std::string PrmApply(uint32 set, std::string const& text)
+    {
+        std::string item, err;
+        auto one = [&](std::string it)
+        {
+            if (it.empty())
+                return;
+            std::transform(it.begin(), it.end(), it.begin(), ::tolower);
+            int slot = -1;
+            size_t sl = it.find('/');
+            if (sl != std::string::npos)
+            {
+                std::string spec = it.substr(0, sl);
+                it = it.substr(sl + 1);
+                size_t col = spec.find(':');
+                int cls = PrmClassId(spec.substr(0, col));
+                int tab = col == std::string::npos ? -1 : std::atoi(spec.substr(col + 1).c_str());
+                if (cls < 1 || cls > 11 || tab < 0 || tab > 2)
+                {
+                    err += " bad spec '" + spec + "'";
+                    return;
+                }
+                slot = int(PrmSlot(uint8(cls), uint8(tab)));
+            }
+            size_t eq = it.find_first_of("=:");
+            if (eq == std::string::npos)
+            {
+                err += " no value in '" + it + "'";
+                return;
+            }
+            std::string key = it.substr(0, eq);
+            int idx = PrmIndex(key);
+            if (idx < 0)
+            {
+                err += " unknown key '" + key + "'";
+                return;
+            }
+            char* end = nullptr;
+            std::string vs = it.substr(eq + 1);
+            float v = std::strtof(vs.c_str(), &end);
+            if (vs.empty() || !end || *end)
+            {
+                err += " bad value '" + vs + "'";
+                return;
+            }
+            v = std::clamp(v, PRM_DEFS[idx].lo, PRM_DEFS[idx].hi);
+            for (uint32 s = 0; s < PRM_SLOTS; ++s)
+                if (slot < 0 || int(s) == slot)
+                    g_prm[set][s][idx].store(v, std::memory_order_relaxed);
+        };
+        for (char ch : text)
+        {
+            if (ch == ',' || ch == ';' || ch == ' ' || ch == '\t')
+            {
+                one(item);
+                item.clear();
+            }
+            else
+                item += ch;
+        }
+        one(item);
+        return err;
+    }
+
+    // Row of numbers for this bot (bench side set or config) and spec; cheap when no bench fighter is mapped.
+    std::atomic<float> const* PrmRow(uint64 guid, uint8 cls, uint8 tab)
+    {
+        uint32 set = 0;
+        if (g_anyPrmSide.load(std::memory_order_relaxed))
+        {
+            std::lock_guard<std::mutex> lock(g_prmLock);
+            auto it = g_prmSide.find(guid);
+            if (it != g_prmSide.end())
+                set = it->second;
+        }
+        return g_prm[set][PrmSlot(cls, tab)];
+    }
+
+    // Values of `set` that differ from the built-in defaults (any slot), "key=value ..." ("defaults" when none).
+    std::string PrmReport(uint32 set)
+    {
+        std::string out;
+        for (uint32 i = 0; i < PRM_COUNT; ++i)
+        {
+            bool diff = false;
+            float v = PRM_DEFS[i].def;
+            for (uint32 s = 0; s < PRM_SLOTS && !diff; ++s)
+            {
+                float x = g_prm[set][s][i].load(std::memory_order_relaxed);
+                if (x != PRM_DEFS[i].def)
+                {
+                    diff = true;
+                    v = x;
+                }
+            }
+            if (!diff)
+                continue;
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%g", v);
+            out += (out.empty() ? "" : " ") + std::string(PRM_DEFS[i].key) + "=" + buf;
+        }
+        return out.empty() ? "defaults" : out;
+    }
+}  // namespace BrainImpl

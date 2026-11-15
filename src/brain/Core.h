@@ -41,6 +41,7 @@
 #include "Timer.h"
 
 #include "Pvp/BtPvp.h"
+#include "brain/Params.h"
 
 #include <algorithm>
 #include <atomic>
@@ -251,7 +252,11 @@ namespace BrainImpl
             uint32 age;
         };
         std::vector<Ghost> hidden;
+        // tunable numbers for this bot and spec (brain/Params.h; set in Hook): read with Pm(c, PRM_...)
+        std::atomic<float> const* pv = g_prm[0][0];
     };
+
+    inline float Pm(Ctx const& c, Prm p) { return c.pv[p].load(std::memory_order_relaxed); }
 
     float Hp(Unit* u) { return u ? u->GetHealthPct() : 100.0f; }
 
@@ -877,7 +882,7 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         int32 left = HardCcLeft(bot);
-        if (left < 2000)
+        if (left < int32(Pm(c, PRM_CORE_TRINKET_MIN_CC_MS)))
             return false;
         if (bot->HasSpell(WOTF) && !bot->HasSpellCooldown(WOTF) &&
             (bot->HasAuraType(SPELL_AURA_MOD_FEAR) || bot->HasAuraType(SPELL_AURA_MOD_CHARM) ||
@@ -891,12 +896,13 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
                 ++on;
-        bool matters = Hp(bot) < 65.0f || (c.partner && Hp(c.partner) < 50.0f) || left > 5000 || on >= 2;
-        if (!matters || (left < 2500 && Hp(bot) >= 50.0f && on < 2))
+        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || (c.partner && Hp(c.partner) < 50.0f) ||
+                       left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
+        if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2))
             return false;
         // v113 (Stage 3a): save ours while the enemy still has its own (seen-cast tracker) and we are not in danger - its
         // trinket would answer our next CC, ours is worth more for its kill attempt; a long control (> 6 s) still breaks
-        if (Hp(bot) >= 50.0f && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= 6000)
+        if (Hp(bot) >= 50.0f && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= int32(Pm(c, PRM_CORE_TRINKET_HOLD_CC_MS)))
             for (Player* e : c.enemies)
                 if (EnemyTrinketUp(e) && Hp(e) > 35.0f)
                 {
@@ -991,7 +997,7 @@ namespace BrainImpl
         Player* bot = c.bot;
         float hp = Hp(bot);
         // Gift of the Naaru (draenei): a heal over 15 s
-        if (hp < 65.0f && attacked)
+        if (hp < Pm(c, PRM_CORE_NAARU_HP) && attacked)
             for (uint32 id : GIFT_NAARU)
                 if (bot->HasSpell(id) && !bot->HasSpellCooldown(id) && bot->CastSpell(bot, id, false) == SPELL_CAST_OK)
                 {
@@ -999,14 +1005,14 @@ namespace BrainImpl
                     return true;
                 }
         // Stoneform (dwarf): +10% armor for 8 s, bleeds / poisons / diseases gone
-        if (hp < 60.0f && attacked && bot->HasSpell(RACIAL_STONEFORM) && !bot->HasSpellCooldown(RACIAL_STONEFORM) &&
+        if (hp < Pm(c, PRM_CORE_STONEFORM_HP) && attacked && bot->HasSpell(RACIAL_STONEFORM) && !bot->HasSpellCooldown(RACIAL_STONEFORM) &&
             bot->CastSpell(bot, RACIAL_STONEFORM, false) == SPELL_CAST_OK)
         {
             Act(c, "stoneform");
             return true;
         }
         // healing potion / healthstone low (the old AI drinks at ~35-40%)
-        if ((hp < 35.0f && attacked) || hp < 25.0f)
+        if ((hp < Pm(c, PRM_CORE_POTION_HP) && attacked) || hp < Pm(c, PRM_CORE_POTION_HP_ANY))
             if (UseHealItem(c))
                 return true;
         return false;

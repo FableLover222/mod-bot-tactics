@@ -131,6 +131,15 @@ BotTactics.Brain.Duel = 0
 BotTactics.Brain.WorldPvp = 0
 BotTactics.Brain.Bg = 0
 
+#    BotTactics.Brain.Params
+#        Description: Overrides of the brain's tunable numbers (src/brain/Params.h: keys, defaults, ranges), e.g.
+#                     "arms.hs_rage=50, warrior:1/melee.defminor_hp_warrior=55". An item without "class:tab/" applies
+#                     to every spec. Values are clamped to the key's range; an unknown key is logged and ignored.
+#                     Duel bench jobs take per-side overrides as tokens: ".bench duel ... pA=key=v,key=v pB=...".
+#        Default:     "" (built-in defaults)
+
+BotTactics.Brain.Params = ""
+
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
 #        in duels, battlegrounds/arenas and fights against players. Live switch: .bt pvp on|off

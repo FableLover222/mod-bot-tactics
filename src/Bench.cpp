@@ -513,6 +513,7 @@ namespace
         BotTactics::SetPvpOverride(gd, m < 0 ? -1 : ((m & (side == 0 ? 1 : 2)) ? 1 : 0));        // "bt pvp"
         PlayerbotAI::SetLegacyPvp(gd, m > 0 && (m & (side == 0 ? 4 : 8)));                       // legacy v22 AI
         Brain::SetOverride(gd, m < 0 ? -1 : ((m & (side == 0 ? 16 : 32)) ? ((m & (side == 0 ? 256 : 512)) ? 2 : 1) : 0));
+        Brain::SetParamSide(gd, side);  // brain numbers of this side (pA= / pB= tokens)
     }
 
     void PoolRelease(ObjectGuid gd)
@@ -1652,7 +1653,7 @@ namespace
     }
 
     bool StartDuelBench(ChatHandler* handler, std::string const& sa, std::string const& sb, uint32 rounds,
-                        uint32 season, int pvpMask, uint32 lanes)
+                        uint32 season, int pvpMask, uint32 lanes, std::string const& tokens = "")
     {
         if (g.running)
         {
@@ -1693,6 +1694,37 @@ namespace
             handler->SendSysMessage(msg);
             Say(msg);
             return false;
+        }
+        // brain numbers per side (brain/Params.h, self-tuning): pA=key=value,key:value ... / pB=...; anything else
+        // after the numbers is an error, so a typo never runs as the defaults
+        {
+            std::string items[2], bad;
+            std::istringstream in(tokens);
+            std::string tok;
+            while (in >> tok)
+            {
+                std::string low = tok;
+                std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+                if (low.rfind("pa=", 0) == 0 || low.rfind("pb=", 0) == 0)
+                    items[low[1] == 'b' ? 1 : 0] += (items[low[1] == 'b' ? 1 : 0].empty() ? "" : ",") + tok.substr(3);
+                else
+                    bad += " unknown token '" + tok + "'";
+            }
+            for (int sd = 0; sd < 2 && bad.empty(); ++sd)
+            {
+                std::string err = Brain::SetBenchParams(sd, items[sd]);
+                if (!err.empty())
+                    bad += std::string(sd ? " pB:" : " pA:") + err;
+            }
+            if (!bad.empty())
+            {
+                Brain::SetBenchParams(0, "");
+                Brain::SetBenchParams(1, "");
+                std::string msg = "Bench not started (brain params):" + bad;
+                handler->SendSysMessage(msg);
+                Say(msg);
+                return false;
+            }
         }
 
         g = BenchState();
@@ -1765,6 +1797,8 @@ namespace
             for (int sd = 0; sd < 2; ++sd)
                 Brain::SetOverride(L.guid[sd], pvpMask < 0 ? -1
                                                           : ((pvpMask & (sd == 0 ? 16 : 32)) ? ((pvpMask & (sd == 0 ? 256 : 512)) ? 2 : 1) : 0));
+            for (int sd = 0; sd < 2; ++sd)
+                Brain::SetParamSide(L.guid[sd], sd);
             for (ObjectGuid const& gd : L.guid)
                 if (!ObjectAccessor::FindConnectedPlayer(gd))
                     sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
@@ -1802,7 +1836,8 @@ namespace
 
         std::string msg = "Bench started: " + s[0].Label() + " vs " + s[1].Label() + " (guids A/B per lane: " + pairs + "), " +
                           std::to_string(g.rounds) + " rounds, season " + std::to_string(g.season) + ", " +
-                          std::to_string(lanes) + " lane(s). CSV: " + g.csvPath;
+                          std::to_string(lanes) + " lane(s). CSV: " + g.csvPath + " | brain params A: " +
+                          Brain::ParamsReport(1) + " | B: " + Brain::ParamsReport(2);
         handler->SendSysMessage(msg);
         Say(msg);
         return true;
@@ -1832,10 +1867,11 @@ public:
     }
 
     static bool HandleDuel(ChatHandler* handler, std::string a, std::string b, Optional<uint32> rounds,
-                           Optional<uint32> season, Optional<uint32> pvpMask, Optional<uint32> lanes)
+                           Optional<uint32> season, Optional<uint32> pvpMask, Optional<uint32> lanes, Tail rest)
     {
         return StartDuelBench(handler, a, b, rounds.value_or(10), season.value_or(1),
-                              pvpMask ? int(std::min<uint32>(*pvpMask, 2047) /* 1024 = open-world fight */) : -1, lanes.value_or(1));
+                              pvpMask ? int(std::min<uint32>(*pvpMask, 2047) /* 1024 = open-world fight */) : -1, lanes.value_or(1),
+                              std::string(rest));
     }
 
     // ".bench arena ...": ArenaBench.cpp parses the rest of the line.

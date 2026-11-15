@@ -224,7 +224,7 @@ namespace BrainImpl
                 casterOnMe = e;
         if (onMe)
             SetState(c, St::SelfSurvive);
-        else if (casterOnMe && Hp(bot) < 70.0f)
+        else if (casterOnMe && Hp(bot) < Pm(c, PRM_HEALER_CASTER_MOVE_HP))
             SetState(c, St::LosBreak);
         else if (partner && (Dist(bot, partner) > 28.0f || !Los(bot, partner)))
             SetState(c, St::Reposition);
@@ -278,7 +278,7 @@ namespace BrainImpl
                     // v124: outside arenas (no pillars) kite a slowed melee only when low or while it bursts; otherwise
                     // stand and cast (Resto shaman vs warrior: 132 "kite slowed melee" per duel instead of casting)
                     else if (!Controlled(onMe) && (Slowed(onMe) || d > 4.0f) &&
-                             (Hp(bot) < (c.world ? 50.0f : 75.0f) || EnemyBursting(onMe)) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
+                             (Hp(bot) < Pm(c, c.world ? PRM_HEALER_KITE_HP_WORLD : PRM_HEALER_KITE_HP_DUEL) || EnemyBursting(onMe)) && AwayPoint(c, onMe, 8.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite slowed melee");
                     else
                     {
@@ -408,13 +408,13 @@ namespace BrainImpl
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         // v118: the last enemy below 35% is worth the mana too (Disc vs Frost mage: the mage sat at 12% for 200 s while
         // the priest kept its last 30% of mana for heals it could no longer afford)
-        bool finish = dt && c.enemies.size() == 1 && Hp(dt) < 35.0f;
+        bool finish = dt && c.enemies.size() == 1 && Hp(dt) < Pm(c, PRM_HEALER_FINISH_HP);
         // v129: 1v1 against a healer: damage is what ends it (bench dampening), spend the mana on it down to 8%
         bool healerDuel = (c.enemies.size() == 1 && IsHealerP(c.enemies[0])) || lastT;
         // TB_MANA (64, Team.h): in an arena team fight damage spells only above 60% mana (both healers of a 2v2 mirror are at 0%
         // by 60-80 s: the priest's free-cast time went into Smite / Holy Fire / Mind Blast, and casting stops the spirit regen)
-        float dmgMana = (!c.world && !healerDuel && !finish && (TeamBits(c) & 64u)) ? 60.0f : 30.0f;
-        bool safe = lh >= (healerDuel ? 50.0f : 60.0f) && !MeleeOn(c, bot, 8.0f) && (mana > dmgMana || finish || (healerDuel && mana > 8.0f));
+        float dmgMana = (!c.world && !healerDuel && !finish && (TeamBits(c) & 64u)) ? 60.0f : Pm(c, PRM_HEALER_DMG_MANA);
+        bool safe = lh >= (healerDuel ? 50.0f : Pm(c, PRM_HEALER_DMG_SAFE_HP)) && !MeleeOn(c, bot, 8.0f) && (mana > dmgMana || finish || (healerDuel && mana > 8.0f));
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
         // v118: nothing else to do: wand the damage target (out of mana, or mana kept for heals) - no idle GCDs

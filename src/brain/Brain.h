@@ -37,6 +37,13 @@ namespace Brain
     // Bench override: 1 = brain on for this bot, 0 = off, -1 = follow BotTactics.Brain.Enable.
     void SetOverride(ObjectGuid guid, int state);
     void ClearOverrides();
+    // Tunable numbers (brain/Params.h). Duel bench side 0 = A / 1 = B: its set = config numbers + `items`
+    // ("key=value,key:value ..."); returns "" or the errors (then the set stays at the config numbers).
+    std::string SetBenchParams(int side, std::string const& items);
+    // Bench fighter -> side set (0 / 1), -1 = config numbers again (SetOverride(guid, -1) also clears it).
+    void SetParamSide(ObjectGuid guid, int side);
+    // Non-default numbers of a set (0 config, 1 side A, 2 side B), "defaults" when none.
+    std::string ParamsReport(int set);
     std::string Status();
     // Stage 3a world model: every player spell cast (the seen-cast enemy cooldown tracker); a forget when the bench resets
     // a fighter's cooldowns

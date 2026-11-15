@@ -43,8 +43,8 @@ namespace BrainImpl
             return true;
         uint32 form = bot->GetShapeshiftForm();
         // home stance: berserker (from none / defensive at once, from battle 3 s after the last stance swap)
-        if (form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > (form == FORM_BATTLESTANCE ? 3000u : 1200u) &&
-            bot->GetPower(POWER_RAGE) <= 250 && bot->HasSpell(W_ZERKER) && bot->CastSpell(bot, W_ZERKER, false) == SPELL_CAST_OK)
+        if (form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > (form == FORM_BATTLESTANCE ? uint32(Pm(c, PRM_FURY_ZERKER_BACK_MS)) : 1200u) &&
+            bot->GetPower(POWER_RAGE) <= uint32(Pm(c, PRM_FURY_ZERKER_RAGE) * 10.0f) && bot->HasSpell(W_ZERKER) && bot->CastSpell(bot, W_ZERKER, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;
             Act(c, "berserker stance");
@@ -53,7 +53,7 @@ namespace BrainImpl
         if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
             return true;
-        if (t && bot->GetPower(POWER_RAGE) < 200 && Hp(bot) > 50.0f)
+        if (t && bot->GetPower(POWER_RAGE) < uint32(Pm(c, PRM_FURY_BLOODRAGE_RAGE) * 10.0f) && Hp(bot) > Pm(c, PRM_FURY_BLOODRAGE_HP))
         {
             Cast(c, bot, W_BLOODRAGE, "bloodrage");
             // Berserker Rage for rage when no fear class is around to save it for
@@ -92,11 +92,11 @@ namespace BrainImpl
             if (!IsMeleeP(e) || Controlled(e) || PhysImmune(e) || !bot->IsWithinMeleeRange(e) ||
                 e->HasAuraType(SPELL_AURA_MOD_DISARM) || e->HasAura(A_BLADESTORM))
                 continue;
-            bool weaponDmg = e == t && Hp(e) > 20.0f && e->getClass() != CLASS_HUNTER && e->getClass() != CLASS_DRUID;
-            if ((weaponDmg || Hp(bot) < 40.0f) && BtPvp::DrAllows(e, Rank(c, W_DISARM)) && CastM(c, e, W_DISARM, "disarm"))
+            bool weaponDmg = e == t && Hp(e) > Pm(c, PRM_FURY_DISARM_TGT_HP) && e->getClass() != CLASS_HUNTER && e->getClass() != CLASS_DRUID;
+            if ((weaponDmg || Hp(bot) < Pm(c, PRM_FURY_DISARM_SELF_HP)) && BtPvp::DrAllows(e, Rank(c, W_DISARM)) && CastM(c, e, W_DISARM, "disarm"))
                 return true;
         }
-        if (Hp(bot) < 35.0f)
+        if (Hp(bot) < Pm(c, PRM_FURY_INTIM_HP))
             if (Player* m = MeleeOn(c, bot, 6.0f))
                 if (!FearImmune(m) && !PhysImmune(m) && BtPvp::DrAllows(m, Rank(c, W_INTIMIDATE)) &&
                     CastM(c, m, W_INTIMIDATE, "intimidating shout (defensive)"))
@@ -111,9 +111,9 @@ namespace BrainImpl
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;
         uint32 rage = bot->GetPower(POWER_RAGE) / 10;
-        if (!bot->IsWithinMeleeRange(t) && Dist(bot, t) > 8.0f && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
+        if (!bot->IsWithinMeleeRange(t) && Dist(bot, t) > Pm(c, PRM_FURY_THROW_MIN_YD) && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
             return true;
-        if (Hp(t) < 20.0f && CastM(c, t, W_EXECUTE, "execute"))
+        if (Hp(t) < Pm(c, PRM_FURY_EXECUTE_HP) && CastM(c, t, W_EXECUTE, "execute"))
             return true;
         if (CastM(c, t, WF_BLOODTHIRST, "bloodthirst"))
             return true;
@@ -123,7 +123,7 @@ namespace BrainImpl
             return true;
         if (CastM(c, t, W_VICTORY, "victory rush"))
             return true;
-        if (rage >= 50 && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+        if (rage >= uint32(Pm(c, PRM_FURY_HS_RAGE)) && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
             Cast(c, t, W_HEROIC, "heroic strike (rage dump)");
         (void)killWindow;
         return false;

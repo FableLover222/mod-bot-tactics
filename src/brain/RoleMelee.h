@@ -185,7 +185,7 @@ namespace BrainImpl
         {
             if (!s.noLosSince)
                 s.noLosSince = c.now;
-            if (c.now - s.noLosSince > 3000)
+            if (c.now - s.noLosSince > uint32(Pm(c, PRM_MELEE_LOSSWAP_MS)))
                 for (Player* e : c.enemies)
                     if (e != t && Dist(c.bot, e) < 15.0f && Los(c.bot, e) && !InBreakableCc(e) && !DamageImmune(e))
                     {
@@ -209,18 +209,18 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && Dist(e, bot) < 30.0f)
                 attacked = true;
-        if (!attacked && hp > 30.0f)
+        if (!attacked && hp > Pm(c, PRM_MELEE_UNATTACKED_HP))
             return false;
-        if (k.immune && hp < 35.0f && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987) && Cast(c, bot, k.immune, "immunity (low)"))
+        if (k.immune && hp < Pm(c, PRM_MELEE_IMMUNE_HP) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987) && Cast(c, bot, k.immune, "immunity (low)"))
             return true;
         // the save on ourselves (Lay on Hands) when the immunity is gone
-        if (k.allySave && hp < 18.0f && !bot->HasAura(R_FORBEARANCE) &&
+        if (k.allySave && hp < Pm(c, PRM_MELEE_SELFSAVE_HP) && !bot->HasAura(R_FORBEARANCE) &&
             (!k.immune || OnCd(bot, Rank(c, k.immune)) || bot->HasAura(61987)) && Cast(c, bot, k.allySave, "self save"))
             return true;
         // a major defensive that shares Forbearance with the immunity (Divine Protection) only once the immunity is
         // on cooldown (smoke v77: Divine Protection at 40% locked Divine Shield out)
         bool sharesForbearance = k.immune == R_BUBBLE;
-        if (k.defMajor && hp < 40.0f && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
+        if (k.defMajor && hp < Pm(c, PRM_MELEE_DEFMAJOR_HP) && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
             Cast(c, bot, k.defMajor, "major defensive"))
             return true;
         // v106: racial heals / Stoneform / healing potion (the brain had none; the old AI drinks at ~35%)
@@ -228,7 +228,7 @@ namespace BrainImpl
             return true;
         // v106: Enraged Regeneration at 60% (was 50%: it heals 30% over 10 s, at 50% vs a Mortal Strike + burst the
         // warrior often died inside the heal)
-        if (k.defMinor && hp < (bot->getClass() == CLASS_WARRIOR ? 60.0f : 50.0f))
+        if (k.defMinor && hp < Pm(c, bot->getClass() == CLASS_WARRIOR ? PRM_MELEE_DEFMINOR_HP_WAR : PRM_MELEE_DEFMINOR_HP))
         {
             // Enraged Regeneration needs an enrage: Bloodrage / Berserker Rage first
             if (Cast(c, bot, k.defMinor, "self heal"))
@@ -248,7 +248,7 @@ namespace BrainImpl
                     continue;
                 Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                 bool castAtUs = sp && sp->m_targets.GetUnitTarget() == bot && sp->GetCastTimeRemaining() < 800;
-                if ((castAtUs || (hp < (magicMelee ? 65.0f : 50.0f) && e->GetVictim() == bot)) && Cast(c, bot, k.antiMagic, "anti-magic shell"))
+                if ((castAtUs || (hp < Pm(c, magicMelee ? PRM_MELEE_ANTIMAGIC_HP_MM : PRM_MELEE_ANTIMAGIC_HP) && e->GetVictim() == bot)) && Cast(c, bot, k.antiMagic, "anti-magic shell"))
                     return true;
             }
         return false;
@@ -307,17 +307,17 @@ namespace BrainImpl
                 ++nOn;
         float hh = Hp(healer);
         // v79: peel earlier (Arms + Disc mirror: our priest died first in 11 of 16; 65% was too late vs a Mortal Strike)
-        if (hh > 85.0f && nOn < 2)
+        if (hh > Pm(c, PRM_MELEE_PEEL_START_HP) && nOn < 2)
             return false;
         SetState(c, St::PeelMate);
         if (k.allySave && hh < 18.0f && Cast(c, healer, k.allySave, "save healer"))
             return true;
-        if (k.allyProtect && hh < 40.0f && !healer->HasAura(R_FORBEARANCE) && att->getClass() != CLASS_DEATH_KNIGHT &&
+        if (k.allyProtect && hh < Pm(c, PRM_MELEE_PEEL_PROTECT_HP) && !healer->HasAura(R_FORBEARANCE) && att->getClass() != CLASS_DEATH_KNIGHT &&
             Cast(c, healer, k.allyProtect, "protect healer (physical)"))
             return true;
         if (k.freedomAlly && Slowed(healer) && Cast(c, healer, k.freedomAlly, "freedom on healer"))
             return true;
-        if (c.now - s.lastPeelMs > 1200)
+        if (c.now - s.lastPeelMs > uint32(Pm(c, PRM_MELEE_PEEL_CD_MS)))
         {
             bool fear = k.ccShort == W_INTIMIDATE;
             if (k.ccShort && att != tgt && BtPvp::DrAllows(att, Rank(c, k.ccShort)) && !(fear && FearImmune(att)) &&
@@ -343,7 +343,7 @@ namespace BrainImpl
             }
         }
         // peel by pressure: our healer is in trouble, hit its attacker for a few seconds
-        if (hh < 65.0f && att != tgt && Dist(bot, att) < 30.0f && !InBreakableCc(att) && !DamageImmune(att))
+        if (hh < Pm(c, PRM_MELEE_PEEL_PRESSURE_HP) && att != tgt && Dist(bot, att) < 30.0f && !InBreakableCc(att) && !DamageImmune(att))
         {
             s.swapTo = att->GetGUID();
             s.swapUntil = c.now + 4000;
@@ -377,7 +377,7 @@ namespace BrainImpl
             SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
             float r = si ? si->GetMaxRange(false, bot) : 5.0f;
             float d = Dist(bot, eh);
-            if (d > r && d - r < 12.0f && Hp(tgt) > 15.0f)
+            if (d > r && d - r < Pm(c, PRM_MELEE_HEALERCC_WALK_YD) && Hp(tgt) > 15.0f)
             {
                 SetState(c, St::HealerCc);
                 MoveTo(c, eh->GetPositionX(), eh->GetPositionY(), eh->GetPositionZ(), "to enemy healer (cc)");
@@ -529,7 +529,7 @@ namespace BrainImpl
             return;
         }
 
-        bool killWindow = Hp(tgt) < 45.0f;
+        bool killWindow = Hp(tgt) < Pm(c, PRM_MELEE_KILLWINDOW_HP);
         if (s.st != St::PeelMate || !MeleeOn(c, c.healer ? c.healer : bot, 6.0f))
             SetState(c, Hp(bot) < 35.0f ? St::Survive : St::Stick);
 
@@ -553,7 +553,7 @@ namespace BrainImpl
         if (!inMelee && c.now - s.lastGapMs > 800)
         {
             for (uint32 g : k.gapCloser)
-                if (g && d > 8.0f && CastM(c, tgt, g, "gap closer"))
+                if (g && d > Pm(c, PRM_MELEE_GAP_MIN_YD) && CastM(c, tgt, g, "gap closer"))
                 {
                     s.lastGapMs = c.now;
                     return;
@@ -576,7 +576,7 @@ namespace BrainImpl
             Act(c, "escape artist");
             return;
         }
-        if (!inMelee && Rooted(bot) && d > 8.0f && Hp(tgt) < 30.0f && Hp(bot) > 35.0f && UseMedallion(c, "root, kill target low"))
+        if (!inMelee && Rooted(bot) && d > 8.0f && Hp(tgt) < Pm(c, PRM_MELEE_ROOT_MEDAL_TGT_HP) && Hp(bot) > 35.0f && UseMedallion(c, "root, kill target low"))
             return;
         // ladder fix (Arms vs Surv hunter 0-16: 26% of the duel in melee, 63% snared at 5-10 yd; vs Fire mage rooted 8-12 s
         // at 8 yd with full rage): against a kiting ranged / caster target, break a root that still holds > 2 s, or a
@@ -586,13 +586,13 @@ namespace BrainImpl
             bool held = false;
             if (Rooted(bot))
                 for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
-                    if (eff->GetBase()->GetDuration() > 2000)
+                    if (eff->GetBase()->GetDuration() > int32(Pm(c, PRM_MELEE_ROOT_TRINKET_MS)))
                         held = true;
             if (Slowed(bot) && !Rooted(bot))
             {
                 if (!s.deadZoneSince)
                     s.deadZoneSince = c.now;
-                held = held || c.now - s.deadZoneSince > 2500;
+                held = held || c.now - s.deadZoneSince > uint32(Pm(c, PRM_MELEE_DEADZONE_MS));
             }
             else if (!Rooted(bot))
                 s.deadZoneSince = 0;
@@ -610,7 +610,7 @@ namespace BrainImpl
             // ladder fix: not on a melee that is fighting us face to face - it does not run, the GCD belongs to the
             // rotation (brain Arms vs Prot: 7.8 Hamstrings and 2.4 Mortal Strikes per 42 s duel, 21k vs 44k damage,
             // 0-16); a melee that turned away / targets someone else still gets it
-            bool meleeOnUs = IsMeleeP(tgt) && tgt->GetVictim() == bot && !tgt->isInBack(bot) && Hp(bot) > 35.0f;
+            bool meleeOnUs = IsMeleeP(tgt) && tgt->GetVictim() == bot && !tgt->isInBack(bot) && Hp(bot) > Pm(c, PRM_MELEE_SNARE_SELF_HP);
             if (k.slowMelee && inMelee && !meleeOnUs && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
             if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && !SnareImmune(c, tgt, k.slowRanged) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
@@ -641,7 +641,7 @@ namespace BrainImpl
         // v116: the hold for an unused immunity is dropped (bench: warrior vs Ret world 31-1 -> 26-6, Bladestorm went out at
         // 18.6 s instead of 10.1 s; the old Ret bubbles low, a burst on a healthy paladin is not wasted)
         (void)immUp;
-        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < 90.0f))
+        if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < Pm(c, PRM_MELEE_BURST_TGT_HP)))
             for (uint32 b : k.burst)
             {
                 if (!b)
