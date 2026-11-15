@@ -35,6 +35,7 @@ namespace BrainImpl
     {
         uint32 hexMs = 0;
         uint32 groundMs = 0;
+        uint32 purgeMs = 0;   // last Purge (casters: Ele vs Frost mage purged Mana Shield every 1.6 s for 150 s = timeout)
         uint32 shieldMs = 0;  // last Water / Earth Shield cast (a melee strips the charges in seconds)
         uint32 selfHealMs = 0;
         uint32 cleanseMs = 0;
@@ -111,10 +112,13 @@ namespace BrainImpl
                 }
             }
         // Purge enemy buffs (freedom / protection / heals / mana)
-        if (mana > 20.0f && !onMe)
+        if (mana > 20.0f && !onMe && c.now - sm.purgeMs > 6000)
             for (Player* e : c.enemies)
                 if (StealWorth(e) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, E_PURGE, "purge"))
-                    return true;
+                    {
+                        sm.purgeMs = c.now;
+                        return true;
+                    }
         uint32 ws = Rank(c, E_WATERSHIELD);
         // under a melee the orbs go in seconds: recast only every 15 s or when mana runs short (casters17 Resto vs Arms:
         // 15 Water Shields and 16 Earth Shields per duel, the old shaman 2 and 3)
