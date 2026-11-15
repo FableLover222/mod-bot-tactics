@@ -530,10 +530,17 @@ namespace BrainImpl
 
         // Blink out of roots (a root is not a hard control: the role tick runs), and away from a free melee once
         // Frost Nova is spent
+        // mage.peel_first (owner 2026-11-16, live mage Blinked away instead of fighting): with a melee on us and Nova
+        // down, the instant peels (Dragon's Breath, Cone of Cold) go out before Blink.
+        // mage.root_blink_melee: Blink out of a root only with a melee near (not under ranged fire). Off: in the wb2a
+        // A/B (both parts together) MM hunter world rounds went 1-31 / 2-30 -> 0-32 / 0-32 (Frost / Fire).
+        bool const peelFirst = Pm(c, PRM_MAGE_PEEL_FIRST) >= 0.5f;
+        bool const rootBlinkMelee = Pm(c, PRM_MAGE_ROOT_BLINK_MELEE) >= 0.5f;
         if (Rooted(bot) && !Controlled(bot) && c.now - m.blinkMs > 1000)
         {
             Player* threat = MeleeOn(c, bot, 12.0f);
-            if ((threat || (attacked && hp < 60.0f)) && MageBlinkAway(c, threat ? threat : onMe, "blink (out of root)"))
+            if ((threat || (!rootBlinkMelee && attacked && hp < 60.0f)) &&
+                MageBlinkAway(c, threat ? threat : onMe, "blink (out of root)"))
                 return true;
         }
 
@@ -565,6 +572,23 @@ namespace BrainImpl
                         c.s->kiteUntil = c.now + 1500;
                     }
                 }
+        // peel_first: Nova down and a free melee on us - Dragon's Breath (Fire), then Cone of Cold, before any Blink
+        // (a melee class only; vs the MM hunter it never fired in the A/B: no Dragon's Breath / Cone in either arm)
+        if (peelFirst && onMe && IsMeleeP(onMe) && !Rooted(bot) && Dist(bot, onMe) <= 8.0f && !Controlled(onMe) &&
+            !Rooted(onMe) && OnCd(bot, nova) && !InBreakableCc(onMe) && !onMe->HasAura(A_BLADESTORM) && !PhysImmune(onMe))
+        {
+            if (Rank(c, M_DRAGONS) && BtPvp::DrAllows(onMe, Rank(c, M_DRAGONS)) &&
+                Cast(c, onMe, M_DRAGONS, "dragon's breath (peel)"))
+            {
+                c.s->kiteUntil = c.now + 2500;
+                return true;
+            }
+            if (!Slowed(onMe) && !onMe->HasAura(A_HOF) && Cast(c, onMe, M_CONE, "cone of cold (peel)"))
+            {
+                c.s->kiteUntil = c.now + 1500;
+                return true;
+            }
+        }
         // Blink away from a free melee on us when Nova is down (not right after a Nova / another Blink)
         if (onMe && !Rooted(bot) && Dist(bot, onMe) <= 6.0f && !Controlled(onMe) && !Rooted(onMe) && OnCd(bot, nova) &&
             c.now - m.blinkMs > 3000 && (hp < 85.0f || Slowed(bot)) && MageBlinkAway(c, onMe, "blink (melee on us)"))

@@ -89,7 +89,10 @@
     X(FURY_ZERKER_BACK_MS,      "fury.zerker_back_ms",       3000, 1200, 10000) \
     X(FURY_ZERKER_RAGE,         "fury.zerker_rage",            25,   0, 100) \
     X(FURY_THROW_MIN_YD,        "fury.throw_min_yd",            8,   5, 30) \
-    X(FURY_EXECUTE_HP,          "fury.execute_hp",             20,   0, 20)
+    X(FURY_EXECUTE_HP,          "fury.execute_hp",             20,   0, 20) \
+    /* mage layer (SpecMageFrost.h MageReflexes) */ \
+    X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
+    X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */
 // clang-format on
 
 namespace BrainImpl
