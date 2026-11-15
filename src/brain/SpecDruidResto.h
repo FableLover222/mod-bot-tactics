@@ -138,7 +138,7 @@ namespace BrainImpl
             uint32 rj = Rank(c, B_REJUV);
             if (Hp(bot) < 97.0f && rj && !bot->HasAura(rj, bot->GetGUID()) && Cast(c, bot, B_REJUV, "rejuvenation self (trained)"))
                 return true;
-            if (Hp(bot) < 85.0f && Cast(c, bot, B_WILDGROWTH, "wild growth self (trained)"))
+            if (Hp(bot) < (c.enemies.size() == 1 ? 65.0f : 85.0f) && Cast(c, bot, B_WILDGROWTH, "wild growth self (trained)"))
                 return true;
         }
         // trained but healthy, HoTs rolling: hit back out of the tree (a healer that only tops up idles to the timeout)
@@ -153,7 +153,7 @@ namespace BrainImpl
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         uint32 tree = Rank(c, B_TREE);
         // back into the tree once someone is hurt (outside it only for the offense, see RDruOffense)
-        if (tree && !bot->HasAura(tree) && Hp(low) < 80.0f && Cast(c, bot, B_TREE, "tree of life"))
+        if (tree && !bot->HasAura(tree) && Hp(low) < (c.enemies.size() == 1 ? 45.0f : 80.0f) && Cast(c, bot, B_TREE, "tree of life"))
             return true;
         if (mana < 40.0f && Cast(c, bot, B_INNERVATE, "innervate self"))
             return true;

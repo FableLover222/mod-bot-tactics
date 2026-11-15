@@ -487,6 +487,9 @@ namespace BrainImpl
             s.accum = TICK_MS;
         }
         SpecDef const* def = FindSpec(s.cls, s.tab);
+        // Resto druid: duel / arena only - in the open world it lost to the old AI (world 1040: warrior 0-32 vs 4-28, hunter 4-28 vs 16-16)
+        if (where == Where::World && def && def->healer == &SPEC_DRUID_RESTO)
+            return Off(bot);
         if (where == Where::Arena ? !StageOn(def, ov) : !def)
             return where == Where::Arena ? false : Off(bot);
         if (where != Where::Arena)
