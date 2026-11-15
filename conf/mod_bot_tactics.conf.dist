@@ -722,6 +722,27 @@ BotTactics.Warband.PullYards = 1500
 BotTactics.Warband.LockMembers = 1
 BotTactics.Warband.RecallYards = 150
 
+#    BotTactics.Warband.RegroupYards / RegroupMaxSec / PaceYards / PaceMaxSec / PullStragglers
+#        Arrival (owner 2026-11-16: members arrived one by one). Closing in on its prey, the band stops
+#        RegroupYards from him (out of his sight) until every alive member is within 15 yd of the leader, at
+#        most RegroupMaxSec; then it goes in at the pace of its slowest member: the leader waits (at most
+#        PaceMaxSec at a time) while an alive member is more than PaceYards behind. PullStragglers = 1:
+#        during the regroup and the waits, a straggler out of combat is teleported to the leader when
+#        neither of them is on a real player's screen. Server.log logs regroup / wait / pull / engage with
+#        the band's spread.
+BotTactics.Warband.RegroupYards = 200
+BotTactics.Warband.RegroupMaxSec = 30
+BotTactics.Warband.PaceYards = 25
+BotTactics.Warband.PaceMaxSec = 6
+BotTactics.Warband.PullStragglers = 1
+
+#    BotTactics.Warband.ReleaseVetoMin / ReleaseVetoEmpoweredMin
+#        A member leaving its band (dissolve, drop, lost) starts no fight with a real player or a bot of his
+#        for this many minutes (self-defence stays); ReleaseVetoEmpoweredMin for a member notoriety raised /
+#        re-geared (it stays up to 8 levels over the player). 0 = off.
+BotTactics.Warband.ReleaseVetoMin = 20
+BotTactics.Warband.ReleaseVetoEmpoweredMin = 120
+
 #    BotTactics.Warband.Composition.Enable / DoubleHealerPct
 #        Role composition by the prey's notoriety tier (roles by talent tree; never more than 1 tank or 2
 #        healers in any band):

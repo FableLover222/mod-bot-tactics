@@ -15,6 +15,13 @@
  *     enemy band) within HuntRadius, commits with HuntChancePct, steers its leader there (rpgInfo GoGrind,
  *     re-issued every 3 s) and, within EngageYards, makes every member attack directly (selection +
  *     "current target" + Attack, like the arena focus code), bypassing the level-hash veto of the pvp strategy.
+ *     Arrival (owner 2026-11-16, "members arrive one by one"): the band stops RegroupYards (200) short of the prey,
+ *     out of his sight, until every alive member is within 15 yd of the leader (at most RegroupMaxSec); then it
+ *     closes in at the pace of its slowest member (the leader waits up to PaceMaxSec while one lags PaceYards).
+ *     Stragglers out of combat are teleported to the leader while neither is on a real player's screen
+ *     (PullStragglers). Regroup / wait / engage are logged with the band's spread.
+ *   - Released members (dissolve, drop, lost) start no fight with a real player or his companions for ReleaseVetoMin
+ *     (ReleaseVetoEmpoweredMin for a member raised by notoriety): an ex-member must not hunt him alone.
  *     Optionally the target is PvP-flagged (UpdatePvP(true): the normal 5-minute combat flag) and warned.
  *   - Strength: a band hunts only with MinHuntSize (default BandSize) members alive. Below BandSize, while not
  *     hunting, it recruits idle bots near its leader (GatherRadius, LevelRange of its formation level; a healer
@@ -160,6 +167,17 @@ namespace
         float pullYards = 1500.0f;       // recruits: idle bots within this of the prey (out of his sight)
         bool lockMembers = true;         // members: no group / rpg / quest / grind strategies, stray mob aggro dropped
         float recallYards = 150.0f;      // a member this far from its leader is teleported back when nobody sees it
+        // arrival (owner 2026-11-16: "members arrive one by one"): the band stops RegroupYards short of the prey,
+        // pulls its stragglers to the leader while nobody sees them, and closes in at the pace of its slowest member
+        float regroupYards = 200.0f;     // regroup point: this far from the prey (beyond HideMinYards: out of sight)
+        uint32 regroupMaxMs = 30000;     // longest regroup hold
+        float paceYards = 25.0f;         // closing in: the leader waits while an alive member is this far behind
+        uint32 paceMaxMs = 6000;         // ... at most this long per wait
+        bool pullStragglers = true;      // regroup / pace: teleport a straggler to the leader when both are hidden
+        // released members (dissolve / drop / lost): no fight started on a real player or his companions for this
+        // long (live 2026-11-16: an ex-member left empowered at 79 jumped the 74 player alone, then fled)
+        uint32 releaseVetoMin = 20;
+        uint32 releaseVetoEmpoweredMin = 120;  // ... members that were raised / re-geared by notoriety
         bool composition = true;         // role composition by the prey's notoriety tier
         uint32 doubleHealerPct = 50;     // tier 8: chance of a 2-healer band
         // after the hunt (hunter bands): roam elsewhere in the zone (ambient world PvP vs enemy bots) or dissolve
@@ -260,9 +278,7 @@ namespace
 
     constexpr uint32 FAST_TICK_MS = 1000;
     constexpr uint32 STEER_MS = 3000;
-    constexpr float REGROUP_YARDS = 120.0f;    // stop and gather before closing in (live: band arrived strung out)
-    constexpr float TOGETHER_YARDS = 15.0f;
-    constexpr uint64 REGROUP_MAX_MS = 20000;
+    constexpr float TOGETHER_YARDS = 15.0f;    // regroup: every alive member this close to the leader
     constexpr uint64 WIPE_DISSOLVE_MS = 3 * MINUTE * IN_MILLISECONDS;
     constexpr uint64 LEADER_DEAD_DISSOLVE_MS = 5 * MINUTE * IN_MILLISECONDS;
     constexpr uint64 NO_PLAYER_DISSOLVE_MS = 5 * MINUTE * IN_MILLISECONDS;
@@ -328,6 +344,14 @@ namespace
         c.pullYards = std::max(200.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.PullYards", 1500.0f));
         c.lockMembers = sConfigMgr->GetOption<bool>("BotTactics.Warband.LockMembers", true);
         c.recallYards = std::max(40.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.RecallYards", 150.0f));
+        c.regroupYards = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Warband.RegroupYards", 200.0f), 60.0f, 400.0f);
+        c.regroupMaxMs =
+            std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.RegroupMaxSec", 30), 5, 120) * IN_MILLISECONDS;
+        c.paceYards = std::max(10.0f, sConfigMgr->GetOption<float>("BotTactics.Warband.PaceYards", 25.0f));
+        c.paceMaxMs = std::min<uint32>(30, sConfigMgr->GetOption<uint32>("BotTactics.Warband.PaceMaxSec", 6)) * IN_MILLISECONDS;
+        c.pullStragglers = sConfigMgr->GetOption<bool>("BotTactics.Warband.PullStragglers", true);
+        c.releaseVetoMin = sConfigMgr->GetOption<uint32>("BotTactics.Warband.ReleaseVetoMin", 20);
+        c.releaseVetoEmpoweredMin = sConfigMgr->GetOption<uint32>("BotTactics.Warband.ReleaseVetoEmpoweredMin", 120);
         c.composition = sConfigMgr->GetOption<bool>("BotTactics.Warband.Composition.Enable", true);
         c.doubleHealerPct =
             std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Composition.DoubleHealerPct", 50));
@@ -451,6 +475,12 @@ namespace
                  cfg.gatherMaxYards, cfg.hideMinYards, cfg.pullYards, cfg.minEngageSize, cfg.lockMembers, cfg.recallYards,
                  cfg.composition, cfg.doubleHealerPct, cfg.roamPct, cfg.roamMinMin, cfg.roamMaxMin, cfg.roamYards,
                  cfg.roamAmbientPvp);
+        LOG_INFO("module",
+                 "[Warband] arrival: regroup {:.0f} yd from the prey (hold <= {}s, together {:.0f} yd), pace {:.0f} yd "
+                 "(wait <= {}s), pull stragglers out of sight {}; released members leave real players alone {} min "
+                 "(empowered {} min)",
+                 cfg.regroupYards, cfg.regroupMaxMs / IN_MILLISECONDS, TOGETHER_YARDS, cfg.paceYards,
+                 cfg.paceMaxMs / IN_MILLISECONDS, cfg.pullStragglers, cfg.releaseVetoMin, cfg.releaseVetoEmpoweredMin);
         LOG_INFO("module", "[Warband] safe hub: enable={} radius={} yd cache={}ms grace={}ms defend={}ms",
                  cfg.safeHubEnable, cfg.safeHubRadius, cfg.safeHubCacheMs, cfg.safeHubGraceMs, cfg.safeHubDefendMs);
         LOG_INFO("module",
@@ -525,6 +555,8 @@ namespace
         uint64 huntStartMs = 0;
         uint64 regroupStartMs = 0;
         bool regrouped = false;
+        uint64 paceSinceMs = 0;    // closing in: leader waiting for a straggler since (0 = moving)
+        uint32 pulledTotal = 0;    // stragglers teleported to the leader during this hunt's approach
         uint64 lastSteerMs = 0;
         uint64 lastFlagMs = 0;
         // notoriety: members already empowered (at most once per member per band)
@@ -680,12 +712,24 @@ namespace
     std::mutex g_vetoLock;
     std::unordered_map<uint64, std::pair<uint64, uint64>> g_veto;  // bot raw guid -> (player raw guid, until game ms)
     std::unordered_set<uint64> g_ambientSet;  // members of bands roaming after their hunt: bots only, no real player
+    std::unordered_map<uint64, uint64> g_releaseVeto;  // released member raw guid -> until game ms: no real player
     uint64 GameMsNow() { return uint64(GameTime::GetGameTimeMS().count()); }
+    // A real player, or a bot of his (led by a real player): the side a war-band hunts.
+    bool RealOrCompanion(Player* target)
+    {
+        PlayerbotAI* tai = GET_PLAYERBOT_AI(target);
+        return !tai || tai->HasGameClientMaster();
+    }
     bool TargetVetoHook(Player* bot, Player* target)
     {
         std::lock_guard<std::mutex> lock(g_vetoLock);
-        if (!g_ambientSet.empty() && g_ambientSet.count(bot->GetGUID().GetRawValue()) && !GET_PLAYERBOT_AI(target))
-            return true;
+        uint64 const raw = bot->GetGUID().GetRawValue();
+        if (!g_ambientSet.empty() && g_ambientSet.count(raw) && RealOrCompanion(target))
+            return true;  // (ambient world PvP: bots only - a real player's companions belong to him)
+        if (!g_releaseVeto.empty())
+            if (auto rv = g_releaseVeto.find(raw); rv != g_releaseVeto.end() && rv->second > GameMsNow() &&
+                                                   RealOrCompanion(target))
+                return true;
         auto it = g_veto.find(bot->GetGUID().GetRawValue());
         return it != g_veto.end() && it->second.first == target->GetGUID().GetRawValue() &&
                it->second.second > GameMsNow();
@@ -703,6 +747,8 @@ namespace
         std::lock_guard<std::mutex> lock(g_vetoLock);
         for (auto it = g_veto.begin(); it != g_veto.end();)
             it = it->second.second <= now ? g_veto.erase(it) : std::next(it);
+        for (auto it = g_releaseVeto.begin(); it != g_releaseVeto.end();)
+            it = it->second <= now ? g_releaseVeto.erase(it) : std::next(it);
     }
     std::vector<RealPlayerInfo> g_realPlayers;              // snapshot of the last sweep
     uint32 g_formedTotal = 0, g_huntsTotal = 0, g_killsTotal = 0;
@@ -1166,6 +1212,10 @@ namespace
             ai->SetMaster(leader);
         if (initial)
         {
+            {
+                std::lock_guard<std::mutex> lock(g_vetoLock);  // a band fights for itself again
+                g_releaseVeto.erase(p->GetGUID().GetRawValue());
+            }
             ai->ResetStrategies();  // leader: grind + new rpg (own leader); member: follow the master
             if (!isLeader)
                 ai->ChangeStrategy("+follow,-lfg,-bg", BOT_STATE_NON_COMBAT);
@@ -1232,8 +1282,20 @@ namespace
     {
         if (b.overridden.erase(guid))
             BotTactics::SetPvpOverride(guid, -1);
+        // Back to random-bot life: its stock world PvP would pick the band's prey (or any real player near) on its own
+        // - alone, and an empowered member is still up to 8 levels over him. Self-defence stays.
+        bool const empowered = b.empowered.count(guid) != 0;
+        if (uint32 const vetoMin = empowered ? cfg.releaseVetoEmpoweredMin : cfg.releaseVetoMin)
+        {
+            std::lock_guard<std::mutex> lock(g_vetoLock);
+            uint64& until = g_releaseVeto[guid.GetRawValue()];
+            until = std::max(until, GameMsNow() + uint64(vetoMin) * MINUTE * IN_MILLISECONDS);
+        }
         if (!p)
             return;
+        Dbg(Acore::StringFormat("#{} releases {} (lvl {}{}): no fight on real players for {} min", b.id, p->GetName(),
+                                p->GetLevel(), empowered ? ", empowered" : "",
+                                empowered ? cfg.releaseVetoEmpoweredMin : cfg.releaseVetoMin));
         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
         if (!ai)
             return;
@@ -2325,6 +2387,8 @@ namespace
         b.engaged = false;
         b.regroupStartMs = 0;
         b.regrouped = false;
+        b.paceSinceMs = 0;
+        b.pulledTotal = 0;
         b.huntStartMs = g_now;
         b.lastSteerMs = 0;
         b.lastFlagMs = g_now;
@@ -4031,6 +4095,58 @@ namespace
         }
     }
 
+    // Farthest alive member from the leader (own = the alive members on the leader's map, leader included).
+    float MaxSpread(Player* leader, std::vector<Player*> const& own)
+    {
+        float maxD = 0.0f;
+        for (Player* p : own)
+            if (p != leader)
+                maxD = std::max(maxD, p->GetExactDist(leader));
+        return maxD;
+    }
+
+    // "spread 42 yd: Ann 42, Bob 9 ..." (members over TOGETHER_YARDS named) for the arrival log lines.
+    std::string SpreadDesc(Player* leader, std::vector<Player*> const& own)
+    {
+        std::string out;
+        for (Player* p : own)
+            if (p != leader && p->GetExactDist(leader) > TOGETHER_YARDS)
+                out += Acore::StringFormat("{}{} {:.0f}{}", out.empty() ? "" : ", ", p->GetName(), p->GetExactDist(leader),
+                                           p->IsInCombat() ? " (in combat)" : "");
+        return Acore::StringFormat("{} alive, spread {:.0f} yd{}{}", uint32(own.size()), MaxSpread(leader, own),
+                                   out.empty() ? "" : ": ", out);
+    }
+
+    // Approach cheat (owner 2026-11-16: fine as long as he never sees it): members more than minYards from the leader,
+    // alive and out of combat, are teleported next to it when neither they nor the leader are on a real player's screen.
+    uint32 PullStragglers(Band& b, Player* leader, std::vector<Player*> const& own, float minYards, char const* why)
+    {
+        if (!cfg.pullStragglers || leader->IsBeingTeleported() || leader->IsInFlight() || !HiddenFromReals(leader))
+            return 0;
+        uint32 n = 0;
+        std::string names;
+        for (Player* p : own)
+        {
+            if (p == leader || p->IsInCombat() || p->IsBeingTeleported() || p->IsInFlight() ||
+                p->GetExactDist(leader) <= minYards || !HiddenFromReals(p))
+                continue;
+            names += Acore::StringFormat("{}{} ({:.0f} yd)", names.empty() ? "" : ", ", p->GetName(),
+                                         p->GetExactDist(leader));
+            // a few yards behind the leader, away from the prey
+            float const o = leader->GetOrientation();
+            PlaceAt(p, leader->GetPositionX() - 3.0f * std::cos(o), leader->GetPositionY() - 3.0f * std::sin(o),
+                    leader->GetPositionZ(), o);
+            ++n;
+        }
+        if (n)
+        {
+            b.pulledTotal += n;
+            LOG_INFO("module", "[Warband] #{} {} {}: pulled {} straggler(s) to leader {} out of sight: {}", b.id,
+                     TeamName(b.team), why, n, leader->GetName(), names);
+        }
+        return n;
+    }
+
     // Hunting bands: steering and engagement (every FAST_TICK_MS).
     void HuntTick(Band& b)
     {
@@ -4160,14 +4276,16 @@ namespace
                 if (p->IsInCombat() && v && std::find(enemies.begin(), enemies.end(), v) != enemies.end())
                 {
                     b.engaged = true;
-                    Dbg(Acore::StringFormat("#{} engages: {} is already fighting {}", b.id, p->GetName(), v->GetName()));
+                    LOG_INFO("module", "[Warband] #{} engages {:.0f} yd out: {} is already fighting {} ({})", b.id,
+                             dist, p->GetName(), v->GetName(), SpreadDesc(leader, own));
                     break;
                 }
                 for (Player* e : enemies)
                     if (e->GetVictim() == p)
                     {
                         b.engaged = true;
-                        Dbg(Acore::StringFormat("#{} engages: {} attacked {}", b.id, e->GetName(), p->GetName()));
+                        LOG_INFO("module", "[Warband] #{} engages {:.0f} yd out: {} attacked {} ({})", b.id, dist,
+                                 e->GetName(), p->GetName(), SpreadDesc(leader, own));
                         break;
                     }
                 if (b.engaged)
@@ -4226,8 +4344,9 @@ namespace
             }
         }
 
-        // Regroup: stop short of the prey until the band is together (or REGROUP_MAX_MS passed), then go in as one.
-        if (!b.engaged && !b.regrouped && dist <= REGROUP_YARDS && leader->IsAlive() && !leader->IsInCombat())
+        // Regroup: stop RegroupYards short of the prey (out of his sight) until the band is together - stragglers are
+        // pulled to the leader while neither is seen by a real player - (or RegroupMaxSec passed), then go in as one.
+        if (!b.engaged && !b.regrouped && dist <= cfg.regroupYards && leader->IsAlive() && !leader->IsInCombat())
         {
             if (!b.regroupStartMs)
             {
@@ -4236,26 +4355,55 @@ namespace
                     ai->rpgInfo.ChangeToIdle();
                 leader->StopMoving();
                 leader->GetMotionMaster()->Clear();
-                Dbg(Acore::StringFormat("#{} regrouping {:.0f} yd from {}", b.id, dist, tp->GetName()));
+                LOG_INFO("module", "[Warband] #{} {} regroups {:.0f} yd from {}: {}", b.id, TeamName(b.team), dist,
+                         tp->GetName(), SpreadDesc(leader, own));
             }
-            bool together = true;
-            for (Player* p : own)
-                if (p != leader && p->GetExactDist(leader) > TOGETHER_YARDS)
-                {
-                    together = false;
-                    break;
-                }
-            if (!together && g_now - b.regroupStartMs < REGROUP_MAX_MS)
+            PullStragglers(b, leader, own, TOGETHER_YARDS, "regroup");
+            float const spread = MaxSpread(leader, own);
+            bool const together = spread <= TOGETHER_YARDS;
+            if (!together && g_now - b.regroupStartMs < cfg.regroupMaxMs)
                 return;  // hold position, followers catch up
             b.regrouped = true;
             b.lastSteerMs = 0;  // steer again right away
-            Dbg(Acore::StringFormat("#{} regrouped ({}), moving in", b.id, together ? "together" : "timeout"));
+            LOG_INFO("module", "[Warband] #{} {} regrouped after {} s ({}), moving in on {} ({:.0f} yd)", b.id,
+                     TeamName(b.team), uint32((g_now - b.regroupStartMs) / IN_MILLISECONDS),
+                     together ? "together" : Acore::StringFormat("timeout, {}", SpreadDesc(leader, own)), tp->GetName(),
+                     dist);
+        }
+
+        // Closing in: nobody runs ahead alone - the leader waits (at most PaceMaxSec at a time) while an alive member
+        // that is not fighting lags PaceYards behind; a hidden straggler is pulled up.
+        if (!b.engaged && b.regrouped && dist > cfg.engageYards && leader->IsAlive() && !leader->IsInCombat())
+        {
+            if (MaxSpread(leader, own) > cfg.paceYards)
+                PullStragglers(b, leader, own, cfg.paceYards, "pace");
+            if (MaxSpread(leader, own) > cfg.paceYards)
+            {
+                if (!b.paceSinceMs)
+                {
+                    b.paceSinceMs = g_now;
+                    if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
+                        ai->rpgInfo.ChangeToIdle();
+                    leader->StopMoving();
+                    leader->GetMotionMaster()->Clear();
+                    LOG_INFO("module", "[Warband] #{} {} waits {:.0f} yd from {} for its stragglers: {}", b.id,
+                             TeamName(b.team), dist, tp->GetName(), SpreadDesc(leader, own));
+                }
+                if (g_now - b.paceSinceMs < cfg.paceMaxMs)
+                    return;
+            }
+            else if (b.paceSinceMs)
+            {
+                b.paceSinceMs = 0;
+                b.lastSteerMs = 0;
+            }
         }
 
         if (!b.engaged && dist <= cfg.engageYards)
         {
             b.engaged = true;
-            Dbg(Acore::StringFormat("#{} engages {} ({:.0f} yd)", b.id, tp->GetName(), dist));
+            LOG_INFO("module", "[Warband] #{} {} engages {} ({:.0f} yd; {}; {} straggler(s) pulled on the way)", b.id,
+                     TeamName(b.team), tp->GetName(), dist, SpreadDesc(leader, own), b.pulledTotal);
         }
 
         // BotChat: one "engage" line per player hunt, once the band has picked its first focus (or after 3 s)
