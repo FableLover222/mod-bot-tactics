@@ -328,6 +328,8 @@ namespace
         uint32 match = 0;       // matches consumed (scored + aborted)
         uint32 scored = 0;
         uint32 season = 1;
+        uint32 seasonB = 0xFFFFFFFF;  // s152: side B gear season (seasonB=N token); default = season
+        uint32 varUp[2] = {0, 0}, varDown[2] = {0, 0};  // s153: varA=U/D varB=U/D per-slot season variance (percent)
         int pvpMask = -1;
         std::string mapKey = "na";
         bool headerWritten = false;
@@ -1123,6 +1125,7 @@ namespace
 
     void DoPrep(Lane& L, Player* p, int s, uint32 i)
     {
+        uint32 sideSeason = (s == 1 && g.seasonB != 0xFFFFFFFF) ? g.seasonB : g.season;  // s152
         SideSpec const& sp = g.spec[s][i];
         PvpLoadout::Pin(p->GetGUID());  // bench premade on talent group 0: no PvP loadout switching for this bot
         PlayerbotFactory factory(p, 80, ITEM_QUALITY_EPIC, 0);
@@ -1133,8 +1136,13 @@ namespace
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->ResetStrategies(false);
         BotTactics::ClearBenchBags(p);  // v114: a unique bag copy blocked EquipSeason's medallion
-        bool geared = ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(g.season));
-        std::string norm = BotTactics::PinBenchGear(p, sp.Label() + "/" + std::to_string(sp.premade) + "/s" + std::to_string(g.season)) +
+        ArenaRosterGear::GearVariance gv;
+        gv.upPct = g.varUp[s];
+        gv.downPct = g.varDown[s];
+        gv.seed = uint32(p->GetGUID().GetCounter()) * 2654435761u + g.match;
+        bool geared = (gv.upPct || gv.downPct) ? ArenaRosterGear::EquipSeasonVaried(p, sp.tab, ArenaSeason(sideSeason), gv)
+                                                : ArenaRosterGear::EquipSeason(p, sp.tab, ArenaSeason(sideSeason));  // s153
+        std::string norm = BotTactics::PinBenchGear(p, sp.Label() + "/" + std::to_string(sp.premade) + "/s" + std::to_string(sideSeason) + "/v" + std::to_string(g.varUp[s]) + "-" + std::to_string(g.varDown[s])) +
                            " | " + BotTactics::NormalizeBenchFighter(p);  // v113: no bag gear for equip-upgrade, no stray spells/auras
         uint32 sharp = ArenaKillTargetValue::SharpnessFor(p, g.arenaType);
         std::string note = (g.laneCount > 1 ? "L" + std::to_string(L.idx + 1) + " " : std::string()) +
@@ -2136,6 +2144,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     uint32 numCount = 0;
     uint32 lanes = 1;
     std::string mapKey;
+    uint32 seasonB = 0xFFFFFFFF;  // s152
+    uint32 varUp[2] = {0, 0}, varDown[2] = {0, 0};  // s153
     int teamBits[2] = {-1, -1};  // "team=<A>/<B>": arena team coordinator bits per side (brain/Team.h)
     std::string mapDefault = sConfigMgr->GetOption<std::string>("BotTactics.Bench.ArenaMap", "na");
     if (!NormalizeMapKey(mapDefault, mapKey))
@@ -2161,6 +2171,15 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         }
         else if (!numeric && NormalizeMapKey(t, mapKey))
             continue;
+        else if (!numeric && (lower.rfind("vara=", 0) == 0 || lower.rfind("varb=", 0) == 0) && lower.find('/') != std::string::npos)
+        {
+            int sd = lower[3] == 'b' ? 1 : 0;  // s153: varA=U/D, varB=U/D
+            size_t sl = lower.find('/');
+            varUp[sd] = std::min(100, std::atoi(lower.substr(5, sl - 5).c_str()));
+            varDown[sd] = std::min(100, std::atoi(lower.substr(sl + 1).c_str()));
+        }
+        else if (!numeric && lower.rfind("seasonb=", 0) == 0)
+            seasonB = std::min<uint32>(uint32(std::atoi(lower.substr(8).c_str())), 4);  // s152: side B gear season
         else if (!numeric && lower.rfind("team=", 0) == 0 && lower.find('/') != std::string::npos)
         {
             size_t sl = lower.find('/');
@@ -2253,6 +2272,12 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     }
     g.matches = std::clamp<uint32>(nums[0], 1, 500);
     g.season = std::min<uint32>(nums[1], 4);
+    g.seasonB = seasonB;
+    for (int sd = 0; sd < 2; ++sd)
+    {
+        g.varUp[sd] = varUp[sd];
+        g.varDown[sd] = varDown[sd];
+    }
     g.pvpMask = pvpMask;
     g.mapKey = mapKey;
     g.mapId = sConfigMgr->GetOption<uint32>("BotTactics.Bench.MapId", 0);
