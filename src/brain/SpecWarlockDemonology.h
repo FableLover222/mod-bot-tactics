@@ -10,6 +10,67 @@ namespace BrainImpl
     Kit const KIT_WARLOCK_DEMO = MakeWarlockKit();
     LockFlavor const FLAVOR_DEMO = {SPELL_SCHOOL_MASK_SHADOW, L_IMMO};
 
+    enum : uint32 { L_SHADOWWARD = 6229 };
+
+    // Felguard Intercept (charge + 3 s stun) on the target; returns true when it went out (pet ability: no GCD of ours)
+    bool FelguardIntercept(Ctx& c, Unit* t)
+    {
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || !t || Controlled(t) || InBreakableCc(t))
+            return false;
+        for (uint32 id : {47996u, 30198u, 30194u, 30151u})
+            if (pet->HasSpell(id))
+            {
+                if (pet->HasSpellCooldown(id) || pet->GetDistance(t) > 25.0f || pet->GetDistance(t) < 8.0f ||
+                    !BtPvp::DrAllows(t, id))
+                    return false;
+                if (pet->CastSpell(t, id, false) == SPELL_CAST_OK)
+                {
+                    Act(c, "felguard intercept");
+                    return true;
+                }
+                return false;
+            }
+        return false;
+    }
+
+    // Demo PvP branch: Death Coil / Howl vs a melee or a ranged attacker when hurt, Fear a non-warrior that is not dotted by
+    // us, Shadow Ward vs a shadow caster, Felguard Intercept on a ranged attacker / a fleeing target. true = used the GCD.
+    bool DemoPeel(Ctx& c, Player* tgt, Player* onMe, float hp, int attackers, bool inMeta)
+    {
+        (void)onMe;
+        (void)attackers;
+        Player* bot = c.bot;
+        // Felguard first (off our GCD): a hunter / caster at range gets the charge-stun
+        if (tgt && !IsMeleeP(tgt) && Dist(bot, tgt) > 10.0f)
+            FelguardIntercept(c, tgt);
+        // in Metamorphosis the normal spells are locked (casters52 Demo vs Arms: 267 Howl of Terror attempts in 4 duels, 14-18 vs old 30-2)
+        if (inMeta && tgt && IsMeleeP(tgt))
+            return false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || InBreakableCc(e) || DamageImmune(e) || (e->GetVictim() != bot && e->GetTarget() != bot->GetGUID()))
+                continue;
+            float d = Dist(bot, e);
+            // Death Coil: horror + heal, any attacker when we are hurt
+            if (hp < 65.0f && d < 30.0f && BtPvp::DrAllows(e, Rank(c, L_COIL)) && Cast(c, e, L_COIL, "death coil (attacker)"))
+                return true;
+            // Howl of Terror: an attacker in reach
+            if (hp < 80.0f && d <= 9.0f && e->getClass() != CLASS_WARRIOR && !FearImmune(e) && BtPvp::DrAllows(e, Rank(c, L_HOWL)) && Cast(c, bot, L_HOWL, "howl of terror (attacker)"))
+                return true;
+            // Fear: a non-warrior (no Berserker Rage) that carries none of our DoTs (they would break it at once), the cast can
+            // finish, and we are pressed
+            if (!inMeta && hp < 75.0f && e->getClass() != CLASS_WARRIOR && !FearImmune(e) && !BtPvp::HasDamageOverTime(e) &&
+                BtPvp::DrAllows(e, Rank(c, L_FEAR)) && MageCastOk(c, CastMsOf(c, L_FEAR)) && Cast(c, e, L_FEAR, "fear (attacker)"))
+                return true;
+            // Shadow Ward vs a shadow caster on us (Shadow priest, warlock)
+            if ((e->getClass() == CLASS_WARLOCK || (e->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(e) == 2)) &&
+                hp < 90.0f && Rank(c, L_SHADOWWARD) && !bot->HasAura(Rank(c, L_SHADOWWARD)) && Cast(c, bot, L_SHADOWWARD, "shadow ward"))
+                return true;
+        }
+        return false;
+    }
+
     bool DemoMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_DEMO))
@@ -17,8 +78,14 @@ namespace BrainImpl
         Player* bot = c.bot;
         uint32 meta = Rank(c, L_META);
         bool inMeta = meta && bot->HasAura(meta);
+        float hp = Hp(bot);
+        int attackers = AttackersOf(c, bot);
+        // PvP peel / defensive branch (ladder 2026-11-14: Demo 24%, 0-16 vs every hunter, dead in 13-16 s - only DoTs,
+        // Shadow Bolt and Drain Life, never a Coil, Fear, Meta or the Felguard)
+        if (DemoPeel(c, tgt, onMe, hp, attackers, inMeta))
+            return true;
         // Metamorphosis: a melee on us we cannot shake, or the kill window
-        if (!inMeta && ((onMe && Hp(bot) < 75.0f) || (tgt && Hp(tgt) < 40.0f && Dist(bot, tgt) < 15.0f)) &&
+        if (!inMeta && ((onMe && hp < 75.0f) || (attackers && hp < 55.0f) || (tgt && tgt->getClass() == CLASS_HUNTER && Dist(bot, tgt) < 30.0f) || (tgt && Hp(tgt) < 40.0f && Dist(bot, tgt) < 15.0f)) &&
             Cast(c, bot, L_META, "metamorphosis"))
             return true;
         if (inMeta)
@@ -32,7 +99,9 @@ namespace BrainImpl
                 if (Cast(c, hit, L_SHADOWCLEAVE, "shadow cleave"))
                     return true;
             }
-            if (tgt && Dist(bot, tgt) > 8.0f && Dist(bot, tgt) < 25.0f && Hp(tgt) < 40.0f && Cast(c, tgt, L_DCHARGE, "demon charge"))
+            // Demon Charge onto a ranged target (a hunter at range: Meta melee + Immolation Aura under 600% armor) or a low one
+            if (tgt && Dist(bot, tgt) > 8.0f && Dist(bot, tgt) < 25.0f && (Hp(tgt) < 40.0f || !IsMeleeP(tgt)) && !InBreakableCc(tgt) &&
+                Cast(c, tgt, L_DCHARGE, "demon charge"))
                 return true;
         }
         if (bot->GetPet() && (onMe || (tgt && Hp(tgt) < 50.0f)) && Cast(c, bot, L_DEMEMP, "demonic empowerment"))
