@@ -107,6 +107,23 @@ namespace BrainImpl
         }
     }
 
+    // cat / bear: a physical melee without a weapon to Dismantle (Evasion still works on it)
+    bool FeralForm(Player* e)
+    {
+        ShapeshiftForm f = e->GetShapeshiftForm();
+        return f == FORM_CAT || f == FORM_BEAR || f == FORM_DIREBEAR;
+    }
+
+    // a damage-over-time Cloak of Shadows can remove (spell school; not a physical bleed: Rake / Rip / Rend / Garrote)
+    bool MagicDot(Unit* u)
+    {
+        for (AuraType at : {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_DAMAGE_PERCENT, SPELL_AURA_PERIODIC_LEECH})
+            for (AuraEffect const* eff : u->GetAuraEffectsByType(at))
+                if (eff->GetSpellInfo()->GetSchoolMask() != SPELL_SCHOOL_MASK_NORMAL)
+                    return true;
+        return false;
+    }
+
     // A point 1.5 yd behind t (for Ambush / Garrote / Backstab)
     void BehindPoint(Unit* t, float& x, float& y, float& z)
     {
@@ -441,6 +458,8 @@ namespace BrainImpl
 
         float hp = Hp(bot);
         // physical attackers on us (melee in reach / a hunter shooting us)
+        // rogue fix: a cat / bear counts too (WeaponClass() leaves druids out for Dismantle, so the brain never used
+        // Evasion vs Feral - ladder 0-1 of 16 for Assa / Sub - and spent Cloak on Rake / Rip, which it cannot remove)
         Player* phys = nullptr;
         bool burst = false;
         for (Player* e : c.enemies)
@@ -450,10 +469,12 @@ namespace BrainImpl
             bool onUs = e->GetVictim() == bot || e->GetTarget() == bot->GetGUID();
             if (!onUs)
                 continue;
-            if ((WeaponClass(e) && Dist(e, bot) < 6.0f) || (e->getClass() == CLASS_HUNTER && Dist(e, bot) < 35.0f))
+            if (((WeaponClass(e) || FeralForm(e)) && Dist(e, bot) < 6.0f) ||
+                (e->getClass() == CLASS_HUNTER && Dist(e, bot) < 35.0f))
                 phys = e;
             if (e->HasAura(1719) || e->HasAura(13750) || e->HasAura(51271) || e->HasAura(12292) || e->HasAura(R_AVENGING) ||
-                e->HasAura(51713) || e->HasAura(49016) || e->HasAura(A_BLADESTORM))
+                e->HasAura(51713) || e->HasAura(49016) || e->HasAura(A_BLADESTORM) ||
+                e->HasAura(50334))
                 burst = true;
         }
         // Evasion vs a physical attacker that bursts or while we drop
@@ -479,7 +500,7 @@ namespace BrainImpl
             if (magicRoot && Cast(c, bot, RG_CLOAK, "cloak (root)"))
                 return false;
         }
-        if (hp < 40.0f && BtPvp::HasDamageOverTime(bot) && !phys && Cast(c, bot, RG_CLOAK, "cloak (dots, low)"))
+        if (hp < 40.0f && MagicDot(bot) && !phys && Cast(c, bot, RG_CLOAK, "cloak (dots, low)"))
             return false;
         // ml3: Retaliation counters attacks from the front only - get behind, no swing from the front (ml2 Sub vs Arms:
         // Retaliation 0.84 per duel into our front)
