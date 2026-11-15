@@ -29,8 +29,14 @@
  *   - Life: dissolved after LifetimeMin..LifetimeMax minutes, when the leader is gone/changed map, after a
  *     3-minute wipe, below 3 members, or 5 minutes without a real player in its zone.
  *   - Notoriety (escalation): every real player has a tier T (0..MaxTier, table mod_bot_tactics_warband_notoriety,
- *     loaded once, written async). Surviving an engaged hunt (band wiped / dissolved / timed out / target got
- *     away alive) raises T by 1; being killed by the band lowers it by DeathTierLoss. A band that commits to a
+ *     loaded once, written async). Outcome (owner 2026-11-16): when the band kills its prey it does not decide at
+ *     once - it finishes his companions that fought it (contact / combat with a member; alive ones only if within
+ *     ParticipateSec, within PreyRadius of a member) for up to SettleSec, then counts: his side killed >=
+ *     BandDeadPct of the band -> no change; >= GroupDeadPct of his fighting companions dead (or he was alone, or
+ *     nobody fought for him) -> DeathTierLoss (one death costs at most one loss, even with two bands); else (his
+ *     companions held) -> no change. Prey alive after an engaged hunt (band wiped / fled / dissolved / timed out):
+ *     +1, unless >= SurviveGroupDeadPct of his fighting companions died while the band stayed below BandDeadPct
+ *     dead -> no change. The player's message and the log line say which rule applied. A band that commits to a
  *     player with T > 0 is empowered before it arrives (one member per world tick, once per member per band; it
  *     never engages first while an alive member is still queued - the rest is done at once, and members that are
  *     busy (in combat / teleporting) hold the band for at most 10 s):
@@ -198,6 +204,12 @@ namespace
         uint32 maxBandLevel = 79; // owner 2026-11-13: empower never raises a band above this (unless the prey is higher);
                                   // the levels it would have added become extra gear ceiling instead
         uint32 deathTierLoss = 1;
+        // outcome of a fight with a grouped prey (owner 2026-11-16: "my whole team was killed and I kept my tier")
+        uint32 settleMs = 30000;          // after the prey's death the band finishes his fighting companions this long
+        uint32 participateMs = 10000;     // an alive companion counts only if he fought the band this recently
+        uint32 groupDeadPct = 50;         // prey dead + at least this % of his fighting companions dead -> tier loss
+        uint32 bandDeadPct = 50;          // ... unless his side killed at least this % of the band (no change)
+        uint32 surviveGroupDeadPct = 51;  // prey alive, this % of companions dead, band below BandDeadPct: no change
         // safe hub (BotTactics.SafeHub.*; also drives playerbots' world-PvP target picks through ai::pvp::safehub)
         bool safeHubEnable = true;
         float safeHubRadius = 70.0f;
@@ -359,6 +371,18 @@ namespace
         c.maxItemLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.MaxItemLevel", 0);
         c.maxBandLevel = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.MaxBandLevel", 79);
         c.deathTierLoss = sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.DeathTierLoss", 1);
+        c.settleMs =
+            std::min<uint32>(120, sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.SettleSec", 30)) *
+            IN_MILLISECONDS;
+        c.participateMs = std::clamp<uint32>(
+                              sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.ParticipateSec", 10), 2, 60) *
+                          IN_MILLISECONDS;
+        c.groupDeadPct =
+            std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.GroupDeadPct", 50), 1, 100);
+        c.bandDeadPct =
+            std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.BandDeadPct", 50), 1, 101);
+        c.surviveGroupDeadPct = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.SurviveGroupDeadPct", 51), 1, 101);
         c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", true);
         c.safeHubRadius = std::clamp(sConfigMgr->GetOption<float>("BotTactics.SafeHub.Radius", 70.0f), 10.0f, 150.0f);
         c.safeHubCacheMs =
@@ -431,9 +455,12 @@ namespace
                  cfg.safeHubEnable, cfg.safeHubRadius, cfg.safeHubCacheMs, cfg.safeHubGraceMs, cfg.safeHubDefendMs);
         LOG_INFO("module",
                  "[Warband] notoriety config: enable={} maxTier={} levelPerTier={} maxLevelBonus={} ilvlPerTier={} "
-                 "maxItemLevel={} deathTierLoss={}",
+                 "maxItemLevel={} deathTierLoss={} settle={}s participate={}s groupDead={}% bandDead={}% "
+                 "surviveGroupDead={}%",
                  cfg.notoEnable, cfg.notoMaxTier, cfg.levelPerTier, cfg.maxLevelBonus, cfg.ilvlPerTier,
-                 cfg.maxItemLevel ? std::to_string(cfg.maxItemLevel) : "off", cfg.deathTierLoss);
+                 cfg.maxItemLevel ? std::to_string(cfg.maxItemLevel) : "off", cfg.deathTierLoss,
+                 cfg.settleMs / IN_MILLISECONDS, cfg.participateMs / IN_MILLISECONDS, cfg.groupDeadPct,
+                 cfg.bandDeadPct, cfg.surviveGroupDeadPct);
         LOG_INFO("module", "[Warband] event file: {}", cfg.eventFile.empty() ? "off" : cfg.eventFile);
         LOG_INFO("module",
                  "[Warband] team config: enable={} focusEval={}ms execute={}% healerFocus={}% margin={} healerCc={} "
@@ -523,7 +550,11 @@ namespace
         uint64 preyStruckMs = 0;  // last time the prey hit us while we were not attacking him
         // outcome: set when an engaged player hunt is decided (defeat / win); FastTick dissolves the band
         std::string finish;
-        bool preyGroupWiped = false;
+        // outcome of a player hunt: when the prey died to the band (0 = alive; then the band settles the fight with
+        // his companions for up to SettleSec), and the prey's companions that fought the band (raw guid -> last
+        // contact / combat with a member, g_now)
+        uint64 preyDeadAtMs = 0;
+        std::unordered_map<uint64, uint64> preyParts;
         // event file (BotChat): engage line written once per hunt; focus names seen during the fight
         bool engageEventSent = false;
         std::string firstFocusName;
@@ -563,6 +594,7 @@ namespace
     std::unordered_map<uint64, uint64> g_playerNextForm;    // hunter formation: player raw guid -> due time
     std::unordered_map<uint64, uint64> g_playerCooldown;    // player raw guid -> no hunt before
     std::unordered_map<uint64, uint64> g_playerDiedToBand;  // player raw guid -> time of death
+    std::unordered_map<uint64, uint64> g_deathTierTaken;    // player raw guid -> time of the death that cost a tier
     std::unordered_set<uint64> g_memberSet;                 // raw guids of all band members
     std::mutex g_activeLock;                                 // guards g_activeSet (read from map threads)
     std::unordered_set<uint64> g_activeSet;
@@ -817,8 +849,9 @@ namespace
         return tier + (cfg.levelPerTier ? lost / cfg.levelPerTier : lost);
     }
 
-    // The player got away alive from an engaged band.
-    void NotorietySurvived(Player* t, uint32 bandId, std::string const& why, int32* oldOut = nullptr, int32* newOut = nullptr)
+    // The player got away alive from an engaged band. `detail`: the fight in a few words ("band: 3 of 5 dead").
+    void NotorietySurvived(Player* t, uint32 bandId, std::string const& why, std::string const& detail,
+                           int32* oldOut = nullptr, int32* newOut = nullptr)
     {
         if (!cfg.notoEnable || !t)
             return;
@@ -832,15 +865,34 @@ namespace
         if (IsRealPlayer(t))
             ChatHandler(t->GetSession())
                 .SendSysMessage(Acore::StringFormat(
-                    "|cffffd700War-band defeated! Notoriety {} -> {}{} (next band: +{} levels, +{} item levels).|r", old,
-                    e.tier, e.tier > old ? "" : " (maximum)", TierLevelBonus(e.tier), e.tier * cfg.ilvlPerTier));
-        LOG_INFO("module", "[Warband] notoriety {} survived band #{} ({}): tier {} -> {} (survived {}, deaths {})",
-                 t->GetName(), bandId, why, old, e.tier, e.survived, e.deaths);
+                    "|cffffd700War-band defeated ({})! Notoriety {} -> {}{} (next band: +{} levels, +{} item levels).|r",
+                    detail, old, e.tier, e.tier > old ? "" : " (maximum)", TierLevelBonus(e.tier),
+                    e.tier * cfg.ilvlPerTier));
+        LOG_INFO("module", "[Warband] notoriety {} survived band #{} ({}; {}): tier {} -> {} (survived {}, deaths {})",
+                 t->GetName(), bandId, why, detail, old, e.tier, e.survived, e.deaths);
     }
 
-    // The player was killed by the band.
-    void NotorietyKilled(ObjectGuid g, uint32 bandId, bool groupWiped = false, int32* oldOut = nullptr,
-                         int32* newOut = nullptr)
+    // A decided fight that leaves the tier as it is (the prey died but his side traded evenly / his companions held,
+    // or he lived but his group fell to an intact band). `msg` goes to the player, `why` to the log.
+    void NotorietyUnchanged(ObjectGuid g, uint32 bandId, std::string const& msg, std::string const& why)
+    {
+        if (!cfg.notoEnable || g.IsEmpty())
+            return;
+        uint32 const tier = GetTier(g);
+        Player* t = ObjectAccessor::FindPlayer(g);
+        if (t && IsRealPlayer(t))
+            ChatHandler(t->GetSession())
+                .SendSysMessage(Acore::StringFormat("|cffffd700{}: no notoriety change (stays {}).|r", msg, tier));
+        std::string name = t ? t->GetName() : "";
+        if (name.empty() && !sCharacterCache->GetCharacterNameByGuid(g, name))
+            name = g.ToString();
+        LOG_INFO("module", "[Warband] notoriety {}: band #{}, no tier change ({}), stays {}", name, bandId, why, tier);
+    }
+
+    // The player was killed by the band. `head`: first sentence of his message ("Your group fell to the war-band
+    // (4 of 5 dead, you included)."), `why`: the same for the log.
+    void NotorietyKilled(ObjectGuid g, uint32 bandId, std::string const& head, std::string const& why,
+                         int32* oldOut = nullptr, int32* newOut = nullptr)
     {
         if (!cfg.notoEnable || g.IsEmpty())
             return;
@@ -856,13 +908,12 @@ namespace
             ChatHandler(t->GetSession())
                 .SendSysMessage(Acore::StringFormat(
                     "|cffffd700{} Notoriety {} -> {} (next band: +{} levels). No band will hunt you for {} min.|r",
-                    groupWiped ? "Your group fell to the war-band." : "You fell to the war-band.", old, e.tier,
-                    TierLevelBonus(e.tier), cfg.targetCooldownMin));
+                    head, old, e.tier, TierLevelBonus(e.tier), cfg.targetCooldownMin));
         std::string name = t ? t->GetName() : "";
         if (name.empty() && !sCharacterCache->GetCharacterNameByGuid(g, name))
             name = g.ToString();
-        LOG_INFO("module", "[Warband] notoriety {} killed by band #{}: tier {} -> {} (survived {}, deaths {})", name,
-                 bandId, old, e.tier, e.survived, e.deaths);
+        LOG_INFO("module", "[Warband] notoriety {} killed by band #{} ({}): tier {} -> {} (survived {}, deaths {})",
+                 name, bandId, why, old, e.tier, e.survived, e.deaths);
     }
 
     // ------------------------------------------------------------------------------------------------ BotChat event file
@@ -2349,10 +2400,98 @@ namespace
                  TeamName(o.team), ZoneName(b.zoneId), ol ? leader->GetExactDist(ol) : -1.0f);
     }
 
+    // ------------------------------------------------------------------------------------------------ fight outcome
+    // Companions = members of the prey's group (other than the prey). Only those that fought the band count: a
+    // contact (damage either way, ProcessContacts) or, sampled every second while engaged, a band member as their
+    // victim / attacker or targeting them. A bot standing far away or out of combat never "saves" the player.
+    bool InPreyGroup(Player* tp, Player* c)
+    {
+        return tp && c && c != tp && tp->GetGroup() && c->GetGroup() == tp->GetGroup();
+    }
+
+    void NoteParticipants(Band& b, Player* tp, std::vector<Player*> const& own)
+    {
+        if (!tp || own.empty())
+            return;
+        Group* g = tp->GetGroup();
+        if (!g)
+            return;
+        auto isOwn = [&own](Unit* u) { return u && std::find(own.begin(), own.end(), u) != own.end(); };
+        for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+        {
+            Player* c = ref->GetSource();
+            if (!c || c == tp || !c->IsInWorld() || !c->IsAlive() || c->GetMapId() != own.front()->GetMapId() ||
+                c->GetTeamId() == b.team)
+                continue;
+            bool fought = c->IsInCombat() && isOwn(c->GetVictim());
+            for (Player* p : own)
+            {
+                if (fought)
+                    break;
+                fought = p->GetVictim() == c;
+                if (!fought)
+                    for (Unit* a : p->getAttackers())
+                        if (a && a->GetCharmerOrOwnerPlayerOrPlayerItself() == c)
+                        {
+                            fought = true;
+                            break;
+                        }
+            }
+            if (fought)
+                b.preyParts[c->GetGUID().GetRawValue()] = g_now;
+        }
+    }
+
+    struct FightTally
+    {
+        uint32 groupN = 0, groupDead = 0;  // fighting companions (not the prey)
+        uint32 bandN = 0, bandDead = 0;
+        std::vector<std::string> deadNames;  // dead companions
+    };
+
+    // Counted at the decision. Dead companions count if they fought the band at any time in this hunt; living ones
+    // only if they fought it within ParticipateSec of `refMs` (the prey's death, or now when he is alive) or later.
+    FightTally TallyFight(Band const& b, uint64 refMs)
+    {
+        FightTally t;
+        uint64 const prey = b.targetPlayer.GetRawValue();
+        for (auto const& [raw, ms] : b.preyParts)
+        {
+            if (raw == prey)
+                continue;
+            Player* c = ObjectAccessor::FindPlayer(ObjectGuid(raw));
+            if (!c || !c->IsInWorld())
+                continue;
+            bool const dead = !c->IsAlive();
+            if (!dead && ms + cfg.participateMs < refMs)
+                continue;
+            ++t.groupN;
+            if (dead)
+            {
+                ++t.groupDead;
+                t.deadNames.push_back(c->GetName());
+            }
+        }
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+            {
+                ++t.bandN;
+                t.bandDead += p->IsAlive() ? 0 : 1;
+            }
+        return t;
+    }
+
+    bool PctAtLeast(uint32 part, uint32 whole, uint32 pct) { return whole && part * 100 >= pct * whole; }
+
     void EndHunt(Band& b, std::string const& reason, bool success, bool judge)
     {
         if (b.state != BandState::Hunting)
             return;
+        // The prey died to this band: whatever ends the settle phase (companions dead / gone, time up, retreat,
+        // band wiped or dissolved, prey logged out), the hunt is a kill and the tally decides the notoriety.
+        bool const preyDead = b.preyDeadAtMs != 0 && !b.targetPlayer.IsEmpty();
+        if (preyDead)
+            success = true;
         // BotChat event (decided player hunts only): band summary and focus names before they are cleared
         bool const wantEvent = !cfg.eventFile.empty() && judge && !b.targetPlayer.IsEmpty() && (b.engaged || success);
         BandSummary evSum;
@@ -2394,33 +2533,94 @@ namespace
         {
             g_playerCooldown[b.targetPlayer.GetRawValue()] =
                 g_now + uint64(cfg.targetCooldownMin) * MINUTE * IN_MILLISECONDS;
-            // Owner 2026-11-12: one death = at most one tier lost, even when two bands hunted him at once
-            // (each band's EndHunt used to call NotorietyKilled); and no loss while his companions still stand.
+            uint64 const preyRaw = b.targetPlayer.GetRawValue();
+            uint64 const deathMs = preyDead ? b.preyDeadAtMs : g_now;
+            if (success)
+                g_playerDiedToBand[preyRaw] = deathMs;
+            // Owner 2026-11-12: one death = at most one tier lost, even when two bands hunted him at once.
             bool repeatDeath = false;
             if (success)
             {
-                auto const it = g_playerDiedToBand.find(b.targetPlayer.GetRawValue());
-                repeatDeath = it != g_playerDiedToBand.end() && g_now - it->second < 60 * IN_MILLISECONDS;
-                g_playerDiedToBand[b.targetPlayer.GetRawValue()] = g_now;
+                auto const it = g_deathTierTaken.find(preyRaw);
+                uint64 const gap = it == g_deathTierTaken.end()  ? ~uint64(0)
+                                   : deathMs > it->second         ? deathMs - it->second
+                                                                  : it->second - deathMs;
+                repeatDeath = gap < 60 * IN_MILLISECONDS;
             }
-            // Notoriety: only hunts where the band actually engaged count. Killed -> down; still alive (band wiped,
-            // dissolved, timed out, target got away) -> up. Target offline / dead of something else -> no change.
-            if (judge && cfg.notoEnable)
+            // Notoriety (owner 2026-11-16), only for hunts where the band engaged; counted after the settle phase:
+            //   prey dead, his side killed >= BandDeadPct of the band            -> no change (an even trade)
+            //   prey dead, >= GroupDeadPct of his fighting companions dead (or solo) -> DeathTierLoss
+            //   prey dead, his companions held                                    -> no change
+            //   prey alive, >= SurviveGroupDeadPct of his companions dead, band below BandDeadPct -> no change
+            //   prey alive otherwise (band wiped / fled / dissolved / timed out)  -> +1
+            // Target offline / dead of something else -> no change (judge = false).
+            FightTally const tally = TallyFight(b, deathMs);
+            std::string verdict;
+            if (judge && cfg.notoEnable && (success || b.engaged))
             {
-                bool soloOrWiped = b.preyGroupWiped;
-                if (!soloOrWiped)
-                    if (Player* tp = ObjectAccessor::FindPlayer(b.targetPlayer))
-                        soloOrWiped = !tp->GetGroup();
-                if (success && !repeatDeath && soloOrWiped)
-                    NotorietyKilled(b.targetPlayer, b.id, b.preyGroupWiped, &tierOld, &tierNew);
+                std::string const bandStr = Acore::StringFormat("{} of {} band members", tally.bandDead, tally.bandN);
+                std::string const groupStr =
+                    Acore::StringFormat("{} of {} fighting companions dead", tally.groupDead, tally.groupN);
+                bool const bandBroken = PctAtLeast(tally.bandDead, tally.bandN, cfg.bandDeadPct);
+                if (success && repeatDeath)
+                {
+                    verdict = "repeat";
+                    LOG_INFO("module",
+                             "[Warband] notoriety: #{} killed its prey, no tier loss (same death already counted)", b.id);
+                }
+                else if (success && bandBroken)
+                {
+                    verdict = "even";
+                    NotorietyUnchanged(
+                        b.targetPlayer, b.id,
+                        Acore::StringFormat("You fell, but {} killed {}", tally.groupN ? "your group" : "you", bandStr),
+                        Acore::StringFormat("prey killed, but his side killed {}; {}", bandStr, groupStr));
+                }
+                else if (success && (!tally.groupN || PctAtLeast(tally.groupDead, tally.groupN, cfg.groupDeadPct)))
+                {
+                    verdict = "loss";
+                    g_deathTierTaken[preyRaw] = deathMs;
+                    std::string const head =
+                        tally.groupN
+                            ? Acore::StringFormat("Your group fell to the war-band ({} of {} dead, you included).",
+                                                  tally.groupDead + 1, tally.groupN + 1)
+                            : std::string("You fell to the war-band.");
+                    NotorietyKilled(b.targetPlayer, b.id, head,
+                                    Acore::StringFormat("{}; band lost {}", tally.groupN ? groupStr : "solo", bandStr),
+                                    &tierOld, &tierNew);
+                }
                 else if (success)
-                    LOG_INFO("module", "[Warband] notoriety: #{} killed its prey but no tier loss ({})", b.id,
-                             repeatDeath ? "same death already counted" : "companions still alive");
-                else if (b.engaged)
+                {
+                    verdict = "held";
+                    NotorietyUnchanged(
+                        b.targetPlayer, b.id, Acore::StringFormat("You fell, but your group held ({})", groupStr),
+                        Acore::StringFormat("prey killed, but only {}; band lost {}", groupStr, bandStr));
+                }
+                else
                 {
                     Player* t = ObjectAccessor::FindPlayer(b.targetPlayer);
                     if (t && t->IsInWorld() && t->IsAlive() && !t->HasPlayerFlag(PLAYER_FLAGS_GHOST))
-                        NotorietySurvived(t, b.id, reason, &tierOld, &tierNew);
+                    {
+                        if (tally.groupN && PctAtLeast(tally.groupDead, tally.groupN, cfg.surviveGroupDeadPct) &&
+                            !bandBroken)
+                        {
+                            verdict = "fell";
+                            NotorietyUnchanged(
+                                b.targetPlayer, b.id,
+                                Acore::StringFormat("You survived, but your group fell ({}) and the band lost only {}",
+                                                    groupStr, bandStr),
+                                Acore::StringFormat("{}: prey alive, but {}; band lost only {}", reason, groupStr,
+                                                    bandStr));
+                        }
+                        else
+                        {
+                            verdict = "survived";
+                            std::string const detail =
+                                tally.groupN ? Acore::StringFormat("band: {} dead; your group: {}", bandStr, groupStr)
+                                             : Acore::StringFormat("band: {} dead", bandStr);
+                            NotorietySurvived(t, b.id, reason, detail, &tierOld, &tierNew);
+                        }
+                    }
                 }
             }
             // "loss" = the band killed the prey, "win" = the prey is alive after an engaged fight
@@ -2428,21 +2628,22 @@ namespace
             if (wantEvent && prey && prey->IsInWorld() &&
                 (success || (prey->IsAlive() && !prey->HasPlayerFlag(PLAYER_FLAGS_GHOST))))
             {
+                // dead = the prey (when killed) + his companions that fought the band and died (the tally's list);
+                // wiped = killed together with every fighting companion (a grouped prey only, as before)
                 std::vector<std::string> dead;
-                if (!prey->IsAlive())
+                if (success || !prey->IsAlive())
                     dead.push_back(prey->GetName());
-                if (Group* g = prey->GetGroup())
-                    for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
-                        if (Player* m = ref->GetSource())
-                            if (m != prey && m->IsInWorld() && m->GetMapId() == prey->GetMapId() && !m->IsAlive() &&
-                                m->GetExactDist(prey) <= 2.0f * cfg.team.preyRadius)
-                                dead.push_back(m->GetName());
+                dead.insert(dead.end(), tally.deadNames.begin(), tally.deadNames.end());
+                bool const wiped = success && tally.groupN && tally.groupDead == tally.groupN;
                 WriteBandEvent(BandEventHead(success ? "loss" : "win", b, prey, evSum) +
                                Acore::StringFormat(",\"reason\":\"{}\",\"focus\":\"{}\",\"focusList\":\"{}\",\"dead\":\"{}\","
-                                                   "\"wiped\":{},\"tierOld\":{},\"tierNew\":{},\"levelBonus\":{}}}",
+                                                   "\"wiped\":{},\"tierOld\":{},\"tierNew\":{},\"levelBonus\":{},"
+                                                   "\"verdict\":\"{}\",\"groupDead\":{},\"groupN\":{},\"bandDead\":{},"
+                                                   "\"bandN\":{}}}",
                                                    JsonEsc(reason), JsonEsc(evFocus), JsonEsc(evFocusList),
-                                                   JsonEsc(JoinNames(dead)), b.preyGroupWiped && success ? "true" : "false",
-                                                   tierOld, tierNew, tierNew >= 0 ? TierLevelBonus(uint32(tierNew)) : 0u));
+                                                   JsonEsc(JoinNames(dead)), wiped ? "true" : "false", tierOld, tierNew,
+                                                   tierNew >= 0 ? TierLevelBonus(uint32(tierNew)) : 0u, verdict,
+                                                   tally.groupDead, tally.groupN, tally.bandDead, tally.bandN));
             }
         }
         b.engageEventSent = false;
@@ -2475,6 +2676,8 @@ namespace
         b.hubSinceMs = 0;
         b.hubHeld = false;
         b.preyStruckMs = 0;
+        b.preyDeadAtMs = 0;
+        b.preyParts.clear();
         if (Player* leader = ObjectAccessor::FindPlayer(b.leader))
             if (PlayerbotAI* ai = GET_PLAYERBOT_AI(leader))
             {
@@ -3769,6 +3972,65 @@ namespace
                  uint32(b.roamUntilMs > g_now ? (b.roamUntilMs - g_now) / MINUTE / IN_MILLISECONDS : 0));
     }
 
+    // The prey died to the band (b.preyDeadAtMs): keep fighting his companions that are still fighting the band
+    // (fought it within ParticipateSec, alive, within PreyRadius of a living member) for at most SettleSec, then
+    // decide (EndHunt counts the dead on both sides). A solo prey, or a group that never fought, decides at once.
+    void SettleTick(Band& b, Player* leader, Player* tp)
+    {
+        std::vector<Player*> own;
+        for (ObjectGuid const& g : b.members)
+            if (Player* p = ObjectAccessor::FindPlayer(g))
+                if (p->IsInWorld() && p->IsAlive() && p->GetMapId() == leader->GetMapId())
+                    own.push_back(p);
+        NoteParticipants(b, tp, own);
+        std::vector<Player*> fighting;
+        for (auto const& [raw, ms] : b.preyParts)
+        {
+            if (raw == b.targetPlayer.GetRawValue() || g_now - ms > cfg.participateMs)
+                continue;
+            Player* c = ObjectAccessor::FindPlayer(ObjectGuid(raw));
+            if (c && c->IsInWorld() && c->IsAlive() && c->GetMapId() == leader->GetMapId() && !own.empty() &&
+                MinDistTo(own, c) <= cfg.team.preyRadius)
+                fighting.push_back(c);
+        }
+        uint32 const secs = uint32((g_now - b.preyDeadAtMs) / IN_MILLISECONDS);
+        if (own.empty())
+        {
+            EndHunt(b, Acore::StringFormat("prey killed, then the band was wiped ({} s later)", secs), true);
+            return;
+        }
+        if (fighting.empty())
+            return EndHunt(b, secs ? Acore::StringFormat("prey killed, his group's fight settled after {} s", secs)
+                                   : std::string("prey killed"),
+                           true);
+        if (g_now - b.preyDeadAtMs >= cfg.settleMs)
+            return EndHunt(b, Acore::StringFormat("prey killed, {} companion(s) still fighting after {} s",
+                                                  uint32(fighting.size()), secs),
+                           true);
+        // Fight on: the team plan with the fighting companions as targets (no prey group lookup around his corpse:
+        // a companion that never fought is left alone; one that attacks a member joins through CollectPrey).
+        if (cfg.team.enable)
+            return TeamTick(b, leader, nullptr, fighting, own);
+        for (Player* p : own)
+        {
+            if (IsHealer(p))
+                continue;
+            Player* victim = nullptr;
+            float bd = 2.0f * cfg.engageYards;
+            for (Player* e : fighting)
+                if (p->GetExactDist(e) <= bd)
+                {
+                    bd = p->GetExactDist(e);
+                    victim = e;
+                }
+            if (!victim)
+                continue;
+            if (!p->IsValidAttackTarget(victim) && cfg.flagTarget)
+                FlagPlayer(victim);
+            AttackWith(p, victim);
+        }
+    }
+
     // Hunting bands: steering and engagement (every FAST_TICK_MS).
     void HuntTick(Band& b)
     {
@@ -3783,7 +4045,9 @@ namespace
         {
             tp = ObjectAccessor::FindPlayer(b.targetPlayer);
             if (!tp || !tp->IsInWorld() || tp->GetMapId() != leader->GetMapId())
-                return EndHunt(b, "target gone", false);
+                return EndHunt(b, b.preyDeadAtMs ? "prey killed (he left after his death)" : "target gone", false);
+            if (b.preyDeadAtMs)  // killed: finishing his companions (a resurrection changes nothing)
+                return SettleTick(b, leader, tp);
             if (!tp->IsAlive())
             {
                 // Kill credit: a member damaged him within KILL_CREDIT_MS (then the fight was on, whatever the
@@ -3797,18 +4061,13 @@ namespace
                     b.engaged = true;
                     LOG_INFO("module", "[Warband] #{} {} engaged by its kill on {}", b.id, TeamName(b.team), tp->GetName());
                 }
-                // Win. A party wipe = every member of his group within PreyRadius is dead too.
-                b.preyGroupWiped = false;
-                if (Group* g = tp->GetGroup())
-                {
-                    b.preyGroupWiped = true;
-                    for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
-                        if (Player* m = ref->GetSource())
-                            if (m != tp && m->IsInWorld() && m->GetMapId() == tp->GetMapId() && m->IsAlive() &&
-                                m->GetExactDist(tp) <= cfg.team.preyRadius)
-                                b.preyGroupWiped = false;
-                }
-                return EndHunt(b, b.preyGroupWiped ? "party wiped" : "target killed", true);
+                // Killed. Not decided yet (live 2026-11-16: Red's whole group died seconds after him, but the
+                // outcome was taken at his death, "companions still alive", no tier loss): the band settles the
+                // fight with his companions still fighting it (SettleTick), then the tally decides (EndHunt).
+                b.preyDeadAtMs = g_now;
+                LOG_INFO("module", "[Warband] #{} {} killed {}; settling the fight with his group (up to {} s)", b.id,
+                         TeamName(b.team), tp->GetName(), cfg.settleMs / IN_MILLISECONDS);
+                return SettleTick(b, leader, tp);
             }
             if (!b.forced && (tp->IsInFlight() || !LocationAllowed(tp)))
                 return EndHunt(b, "target escaped (flight / safe area)", false);
@@ -4033,6 +4292,9 @@ namespace
             }
             return;
         }
+
+        if (!b.targetPlayer.IsEmpty())
+            NoteParticipants(b, tp, own);
 
         if (cfg.team.enable)
             return TeamTick(b, leader, tp, enemies, own);
@@ -4334,6 +4596,10 @@ namespace
             Player* o = ObjectAccessor::FindPlayer(ObjectGuid(c.other));
             if (!m || !o || !o->IsInWorld())
                 continue;
+            // A companion of the hunted player that hit / was hit by the band: he took part (fight outcome tally).
+            if (b->state == BandState::Hunting && !b->targetPlayer.IsEmpty() && o->GetGUID() != b->targetPlayer &&
+                InPreyGroup(ObjectAccessor::FindPlayer(b->targetPlayer), o))
+                b->preyParts[c.other] = g_now;
             Player* r = RealPlayerBehind(o);
             if (!r || r->IsGameMaster() || r->GetTeamId() == b->team)
                 continue;  // bot vs bot world PvP, or a GM: not a band fight

@@ -790,8 +790,8 @@ BotTactics.Warband.EngageYards = 40
 
 #    BotTactics.Warband.DissolveOnOutcome
 #        1 = a band whose engaged player hunt is decided is dissolved at once: DEFEAT (it retreated, everyone
-#        was dead at the same moment, or the player outlasted it; notoriety +1) or WIN (the player died, or
-#        his whole party within Team.PreyRadius; notoriety -DeathTierLoss). Its members then leave that player
+#        was dead at the same moment, or the player outlasted it) or WIN (the player died; decided after the
+#        settle phase, see Notoriety.SettleSec for the notoriety rules). Its members then leave that player
 #        alone (no world-PvP pick unless he attacks them) and no band hunts him for TargetCooldownMin.
 #        The player gets a gold message with the new tier and the next band's level bonus.
 #        0 = old behaviour (the band rests BandRestMin and roams on).
@@ -845,6 +845,24 @@ BotTactics.Warband.ZoneBlacklist = ""
 #    BotTactics.Warband.Notoriety.MaxLevelBonus - cap of the level bonus, hard limit 8 (default 8)
 #    BotTactics.Warband.Notoriety.IlvlPerTier   - item levels added to the gear ceiling per tier (default 5)
 #    BotTactics.Warband.Notoriety.DeathTierLoss - tiers lost when killed by a band (default 1)
+#    Fight outcome with a grouped player. Only companions (his group members) that fought the band count: they
+#    hit a band member or were hit by one, or were in combat with one; a living one only if he fought it within
+#    ParticipateSec (a bot standing far away or out of combat never "saves" him).
+#    When the band kills the player it keeps fighting his companions that are still fighting it (within
+#    Team.PreyRadius of a member) for up to SettleSec, or until none is left, then decides:
+#      - his side killed at least BandDeadPct % of the band            -> no change (an even trade)
+#      - at least GroupDeadPct % of his fighting companions dead,
+#        or nobody fought beside him                                    -> minus DeathTierLoss
+#      - otherwise (his companions held)                                -> no change
+#    The player alive at the end of an engaged hunt (band wiped / fled / dissolved / timed out): +1, unless at
+#    least SurviveGroupDeadPct % of his fighting companions died while the band lost less than BandDeadPct %
+#    (no change). One death costs at most one loss, even when two bands hunted him. The gold message and the
+#    "[Warband] notoriety ..." log line say which rule applied and the dead counts on both sides.
+#    BotTactics.Warband.Notoriety.SettleSec            - default 30 (0 = decide at the prey's death, max 120)
+#    BotTactics.Warband.Notoriety.ParticipateSec       - default 10
+#    BotTactics.Warband.Notoriety.GroupDeadPct         - default 50
+#    BotTactics.Warband.Notoriety.BandDeadPct          - default 50 (101 = never)
+#    BotTactics.Warband.Notoriety.SurviveGroupDeadPct  - default 51 (101 = never)
 #    BotTactics.Warband.MaxItemLevel            - empowered gear ceiling never goes above this item level, whatever
 #        the tier (0 = off). The base the tiers add to is the bot's own random-gear ceiling (its
 #        Playerbots.RandomGearItemLevelBands band, else RandomGearScoreLimit). Progression phase Naxx/S5: 213.
@@ -855,6 +873,11 @@ BotTactics.Warband.Notoriety.LevelPerTier = 1
 BotTactics.Warband.Notoriety.MaxLevelBonus = 8
 BotTactics.Warband.Notoriety.IlvlPerTier = 5
 BotTactics.Warband.Notoriety.DeathTierLoss = 1
+BotTactics.Warband.Notoriety.SettleSec = 30
+BotTactics.Warband.Notoriety.ParticipateSec = 10
+BotTactics.Warband.Notoriety.GroupDeadPct = 50
+BotTactics.Warband.Notoriety.BandDeadPct = 50
+BotTactics.Warband.Notoriety.SurviveGroupDeadPct = 51
 
 #    BotTactics.Warband.Team.Enable
 #        1 = an engaged band fights as a team (below); 0 = old behaviour (everyone on the hunted player).
