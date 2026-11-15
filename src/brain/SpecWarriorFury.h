@@ -111,6 +111,8 @@ namespace BrainImpl
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;
         uint32 rage = bot->GetPower(POWER_RAGE) / 10;
+        if (!bot->IsWithinMeleeRange(t) && Dist(bot, t) > 8.0f && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
+            return true;
         if (Hp(t) < 20.0f && CastM(c, t, W_EXECUTE, "execute"))
             return true;
         if (CastM(c, t, WF_BLOODTHIRST, "bloodthirst"))
