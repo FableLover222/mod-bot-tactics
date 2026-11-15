@@ -218,7 +218,7 @@ namespace BrainImpl
         }
         // (v136: vs a Spellsteal mage shield below 85%, not 70% - the old Disc shields 8x per round vs Frost mage and won 6-10
         // on v135, the brain 3.1 shields and 6.7 interruptible Flash Heals per round, 2-14)
-        if (lh < (stealer ? 85.0f : 95.0f) && (lowAttacked || lh < (stealer ? 85.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
+        if (lh < (stealer ? 85.0f : ((TeamBits(c) & 128u) && !c.world ? 88.0f : 95.0f)) && (lowAttacked || lh < (stealer ? 85.0f : 80.0f)) && !low->HasAura(P_WEAKSOUL) && Cast(c, low, P_SHIELD, "pw:shield"))
             return true;
         // trained by melee: keep instant heals rolling on ourselves (no cast can land here)
         if (onMe && Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "renew self"))
@@ -286,6 +286,9 @@ namespace BrainImpl
         // v130: 1v1 vs a healer: no top-ups - every heal is mana the race needs for damage (Disc mirror v129/v130: the
         // brain healed 48k and dealt 24k per round, the old priest healed 18k and dealt 70k; 0-16)
         bool hd = HealerDuel(c);
+        // TB_EFFHEAL (128): arena team fights - no top-ups on a healthy ally, no PoM on a full-HP team (mana policy: both
+        // priests of a 2v2 mirror are at 0% by 60-80 s)
+        bool eff = !c.world && (TeamBits(c) & 128u);
         if (lh < 50.0f && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance"))
             return true;
         // v114: Penance also through a ready interrupt below 60% (its first bolt heals on cast; a melee with Pummel always
@@ -300,13 +303,13 @@ namespace BrainImpl
             if (a->HasAura(P_POM_BUFF))
                 pomUp = true;
         bool stealer = SpellStealer(c);
-        if (!pomUp && (!stealer || lh < 75.0f) && !(HealerDuel(c) && lh >= 90.0f) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
+        if (!pomUp && (!stealer || lh < 75.0f) && !(HealerDuel(c) && lh >= 90.0f) && !(eff && lh >= 95.0f && !lowAttacked) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
             return true;
-        if (lh < (stealer ? 70.0f : (hd ? 65.0f : 90.0f)) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
+        if (lh < (stealer ? 70.0f : (hd ? 65.0f : (eff ? 75.0f : 90.0f))) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
             return true;
-        if (lh < (hd ? 55.0f : 80.0f) && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance top-up"))
+        if (lh < (hd ? 55.0f : (eff ? 70.0f : 80.0f)) && CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "penance top-up"))
             return true;
-        if (!hd && lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
+        if (!hd && !eff && lh < 85.0f && CastSafe(c, 1600) && wantStill && Cast(c, low, P_FLASH, "flash heal top-up"))
             return true;
         // v114b: trained but healthy: offense on the melee (matrix: Disc vs Sub rogue, 6 of 16 rounds over 120 s - the
         // priest sat at full HP topping itself up while the rogue never dropped below 55%)
