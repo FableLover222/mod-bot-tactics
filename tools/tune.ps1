@@ -215,11 +215,16 @@ function Wilson([double]$p, [int]$n, [double]$z = 1.96) {
 
 # ---------------------------------------------------------------- search
 function Eval-H2H([hashtable]$cand, [hashtable]$inc, [string]$label) {
-    $W = 0; $L = 0; $D = 0
+    # Batches alternate sides (candidate on A, then on B): the mirror is NOT side-neutral on the main bench (arms1 run
+    # 2026-11-16: side A won 122 of 288 rounds over 9 candidate batches, z -2.6), so a decision needs both orientations.
+    $W = 0; $L = 0; $D = 0; $b = 0
     while ($W + $L + $D -lt $MaxRounds) {
-        $r = Run-Job $label (Mirror-Job $cand $inc $Rounds) $cand $inc
+        $swap = ($b % 2) -eq 1; $b++
+        $r = if ($swap) { Run-Job "$label (cand B)" (Mirror-Job $inc $cand $Rounds) $inc $cand } else { Run-Job $label (Mirror-Job $cand $inc $Rounds) $cand $inc }
         if (-not $r) { return @{ ok = $false; w = $W; l = $L; d = $D; why = 'bench failure' } }
-        $W += $r.w; $L += $r.l; $D += $r.d
+        if ($swap) { $W += $r.l; $L += $r.w } else { $W += $r.w; $L += $r.l }
+        $D += $r.d
+        if ($b % 2) { continue }   # decide only on balanced pairs of batches
         $n = $W + $L + $D; $z = ZOf $W $L $D
         if ((Score $W $L $D) -le 0.5) { return @{ ok = $false; w = $W; l = $L; d = $D; why = 'behind' } }
         if ($n -ge 2 * $Rounds -and $z -ge $AcceptZ) { return @{ ok = $true; w = $W; l = $L; d = $D; why = "z $([Math]::Round($z, 2))" } }
@@ -275,8 +280,9 @@ if ($state.phase -eq 'validate' -and -not $SkipValidation -and $state.incumbent.
     if (-not @($val | Where-Object { $_.kind -eq 'mirror' }).Count) {
         $W = 0; $L = 0; $D = 0
         for ($i = 0; $i -lt [Math]::Ceiling($ValRounds / $Rounds); $i++) {
-            $r = Run-Job 'validate mirror final vs defaults' (Mirror-Job $fin $none $Rounds) $fin $none
-            if ($r) { $W += $r.w; $L += $r.l; $D += $r.d }
+            # alternate sides (see Eval-H2H)
+            if ($i % 2) { $r = Run-Job 'validate mirror defaults A vs final B' (Mirror-Job $none $fin $Rounds) $none $fin; if ($r) { $W += $r.l; $L += $r.w; $D += $r.d } }
+            else { $r = Run-Job 'validate mirror final A vs defaults B' (Mirror-Job $fin $none $Rounds) $fin $none; if ($r) { $W += $r.w; $L += $r.l; $D += $r.d } }
         }
         $val += [pscustomobject]@{ kind = 'mirror'; opp = $Spec; fw = $W; fl = $L; fd = $D; dw = 0; dl = 0; dd = 0 }
         $val | ConvertTo-Json -Depth 4 | Set-Content $valPath -Encoding utf8
@@ -303,7 +309,7 @@ if ($script:heldSince) { Drop-Lock }
 $rep = New-Object System.Collections.Generic.List[string]
 $rep.Add("# Brain tuning report: $Spec ($(Get-Date -Format 'yyyy-MM-dd HH:mm'))")
 $rep.Add('')
-$rep.Add("Search: mirror brain vs brain, candidate (side A) vs incumbent (side B), $Rounds-round batches up to $MaxRounds, accept at one-sided z >= $AcceptZ. Bench time $([Math]::Round($state.spentMin / 60, 1)) h.$(if ($DryRun) { ' **DRY RUN (simulated results)**' })")
+$rep.Add("Search: mirror brain vs brain, candidate vs incumbent with sides alternated per batch, $Rounds-round batches up to $MaxRounds, accept at one-sided z >= $AcceptZ. Bench time $([Math]::Round($state.spentMin / 60, 1)) h.$(if ($DryRun) { ' **DRY RUN (simulated results)**' })")
 $rep.Add('')
 $rep.Add('| key | default | final |')
 $rep.Add('|---|---|---|')
@@ -324,7 +330,7 @@ if ($val.Count) {
         $nf = $v.fw + $v.fl + $v.fd; $sf = Score $v.fw $v.fl $v.fd
         if ($v.kind -eq 'mirror') {
             $ci = Wilson $sf $nf
-            $rep.Add("| mirror head-to-head (final A vs defaults B) | $($v.fw)-$($v.fl)-$($v.fd) | (same duels) | $([Math]::Round($sf, 3)) | 0.5 | $([Math]::Round($sf - 0.5, 3)) | $([Math]::Round($ci[0] - 0.5, 3)) .. $([Math]::Round($ci[1] - 0.5, 3)) |")
+            $rep.Add("| mirror head-to-head (final vs defaults, sides alternated) | $($v.fw)-$($v.fl)-$($v.fd) | (same duels) | $([Math]::Round($sf, 3)) | 0.5 | $([Math]::Round($sf - 0.5, 3)) | $([Math]::Round($ci[0] - 0.5, 3)) .. $([Math]::Round($ci[1] - 0.5, 3)) |")
         } else {
             $nd = $v.dw + $v.dl + $v.dd; $sd = Score $v.dw $v.dl $v.dd
             $se = [Math]::Sqrt([Math]::Max($sf * (1 - $sf), 0.01) / [Math]::Max($nf, 1) + [Math]::Max($sd * (1 - $sd), 0.01) / [Math]::Max($nd, 1))
