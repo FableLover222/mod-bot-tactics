@@ -17,6 +17,7 @@
  *   TB_LOS   (8)  LOS: a melee below 55% out of our healer's LOS for > 2 s walks back into it (the kill target follows).
  *   TB_FOCUS (32) coach kill target: an enemy healer is -25 in the score unless it is below 35% or in hard CC (not a kill that
  *                 gets healed through)
+ *   TB_DRY (256)  healer-only 1v1: the healer that is ahead (HP, then mana) closes in and damages, the other defends
  *   TB_EFFHEAL (128) Disc: no top-ups / PoM on a healthy team, Renew < 75%, Penance top-up < 70%, shield < 88% (mana policy)
  *   TB_MANA (64)  healer: damage spells only above 60% mana (RoleHealer.h; default 30%) - arena 2v2 healers are out of mana by 60-80 s
  *   TB_PEEL_CHEAP (16)  the peel with only cheap CC: rogue Gouge / Blind, warrior Intimidating Shout on an enemy on our
@@ -43,7 +44,8 @@ namespace BrainImpl
         TB_PEEL_CHEAP = 16,
         TB_FOCUS = 32,
         TB_MANA = 64,
-        TB_EFFHEAL = 128
+        TB_EFFHEAL = 128,
+        TB_DRY = 256
     };
 
     std::atomic<uint32> g_teamCfg{0};

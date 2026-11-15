@@ -153,6 +153,16 @@ namespace BrainImpl
     // paladin at ~10 casts a minute; mage + Disc 2v1 endgames took 20-90 s.
     bool LastHealerLeft(Ctx& c)
     {
+        // TB_DRY (256): the 1v1 of two healers (both DPS dead): only the one that is ahead (HP, then mana) attacks, the other
+        // stays on defence. (Both attacking lost 49-76 in the rogue mirror.)
+        if (!c.world && (TeamBits(c) & 256u) && c.enemies.size() == 1 && c.allies.size() == 1 && IsHealerP(c.enemies[0]) &&
+            c.hidden.empty())
+        {
+            Player* e = c.enemies[0];
+            auto manaPct = [](Player* p) { return p->GetMaxPower(POWER_MANA) ? 100.0f * p->GetPower(POWER_MANA) / p->GetMaxPower(POWER_MANA) : 0.0f; };
+            float dh = Hp(c.bot) - Hp(e);
+            return dh > 2.0f || (dh >= -2.0f && manaPct(c.bot) >= manaPct(e));
+        }
         if (c.enemies.empty() || !c.hidden.empty() || c.allies.size() <= c.enemies.size())
             return false;
         for (Player* e : c.enemies)
