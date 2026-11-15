@@ -1,0 +1,132 @@
+/*
+ * mod-bot-tactics - PvP brain: Destruction warlock = RANGED role + the warlock layer (SpecWarlockAffliction.h) + this
+ * rotation. Immolate upkeep, Conflagrate, Chaos Bolt, Incinerate (Backlash = instant), Soul Fire with Decimation,
+ * Shadowburn execute, Shadowfury on a melee (layer), Corruption / curse on the move. Shadow Bolt is the fake cast.
+ */
+
+namespace BrainImpl
+{
+    Kit MakeWarlockDestroKit()
+    {
+        Kit k = MakeWarlockKit();
+        k.ccLongGround = L_SFURY;
+        return k;
+    }
+    Kit const KIT_WARLOCK_DESTRO = MakeWarlockDestroKit();
+    LockFlavor const FLAVOR_DESTRO = {SPELL_SCHOOL_MASK_FIRE, L_SB};
+
+    // mv22 (Destro vs Shadow priest: the priest dispels every Corruption, the brain re-dots and ends the duel at 1% mana
+    // with one Life Tap; the old AI drank 0.7 mana potions per duel): a mana potion (off-GCD, own item cooldown) below
+    // 30% mana, Life Tap below 25% while we still have the health for it.
+    std::unordered_map<uint64, uint32> g_lockManaTry;
+    std::mutex g_lockManaLock;
+
+    bool LockManaPotion(Ctx& c)
+    {
+        Player* bot = c.bot;
+        {
+            std::lock_guard<std::mutex> lock(g_lockManaLock);
+            uint32& last = g_lockManaTry[bot->GetGUID().GetRawValue()];
+            if (c.now - last < 2000)
+                return false;
+            last = c.now;
+        }
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag <= INVENTORY_SLOT_ITEM_END; ++bag)
+        {
+            std::vector<Item*> items;
+            if (bag >= INVENTORY_SLOT_ITEM_START && bag < INVENTORY_SLOT_ITEM_END)
+            {
+                if (Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, bag))
+                    items.push_back(it);
+            }
+            else if (bag < INVENTORY_SLOT_BAG_END)
+            {
+                if (Bag* b = bot->GetBagByPos(bag))
+                    for (uint32 i = 0; i < b->GetBagSize(); ++i)
+                        if (Item* it = b->GetItemByPos(i))
+                            items.push_back(it);
+            }
+            for (Item* it : items)
+            {
+                ItemTemplate const* p = it->GetTemplate();
+                if (p->Class != ITEM_CLASS_CONSUMABLE || p->RequiredLevel > bot->GetLevel())
+                    continue;
+                for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                {
+                    if (p->Spells[i].SpellId <= 0 || p->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                        continue;
+                    SpellInfo const* si = sSpellMgr->GetSpellInfo(p->Spells[i].SpellId);
+                    if (!si || !si->HasEffect(SPELL_EFFECT_ENERGIZE) || si->GetEffect(EFFECT_0).MiscValue != POWER_MANA)
+                        continue;
+                    if (bot->HasSpellCooldown(si->Id))
+                        return false;
+                    if (bot->CastSpell(bot, si->Id, false, it) == SPELL_CAST_OK)
+                    {
+                        Act(c, "mana potion");
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool DestroMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        if (LockReflexes(c, tgt, onMe, mana, FLAVOR_DESTRO))
+            return true;
+        if (mana < 30.0f)
+            LockManaPotion(c);  // off-GCD
+        if (mana < 25.0f && Hp(c.bot) > 45.0f && !onMe && Cast(c, c.bot, L_LIFETAP, "life tap (low mana)"))
+            return true;
+        return false;
+    }
+
+    bool DestroRotation(Ctx& c, Unit* t, float mana, bool moving)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        float th = Hp(t);
+        if (th < 20.0f && Cast(c, t, L_SBURN, "shadowburn (execute)"))
+            return true;
+        uint32 immo = Rank(c, L_IMMO);
+        bool immoUp = immo && t->HasAura(immo, bot->GetGUID());
+        if (immoUp && Cast(c, t, L_CONFLAG, "conflagrate"))
+            return true;
+        // Backlash: instant Incinerate / Shadow Bolt
+        if (bot->HasAura(LA_BACKLASH))
+        {
+            uint32 inst = Rank(c, L_INCIN) ? L_INCIN : L_SB;
+            if (InstantNow(c, inst) && Cast(c, t, inst, "backlash bolt"))
+                return true;
+        }
+        // mv21 (old Destro vs Shadow priest 9-23, brain 1-31: the brain never used Corruption / curse / Death Coil and
+        // drained 5x per duel): Death Coil as heal + horror when we drop, the instant DoTs before the cast block
+        if (Hp(bot) < 55.0f && !PhysImmune(t) && Cast(c, t, L_COIL, "death coil (heal)"))
+            return true;
+        if (LockDots(c, t, true, L_COE, "curse of the elements"))
+            return true;
+        if (!moving)
+        {
+            if (!immoUp && LockCast(c, t, L_IMMO, "immolate"))
+                return true;
+            if (LockCast(c, t, L_CHAOS, "chaos bolt"))
+                return true;
+            if (bot->HasAura(LA_DECIMATION) && LockCast(c, t, L_SOULFIRE, "soul fire (decimation)"))
+                return true;
+            if (LockCast(c, t, Rank(c, L_INCIN) ? L_INCIN : L_SB, "incinerate"))
+                return true;
+            if (!MageCastOk(c, CastMsOf(c, L_INCIN)) && LockBait(c, t, FLAVOR_DESTRO.baitSpell))
+                return true;
+        }
+        if (LockDots(c, t, true, L_COE, "curse of the elements"))
+            return true;
+        if (mana < 60.0f && Hp(bot) > 70.0f && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
+            return true;
+        return false;
+    }
+
+    RangedSpec const SPEC_WARLOCK_DESTRO = {&KIT_WARLOCK_DESTRO, &DestroRotation, nullptr, &DestroMaintain, nullptr};
+}  // namespace BrainImpl
