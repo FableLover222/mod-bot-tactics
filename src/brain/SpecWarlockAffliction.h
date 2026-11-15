@@ -78,7 +78,9 @@ namespace BrainImpl
                 lm.corrDispelMs = c.now;
                 lm.corrMs = 0;
             }
-            bool hold = lm.corrTgt == tg && lm.corrDispelMs && c.now - lm.corrDispelMs < 8000;
+            // (not for Affliction: Unstable Affliction punishes the dispel and its damage is the DoTs - casters47 Aff vs Shadow
+            // priest: 63 Corruptions per 32 rounds, old 124, 13-19 vs old 17-15)
+            bool hold = !Rank(c, L_UA) && lm.corrTgt == tg && lm.corrDispelMs && c.now - lm.corrDispelMs < 8000;
             if (!hold && Cast(c, t, L_CORR, "corruption"))
             {
                 lm.corrMs = c.now;
@@ -188,7 +190,10 @@ namespace BrainImpl
                 bool channel = esi->IsChanneled();
                 if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 200))
                     continue;
-                if (!IsHealerP(e) && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
+                // in a duel any cast of a caster (a heal, Mind Blast, Vampiric Touch: the school lockout stops it - the old
+                // warlock Spell Locked a Shadow priest 2.5x per round, the brain 1.2x, 18-14 vs 19-13)
+                bool duelCaster = c.enemies.size() == 1 && !IsMeleeP(e) && e->getClass() != CLASS_HUNTER;
+                if (!IsHealerP(e) && !duelCaster && !esi->IsPositive() && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
                     continue;
                 if (pet->GetDistance(e) > 29.0f || !pet->IsWithinLOSInMap(e))
                     continue;
@@ -215,8 +220,19 @@ namespace BrainImpl
                 Act(c, "devour magic (teammate cc)");
                 return;
             }
+        // the felhunter devours for free: also a magic absorb shield (PW:Shield, Ice Barrier, Mana Shield, Sacred Shield) - the
+        // old warlock devoured ~6x per duel vs a Shadow priest (10-6), the brain only worth-it buffs (casters40: 2-14)
+        auto absorbUp = [](Player* e) {
+            for (auto const& kv : e->GetAppliedAuras())
+            {
+                SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+                if (kv.second->IsPositive() && si->Dispel == DISPEL_MAGIC && si->HasAura(SPELL_AURA_SCHOOL_ABSORB))
+                    return true;
+            }
+            return false;
+        };
         for (Player* e : c.enemies)
-            if (StealWorth(e) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
+            if ((StealWorth(e) || absorbUp(e)) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
                 pet->CastSpell(e, dev, false) == SPELL_CAST_OK)
             {
                 lm.petMs = c.now;
@@ -297,6 +313,17 @@ namespace BrainImpl
         // Shadowfury (Destruction): stun a free melee arriving / on us
         if (onMe && !Controlled(onMe) && BtPvp::DrAllows(onMe, Rank(c, L_SFURY)) && CastAt(c, onMe, L_SFURY, "shadowfury"))
             return true;
+        // Death Coil on a caster in a duel when we are hurt: a 3 s horror stops its casts and heals us (the old warlock
+        // coiled the Shadow priest ~1x per round)
+        // Howl of Terror on a caster in our face (a Shadow priest after its Scream / a mage after Blink in)
+        for (Player* e : c.enemies)
+            if (!IsMeleeP(e) && Dist(bot, e) <= 9.0f && !Controlled(e) && !InBreakableCc(e) && !FearImmune(e) && hp < 70.0f &&
+                BtPvp::DrAllows(e, Rank(c, L_HOWL)) && Cast(c, bot, L_HOWL, "howl of terror (caster in reach)"))
+                return true;
+        if (!onMe && hp < 55.0f && c.enemies.size() == 1 && !IsMeleeP(c.enemies[0]) && !Controlled(c.enemies[0]) &&
+            !InBreakableCc(c.enemies[0]) && BtPvp::DrAllows(c.enemies[0], Rank(c, L_COIL)) &&
+            Cast(c, c.enemies[0], L_COIL, "death coil (caster)"))
+            return true;
         // Death Coil: melee on us and we are hurt (horror + heal), or our healer's melee
         if (onMe && hp < 70.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
             Cast(c, onMe, L_COIL, "death coil (self-peel)"))
@@ -330,8 +357,9 @@ namespace BrainImpl
             if (Cast(c, bot, L_HSCREATE, "create healthstone"))
                 return true;
         }
-        // Drain Life when low and nothing reaches us
-        if (hp < 45.0f && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) && MageCastOk(c, 3000) && Cast(c, tgt, L_DRAINLIFE, "drain life"))
+        // Drain Life when low and nothing reaches us - with our Corruption ticking (casters35 Affliction vs Shadow priest: 11
+        // Drain Lifes per duel and 2 Corruptions, the DoTs fell off while we channelled - 0-16 vs old 10-6)
+        if (hp < 45.0f && tgt && (hp < 30.0f || !Rank(c, L_CORR) || tgt->HasAura(Rank(c, L_CORR), bot->GetGUID())) && !InBreakableCc(tgt) && !DamageImmune(tgt) && MageCastOk(c, 3000) && Cast(c, tgt, L_DRAINLIFE, "drain life"))
             return true;
         // armor
         uint32 fa = Rank(c, L_FELARMOR), da = Rank(c, L_DEMONARMOR);
@@ -396,7 +424,7 @@ namespace BrainImpl
                 if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
                     !(c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500) && LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
                     return true;
-            if (Hp(bot) < 70.0f && LockCast(c, t, L_DRAINLIFE, "drain life"))
+            if (Hp(bot) < 70.0f && (Hp(bot) < 30.0f || !Rank(c, L_CORR) || t->HasAura(Rank(c, L_CORR), bot->GetGUID())) && LockCast(c, t, L_DRAINLIFE, "drain life"))
                 return true;
             if (LockCast(c, t, L_SB, "shadow bolt"))
                 return true;
