@@ -1128,6 +1128,28 @@ BotTactics.ZoneFill.ProtectMinutes = 30
 #        Default: 1
 BotTactics.ZoneFill.RpgGrind = 1
 
+#    BotTactics.ZoneFill.RescueLevelGap / RescueDeaths / RescueDeathMinutes / RescueMaxPerPass
+#        Safety net for random bots stuck where they cannot live (runs even with ZoneFill.Enable = 0).
+#        Every 10 s, an online random bot in the open world is moved to a spot for its level when
+#          - it is RescueLevelGap or more levels under its zone (the zone's low end = 10th percentile of
+#            the levels of its mob spots, e.g. Grizzly Hills 73), or
+#          - it died RescueDeaths times (open world) within RescueDeathMinutes, or
+#          - it was re-levelled (level brackets, >= 2 levels) within the last 3 min to more than LevelBelow
+#            levels under its zone.
+#        The move uses playerbots' own teleport for level (a dead bot is revived first); when that does
+#        not move it (playerbots skips it while a real player is within 150 yd), a level-matched quest
+#        giver / hub outside its zone, >= 150 yd from every real player. Never touches real players, bots
+#        with a master, grouped bots (a real player's group or a war-band), bench / gate-duel / war-band
+#        bots, bots in a real player's guild, bots in instances / battlegrounds, or a living bot in combat.
+#        A rescued bot is left alone for 10 min. At most RescueMaxPerPass bots per pass. Log lines:
+#        "[ZoneFill] rescue ...", overview: .zonefill status, run a pass now: .zonefill rescue.
+#        0 = that rule off (RescueMaxPerPass 0 = rescue off).
+#        Default: 8 / 3 / 10 / 10
+BotTactics.ZoneFill.RescueLevelGap = 8
+BotTactics.ZoneFill.RescueDeaths = 3
+BotTactics.ZoneFill.RescueDeathMinutes = 10
+BotTactics.ZoneFill.RescueMaxPerPass = 10
+
 #
 #    BotTactics.QuestDropRate
 #        Description: Multiplier for quest-only loot (items that drop only while you have the quest).

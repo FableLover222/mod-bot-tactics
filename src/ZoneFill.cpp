@@ -33,6 +33,19 @@
  * OnPlayerLevelChanged) get a ScheduleTeleport(5-60 s) so playerbots relocates them for their new level.
  * The hook may fire from a map thread, so it only queues the guid; the world thread schedules it.
  *
+ * Rescue (RescueLevelGap / RescueDeaths, independent of ZoneFill.Enable): playerbots' level brackets re-level
+ * random bots in place (Grizzly Hills 2026-11-16: bots pulled in at 71-77 re-rolled to 41-62 and left among
+ * level 73 mobs). The scheduled teleport above is soft: it runs only on the bot's next update event, only while
+ * its travel target is idle, a dead bot takes the revive branch instead, and RandomTeleport silently does nothing
+ * while a real player stands within 150 yd (it logs the destination first). A bot that dies there revives at its
+ * corpse again and again (its "death count" only grows on spirit-healer teleports, so FindCorpse's 5-death escape
+ * never fires). Every 10 s the world thread therefore checks every online random bot in the open world (no master,
+ * no group, not bench / war-band / gate duels, not in a real player's guild): RescueLevelGap or more levels under
+ * its zone's low end (10th percentile of the zone's mob spot levels), RescueDeaths open-world deaths within
+ * RescueDeathMinutes, or re-levelled within the last 3 min to more than LevelBelow under the zone -> it is moved:
+ * playerbots' own teleport for level (Revive = resurrect + grind spot for level when dead), and when that did not
+ * move it, a level-matched quest giver / hub (the same lists) outside its zone, away from real players.
+ *
  * World thread only; guids are stored, never Player*.
  */
 
@@ -109,6 +122,11 @@ namespace
         uint32 relocatePerSweep = 20;
         uint32 protectMinutes = 30;
         bool rpgGrind = true;
+        // rescue
+        uint32 rescueLevelGap = 8;
+        uint32 rescueDeaths = 3;
+        uint32 rescueDeathMinutes = 10;
+        uint32 rescueMaxPerPass = 10;
     };
 
     struct BotInfo
@@ -180,6 +198,7 @@ namespace
         float townYards = -1.0f;                                // built with this TownYards
         std::map<uint32, std::vector<Spot>> byZone;             // zoneId -> mob spots
         std::map<BucketKey, std::vector<TownPt>> towns;         // 200-yd buckets of hub npcs
+        std::map<uint32, uint8> zoneMin;                        // zoneId -> p10 mob spot level (>= 30 spots)
     };
     std::map<uint32, MapSpots> g_spots;  // mapId ->
 
@@ -194,6 +213,18 @@ namespace
         time_t when;
     };
     std::vector<PendingGrind> g_pendingGrind;
+
+    // --- rescue (world thread; g_deathQueue is filled from map threads under g_deathLock) ---
+    constexpr time_t RESCUE_COOLDOWN = 10 * MINUTE;  // a rescued bot is left alone this long
+    constexpr time_t RELEVEL_CHECK = 3 * MINUTE;     // a re-levelled bot is checked against its zone this long
+    std::mutex g_deathLock;
+    std::vector<ObjectGuid> g_deathQueue;
+    std::map<ObjectGuid, std::vector<time_t>> g_deaths;  // recent open-world deaths per bot
+    std::map<ObjectGuid, time_t> g_relevelCheck;         // re-levelled bot -> check until
+    std::map<ObjectGuid, time_t> g_rescued;              // bot -> no new rescue before
+    uint32 g_rescueCount = 0;
+    std::string g_lastRescue;
+    time_t g_lastRescueAt = 0;
 
     void LoadConfig()
     {
@@ -219,10 +250,17 @@ namespace
         c.relocatePerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RelocatePerSweep", 20);
         c.protectMinutes = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.ProtectMinutes", 30);
         c.rpgGrind = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.RpgGrind", true);
+        c.rescueLevelGap = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueLevelGap", 8);
+        c.rescueDeaths = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueDeaths", 3);
+        c.rescueDeathMinutes = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueDeathMinutes", 10);
+        c.rescueMaxPerPass = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueMaxPerPass", 10);
         cfg = c;
         g_enabled = c.enable;
         g_loaded = true;
     }
+
+    bool RescueDeathsOn() { return cfg.rescueDeaths && cfg.rescueDeathMinutes && cfg.rescueMaxPerPass; }
+    bool RescueOn() { return (cfg.rescueLevelGap || RescueDeathsOn()) && cfg.rescueMaxPerPass; }
 
     std::string ZoneName(uint32 id)
     {
@@ -413,6 +451,17 @@ namespace
             }
             ms.byZone[zoneId].push_back({d->posX, d->posY, ground, uint8((t->minlevel + t->maxlevel + 1) / 2)});
             ++kept;
+        }
+        for (auto const& [zoneId, spots] : ms.byZone)
+        {
+            if (spots.size() < 30)
+                continue;
+            std::vector<uint8> lv;
+            lv.reserve(spots.size());
+            for (Spot const& s : spots)
+                lv.push_back(s.level);
+            std::sort(lv.begin(), lv.end());
+            ms.zoneMin[zoneId] = lv[lv.size() / 10];
         }
         LOG_INFO("module", "[ZoneFill] map {}: {} mob spots in {} zones ({} grind spawns) in {} ms", mapId, kept,
                  uint32(ms.byZone.size()), uint32(mobs.size()), GetMSTimeDiffToNow(start));
@@ -765,6 +814,10 @@ namespace
             PlayerbotAI* ai = p ? GET_PLAYERBOT_AI(p) : nullptr;
             if (!ai || ai->GetMaster() || p->GetGroup() || BotTactics::GetPvpOverride(g) >= 0)
                 continue;
+            if (RescueOn())
+                g_relevelCheck[g] = time(nullptr) + RELEVEL_CHECK;  // RescuePass moves it at once if under its zone
+            if (!g_enabled || !cfg.relevelTeleport)
+                continue;
             uint32 sec = urand(5, 60);
             sRandomPlayerbotMgr.ScheduleTeleport(g.GetCounter(), sec);
             if (cfg.debug)
@@ -988,6 +1041,207 @@ namespace
         }
     }
 
+    // Low end of a zone's level range: 10th percentile of its mob spot levels. 0 = unknown (map not loaded, a city,
+    // fewer than 30 spots).
+    uint8 ZoneMinLevel(uint32 mapId, uint32 zoneId)
+    {
+        MapSpots const* ms = GetMapSpots(mapId);
+        if (!ms)
+            return 0;
+        auto it = ms->zoneMin.find(zoneId);
+        return it != ms->zoneMin.end() ? it->second : 0;
+    }
+
+    // A random bot nobody else is using, in the open world. Unlike Movable() it may be dead (that is the point)
+    // and may be in an arena team; never a bot with a master, in any group (a real player's or a war-band), owned
+    // by the bench / war-bands / gate duels, or in a real player's guild.
+    bool Rescuable(Player* p, PlayerbotAI* ai, std::set<uint32> const& realGuilds)
+    {
+        if (ai->GetMaster() || p->GetGroup() || BotTactics::GetPvpOverride(p->GetGUID()) >= 0)
+            return false;
+        if (p->duel || p->GetTransport() || p->IsBeingTeleported() || p->IsInFlight())
+            return false;
+        if (p->InBattleground() || p->InArena() || p->InBattlegroundQueue() || p->IsUsingLfg() || !Outdoors(p) ||
+            !IsRandomBotMap(p->GetMapId()))
+            return false;
+        if (p->GetGuildId() && realGuilds.count(p->GetGuildId()))
+            return false;
+        if (p->IsAlive() && (p->IsInCombat() || p->HasUnitState(UNIT_STATE_ROOT)))
+            return false;  // caught on a later pass (dead or out of combat)
+        if (p->IsAlive() && ai->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+            return false;
+        return true;
+    }
+
+    // Moves the bot to a spot for its level. First playerbots' own path: Revive (clears the dead / revive events,
+    // resurrects, RandomTeleportGrindForLevel) for a dead bot, RandomTeleportForLevel for a living one. That path
+    // does nothing while a real player is within 150 yd of the bot (or when no location passes its filters), so if
+    // the bot is not teleporting afterwards it goes to a level-matched quest giver / hub (the same lists) outside
+    // its current zone, at least 150 yd from every real player.
+    bool RescueTeleport(Player* bot, PlayerbotAI* ai, std::vector<Player*> const& reals, std::string& how,
+                        ZoneKey& dest)
+    {
+        ZoneKey src{bot->GetMapId(), bot->GetZoneId()};
+        if (bot->isDead())
+        {
+            sRandomPlayerbotMgr.Revive(bot);
+            how = "playerbots revive + teleport for level";
+        }
+        else
+        {
+            sRandomPlayerbotMgr.RandomTeleportForLevel(bot);
+            how = "playerbots teleport for level";
+        }
+        if (bot->isDead())
+            return false;
+        if (bot->IsBeingTeleported())
+        {
+            WorldLocation const& d = bot->GetTeleportDest();
+            dest = {d.GetMapId(), sMapMgr->GetZoneId(PHASEMASK_NORMAL, d)};
+            sRandomPlayerbotMgr.ScheduleTeleport(bot->GetGUID().GetCounter(),
+                                                 urand(sPlayerbotAIConfig.MinRandomBotTeleportInterval,
+                                                       sPlayerbotAIConfig.MaxRandomBotTeleportInterval));
+            return true;
+        }
+
+        std::vector<WorldLocation> locs = LevelSpots(bot);
+        locs.erase(std::remove_if(locs.begin(), locs.end(),
+                                  [](WorldLocation const& l) { return !IsRandomBotMap(l.GetMapId()); }),
+                   locs.end());
+        Acore::Containers::RandomShuffle(locs);
+        uint32 checked = 0;
+        for (WorldLocation const& l : locs)
+        {
+            if (++checked > 60)  // bound the per-bot cost (zone + height lookups)
+                break;
+            Map* map = sMapMgr->FindMap(l.GetMapId(), 0);
+            if (!map)
+                continue;
+            uint32 zoneId = map->GetZoneId(PHASEMASK_NORMAL, l.GetPositionX(), l.GetPositionY(), l.GetPositionZ());
+            if (!zoneId || ZoneKey{l.GetMapId(), zoneId} == src || HostileZone(bot, zoneId))
+                continue;
+            Place res = PlaceAt(bot, ai, map, l, reals);
+            if (res == Place::Done)
+            {
+                dest = {l.GetMapId(), zoneId};
+                how = "zone fill level spot";
+                return true;
+            }
+            if (res == Place::Failed)
+                return false;
+        }
+        return false;
+    }
+
+    // Every 10 s: random bots far under their zone's level, re-levelled under it, or dying again and again are
+    // moved to a spot for their level (at most RescueMaxPerPass per pass).
+    void RescuePass()
+    {
+        time_t now = time(nullptr);
+        {
+            std::vector<ObjectGuid> q;
+            {
+                std::lock_guard<std::mutex> lock(g_deathLock);
+                q.swap(g_deathQueue);
+            }
+            for (ObjectGuid const& g : q)
+                g_deaths[g].push_back(now);
+        }
+        time_t window = time_t(cfg.rescueDeathMinutes) * MINUTE;
+        for (auto it = g_deaths.begin(); it != g_deaths.end();)
+        {
+            auto& v = it->second;
+            v.erase(std::remove_if(v.begin(), v.end(), [&](time_t t) { return now - t >= window; }), v.end());
+            it = v.empty() ? g_deaths.erase(it) : std::next(it);
+        }
+        for (auto it = g_rescued.begin(); it != g_rescued.end();)
+            it = now >= it->second ? g_rescued.erase(it) : std::next(it);
+        for (auto it = g_relevelCheck.begin(); it != g_relevelCheck.end();)
+            it = now >= it->second ? g_relevelCheck.erase(it) : std::next(it);
+
+        std::set<uint32> realGuilds;
+        std::vector<Player*> reals;
+        std::vector<std::pair<Player*, PlayerbotAI*>> bots;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->IsInWorld())
+                continue;
+            PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+            if (!ai)
+            {
+                reals.push_back(p);
+                if (p->GetGuildId())
+                    realGuilds.insert(p->GetGuildId());
+            }
+            else if (!IsSelfBot(p) && sRandomPlayerbotMgr.IsRandomBot(p))
+                bots.push_back({p, ai});
+        }
+
+        uint32 budget = cfg.rescueMaxPerPass;
+        for (auto const& [p, ai] : bots)
+        {
+            if (!budget)
+                break;
+            ObjectGuid g = p->GetGUID();
+            if (g_rescued.count(g))
+                continue;
+
+            std::string why;
+            auto d = g_deaths.find(g);
+            bool relevel = g_relevelCheck.count(g) > 0;
+            if (RescueDeathsOn() && d != g_deaths.end() && d->second.size() >= cfg.rescueDeaths)
+                why = Acore::StringFormat("{} deaths in {} min", uint32(d->second.size()), cfg.rescueDeathMinutes);
+            else if (cfg.rescueLevelGap || relevel)
+            {
+                if (!Outdoors(p) || !IsRandomBotMap(p->GetMapId()))
+                    continue;
+                uint8 zmin = ZoneMinLevel(p->GetMapId(), p->GetZoneId());
+                if (!zmin)
+                    continue;
+                int below = int(zmin) - int(p->GetLevel());
+                if (cfg.rescueLevelGap && below >= int(cfg.rescueLevelGap))
+                    why = Acore::StringFormat("{} levels under the zone (mobs {}+)", below, zmin);
+                else if (relevel && below > int(cfg.levelBelow))
+                    why = Acore::StringFormat("re-levelled to {} levels under the zone (mobs {}+)", below, zmin);
+                else
+                {
+                    if (relevel && p->IsAlive())
+                        g_relevelCheck.erase(g);  // its zone fits the new level
+                    continue;
+                }
+            }
+            else
+                continue;
+
+            if (!Rescuable(p, ai, realGuilds))
+                continue;
+
+            std::string name = p->GetName();
+            uint8 level = p->GetLevel();
+            bool dead = p->isDead();
+            uint32 srcZone = p->GetZoneId();
+            std::string how;
+            ZoneKey dest{0, 0};
+            if (!RescueTeleport(p, ai, reals, how, dest))
+            {
+                g_rescued[g] = now + MINUTE;  // try again in a minute
+                LOG_INFO("module", "[ZoneFill] rescue {} (lvl {}{}, {}) in {}: no spot for its level", name, level,
+                         dead ? ", dead" : "", why, ZoneName(srcZone));
+                continue;
+            }
+            --budget;
+            ++g_rescueCount;
+            g_deaths.erase(g);
+            g_relevelCheck.erase(g);
+            g_rescued[g] = now + RESCUE_COOLDOWN;
+            g_lastRescue = Acore::StringFormat("{} (lvl {}{}, {}) {} -> {}", name, level, dead ? ", dead" : "", why,
+                                               ZoneName(srcZone), ZoneName(dest.second));
+            g_lastRescueAt = now;
+            LOG_INFO("module", "[ZoneFill] rescue {} (lvl {}{}, {}): {} -> {} ({})", name, level, dead ? ", dead" : "",
+                     why, ZoneName(srcZone), ZoneName(dest.second), how);
+        }
+    }
+
     void Sweep()
     {
         std::vector<RealInfo> realInfo;
@@ -1104,13 +1358,29 @@ public:
     {
         if (!g_loaded)
             LoadConfig();
-        if (!g_enabled)
+        bool rescue = RescueOn();
+        if (!g_enabled && !rescue)
         {
-            std::lock_guard<std::mutex> lock(g_relevelLock);
-            g_relevelQueue.clear();
+            {
+                std::lock_guard<std::mutex> lock(g_relevelLock);
+                g_relevelQueue.clear();
+            }
+            std::lock_guard<std::mutex> lock(g_deathLock);
+            g_deathQueue.clear();
             return;
         }
         ProcessRelevelQueue();
+        if (rescue)
+        {
+            _rescueMs += diff;
+            if (_rescueMs >= 10 * IN_MILLISECONDS)
+            {
+                _rescueMs = 0;
+                RescuePass();
+            }
+        }
+        if (!g_enabled)
+            return;
         _grindMs += diff;
         if (_grindMs >= 1000)
         {
@@ -1131,6 +1401,7 @@ public:
 private:
     uint32 _ms = 0;
     uint32 _grindMs = 0;
+    uint32 _rescueMs = 0;
 };
 
 class BotTacticsZoneFillPlayer : public PlayerScript
@@ -1141,7 +1412,7 @@ public:
     // May run on a map thread (bot AI update): only queue, the world thread schedules the teleport.
     void OnPlayerLevelChanged(Player* player, uint8 oldLevel) override
     {
-        if (!g_enabled || !cfg.relevelTeleport || !player)
+        if (!player || (!(g_enabled && cfg.relevelTeleport) && !RescueOn()))
             return;
         int diff = int(player->GetLevel()) - int(oldLevel);
         if (diff > -2 && diff < 2)
@@ -1150,6 +1421,27 @@ public:
             return;
         std::lock_guard<std::mutex> lock(g_relevelLock);
         g_relevelQueue.push_back(player->GetGUID());
+    }
+};
+
+// Open-world deaths of bots for the rescue's death counter. Runs on map threads: only queues the guid.
+class BotTacticsZoneFillUnit : public UnitScript
+{
+public:
+    BotTacticsZoneFillUnit() : UnitScript("BotTacticsZoneFillUnit", true, {UNITHOOK_ON_UNIT_DEATH}) {}
+
+    void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
+    {
+        if (!unit || !RescueOn() || !RescueDeathsOn())
+            return;
+        Player* p = unit->ToPlayer();
+        if (!p || !GET_PLAYERBOT_AI(p))
+            return;
+        Map* map = p->GetMap();
+        if (!map || map->Instanceable())
+            return;
+        std::lock_guard<std::mutex> lock(g_deathLock);
+        g_deathQueue.push_back(p->GetGUID());
     }
 };
 
@@ -1166,6 +1458,7 @@ public:
             {"off", HandleOff, SEC_GAMEMASTER, Console::Yes},
             {"spread", HandleSpread, SEC_GAMEMASTER, Console::Yes},
             {"spots", HandleSpots, SEC_GAMEMASTER, Console::Yes},
+            {"rescue", HandleRescue, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"zonefill", zfTable},
@@ -1190,6 +1483,12 @@ public:
             cfg.maxPerSweep, cfg.maxBotsPerZone ? std::to_string(cfg.maxBotsPerZone) : std::string("off"),
             cfg.maxEvictPerSweep, uint32(bots.size()), movable));
         time_t now = time(nullptr);
+        handler->SendSysMessage(Acore::StringFormat(
+            "Rescue: {} | {} levels under the zone, {} deaths in {} min, max {}/10 s | rescued {} | last: {}",
+            RescueOn() ? "ON" : "OFF", cfg.rescueLevelGap, cfg.rescueDeaths, cfg.rescueDeathMinutes,
+            cfg.rescueMaxPerPass, g_rescueCount,
+            g_lastRescueAt ? Acore::StringFormat("{}, {} min ago", g_lastRescue, uint32((now - g_lastRescueAt) / MINUTE))
+                           : std::string("never")));
         for (RealInfo& r : realInfo)
         {
             CountFor(r, bots);
@@ -1340,6 +1639,21 @@ public:
         return true;
     }
 
+    // Runs a rescue pass now (results in the server log, "[ZoneFill] rescue ...").
+    static bool HandleRescue(ChatHandler* handler)
+    {
+        if (!RescueOn())
+        {
+            handler->SendSysMessage("Rescue is off (BotTactics.ZoneFill.RescueLevelGap / RescueDeaths).");
+            return true;
+        }
+        uint32 before = g_rescueCount;
+        RescuePass();
+        handler->SendSysMessage(Acore::StringFormat("Rescue pass: {} bots moved (see [ZoneFill] rescue in the log).",
+                                                    g_rescueCount - before));
+        return true;
+    }
+
     static bool HandleOn(ChatHandler* handler)
     {
         g_enabled = true;
@@ -1361,5 +1675,6 @@ void AddSC_bot_tactics_zonefill()
 {
     new BotTacticsZoneFillWorld();
     new BotTacticsZoneFillPlayer();
+    new BotTacticsZoneFillUnit();
     new BotTacticsZoneFillCommand();
 }
