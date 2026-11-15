@@ -1,0 +1,248 @@
+/*
+ * mod-bot-tactics - PvP brain: Elemental shaman = RANGED role + KIT_SHAMAN_ELE + these hooks.
+ * Flame Shock + Lava Burst, Lightning Bolt / Chain Lightning when the cast can finish, Frost Shock on a free melee
+ * (layer slow), Thunderstorm on a melee next to us, Earthbind, Wind Shear (layer interrupt reflex), Grounding Totem
+ * vs a CC / big cast on us, Purge, Hex with DR, Tremor Totem vs fear, self heals (Nature's Swiftness, Healing Wave),
+ * Water Shield, Elemental Mastery. Cast gate / in-flight hold from the caster helpers (SpecMageFrost.h /
+ * SpecPriestShadow.h).
+ */
+
+namespace BrainImpl
+{
+    enum : uint32
+    {
+        E_LB = 403, E_CL = 421, E_LVB = 51505, E_FLAMESHOCK = 8050, E_EARTHSHOCK = 8042, E_FROSTSHOCK = 8056,
+        E_SHEAR = 57994, E_THUNDER = 51490, E_GROUNDING = 8177, E_PURGE = 370, E_HEX = 51514, E_EARTHBIND = 2484,
+        E_TREMOR = 8143, E_EM = 16166, E_WATERSHIELD = 52127, E_HW = 331, E_LHW = 8004, E_NS = 16188,
+        E_CLEANSE = 51886, E_FIREELE = 2894, E_RIPTIDE = 61295, E_EARTHSHIELD = 974, E_CHAINHEAL = 1064,
+        E_MANATIDE = 16190, E_TIDALFORCE = 55198, E_STONECLAW = 5730, E_BLOODLUST = 2825, E_HEROISM = 32182
+    };
+
+    Kit MakeEleKit()
+    {
+        Kit k;
+        k.interrupt[0] = E_SHEAR;
+        k.ccHealer[0] = E_HEX;
+        k.slowRanged = E_FROSTSHOCK;
+        k.slowMelee = E_FROSTSHOCK;
+        k.slowAoe = E_EARTHBIND;
+        k.burst[0] = E_EM;
+        return k;
+    }
+    Kit const KIT_SHAMAN_ELE = MakeEleKit();
+
+    struct ShamMem
+    {
+        uint32 hexMs = 0;
+        uint32 groundMs = 0;
+        uint32 shieldMs = 0;  // last Water / Earth Shield cast (a melee strips the charges in seconds)
+        uint32 selfHealMs = 0;
+        uint32 cleanseMs = 0;
+    };
+    std::mutex g_shamLock;
+    std::unordered_map<uint64, ShamMem> g_sham;
+    ShamMem& ShamOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_shamLock);
+        return g_sham[c.bot->GetGUID().GetRawValue()];
+    }
+
+    // An enemy casting a CC or a long cast at u (Grounding / LOS answer)
+    Player* CastingAt(Ctx& c, Unit* u, bool ccOnly)
+    {
+        for (Player* e : c.enemies)
+        {
+            Spell* sp = CastingNow(e);
+            if (!sp || sp->m_targets.GetUnitTarget() != u)
+                continue;
+            // (1.5 s: a hasted Frostbolt is under 2 s - casters22 Ele vs Frost mage grounded 1 cast in 33 s, 1-15)
+            if (BtPvp::IsCcSpell(sp->GetSpellInfo()) || (!ccOnly && sp->GetCastTime() >= 1500))
+                return e;
+        }
+        return nullptr;
+    }
+
+    // Shaman utility shared by Elemental and Restoration: Grounding, Tremor, Purge, Cleanse Spirit, Water Shield.
+    bool ShamanUtility(Ctx& c, Player* onMe, float mana, bool healer)
+    {
+        Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
+        // Grounding Totem: a CC / long cast coming at us or our teammate
+        for (Player* a : c.allies)
+            if (Player* caster = CastingAt(c, a, a != bot))
+                if (Dist(bot, a) < 20.0f && c.now - sm.groundMs > 1000 && Cast(c, bot, E_GROUNDING, "grounding totem"))
+                {
+                    sm.groundMs = c.now;
+                    (void)caster;
+                    return true;
+                }
+        // Stoneclaw Totem taunts the enemy pets / guardians on us (Mirror Image, Water Elemental, warlock demons): the old
+        // shaman's wins vs Frost mage had 2-3 Stoneclaws each (casters25 brain Ele 0-16, 33 image Frostbolts per duel)
+        for (Player* e : c.enemies)
+        {
+            bool petOnUs = false;
+            for (Unit* m : e->m_Controlled)
+                if (m && m->IsAlive() && m->GetVictim() == bot && Dist(bot, m) < 20.0f)
+                    petOnUs = true;
+            if (petOnUs && Cast(c, bot, E_STONECLAW, "stoneclaw totem (pets)"))
+                return true;
+        }
+        // Tremor Totem: a teammate (or we) feared / charmed / asleep
+        for (Player* a : c.allies)
+            if ((a->HasAuraType(SPELL_AURA_MOD_FEAR) || a->HasAuraType(SPELL_AURA_MOD_CHARM)) && Dist(bot, a) < 25.0f &&
+                Cast(c, bot, E_TREMOR, "tremor totem"))
+                return true;
+        // Cleanse Spirit (curses / poisons / diseases) on a teammate under a nasty one. A CC one at once; any other one at
+        // most every 10 s (casters34 Resto vs Sub rogue: 20 Cleanse Spirits per duel on re-applied poisons, OOM, 13-3 vs
+        // old 16-0)
+        bool anyCleanse = c.now - sm.cleanseMs > 10000;
+        for (Player* a : c.allies)
+            for (auto const& kv : a->GetAppliedAuras())
+            {
+                if (kv.second->IsPositive())
+                    continue;
+                uint32 d = kv.second->GetBase()->GetSpellInfo()->Dispel;
+                if ((d == DISPEL_CURSE || d == DISPEL_POISON || d == DISPEL_DISEASE) &&
+                    (BtPvp::IsCcSpell(kv.second->GetBase()->GetSpellInfo()) || (anyCleanse && (healer || a == bot))) &&
+                    Cast(c, a, E_CLEANSE, "cleanse spirit"))
+                {
+                    sm.cleanseMs = c.now;
+                    return true;
+                }
+            }
+        // Purge enemy buffs (freedom / protection / heals / mana)
+        if (mana > 20.0f && !onMe)
+            for (Player* e : c.enemies)
+                if (StealWorth(e) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, E_PURGE, "purge"))
+                    return true;
+        uint32 ws = Rank(c, E_WATERSHIELD);
+        // under a melee the orbs go in seconds: recast only every 15 s or when mana runs short (casters17 Resto vs Arms:
+        // 15 Water Shields and 16 Earth Shields per duel, the old shaman 2 and 3)
+        if (ws && !bot->HasAura(ws) && (!onMe || mana < 50.0f || c.now - sm.shieldMs > 30000) &&
+            Cast(c, bot, E_WATERSHIELD, "water shield"))
+        {
+            sm.shieldMs = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    bool EleMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
+        float hp = Hp(bot);
+        bool attacked = AttackersOf(c, bot) > 0 || onMe;
+        if (CasterInFlight(c, 0))
+            return true;
+        RacialSustain(c, attacked);
+        // Thunderstorm: a free melee next to us (knock back + daze), then the kite. Vs a rogue it waits for the Kidney
+        // Shot (owner feedback 2026-11-14: knock it away right after its second stun ends - not while Kidney is still
+        // ready to stun us again on arrival) unless we are low.
+        if (Player* m = MeleeOn(c, bot, 9.0f))
+            if (!Rooted(m) && !InBreakableCc(m) &&
+                (m->getClass() != CLASS_ROGUE || SeenCdLeft(m, 408) > 0 || hp < 75.0f) &&
+                Cast(c, bot, E_THUNDER, m->getClass() == CLASS_ROGUE ? "thunderstorm (after kidney)" : "thunderstorm"))
+            {
+                c.s->kiteUntil = c.now + 2000;
+                return true;
+            }
+        // emergency heal: Nature's Swiftness + Healing Wave, else Healing Wave / Lesser Healing Wave when it can finish
+        if (hp < 40.0f && attacked)
+        {
+            if (!bot->HasAura(E_NS) && Cast(c, bot, E_NS, "nature's swiftness"))
+                return true;
+            if (bot->HasAura(E_NS) && Cast(c, bot, E_HW, "healing wave (ns)"))
+                return true;
+        }
+        // Lesser Healing Wave is Nature like our Lightning Bolt: a kick on it locks our damage too. One per 6 s, and into a
+        // ready interrupt only when really low (casters20 Ele vs Frost mage: 26 self-heals per duel, 11 Counterspelled,
+        // 6.6k damage, 0-14)
+        if (hp < 55.0f && c.now - sm.selfHealMs > 6000 && MageCastOk(c, CastMsOf(c, E_LHW)) &&
+            (hp < 30.0f || !InterruptThreat(c, CastMsOf(c, E_LHW) + 200)) && Cast(c, bot, E_LHW, "lesser healing wave self"))
+        {
+            sm.selfHealMs = c.now;
+            return true;
+        }
+        if (ShamanUtility(c, onMe, mana, false))
+            return true;
+        // Hex: team fight kill window (the healer / the other enemy); duel: a reset when low and tools are down
+        if (c.now - sm.hexMs > 2000 && MageCastOk(c, CastMsOf(c, E_HEX)))
+        {
+            Player* hexT = nullptr;
+            if (c.enemies.size() >= 2 && tgt && Hp(tgt) < 50.0f)
+            {
+                for (Player* e : c.enemies)
+                    if (e != tgt && (IsHealerP(e) || !hexT))
+                        hexT = e;
+            }
+            else if (c.enemies.size() == 1 && hp < 45.0f && Hp(c.enemies[0]) > 45.0f && OnCd(bot, Rank(c, E_THUNDER)))
+                hexT = c.enemies[0];
+            if (hexT && !InBreakableCc(hexT) && !Controlled(hexT) && !BtPvp::HasDamageOverTime(hexT) &&
+                BtPvp::DrAllows(hexT, Rank(c, E_HEX)) && Cast(c, hexT, E_HEX, "hex"))
+            {
+                sm.hexMs = c.now;
+                return true;
+            }
+        }
+        // Earthbind vs a free melee coming in
+        if (Player* m = MeleeOn(c, bot, 12.0f))
+            if (!Slowed(m) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
+                return true;
+        return false;
+    }
+
+    bool EleRotation(Ctx& c, Unit* t, float mana, bool moving)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        uint32 fs = Rank(c, E_FLAMESHOCK);
+        bool fsUp = fs && t->HasAura(fs, bot->GetGUID());
+        // a Fire Ward (Frost Warding) reflects Flame Shock / Lava Burst back on us: a reflected one killed us at low HP
+        // for real (casters20 Ele vs Frost mage, 2 draws in 16)
+        bool fireWard = HasWard(t, M_FIREWARD);
+        if (!fireWard && !fsUp && Cast(c, t, E_FLAMESHOCK, "flame shock"))
+            return true;
+        // Elemental Mastery: the next Lava Burst / Lightning Bolt is instant
+        if (bot->HasAura(E_EM) || bot->HasAura(64701))
+        {
+            if (!fireWard && fsUp && Cast(c, t, E_LVB, "lava burst (em)"))
+                return true;
+            if (InstantNow(c, E_LB) && Cast(c, t, E_LB, "lightning bolt (em)"))
+                return true;
+        }
+        if (!moving)
+        {
+            if (!fireWard && fsUp && LockCast(c, t, E_LVB, "lava burst"))
+                return true;
+            int near2 = 0;
+            for (Player* e : c.enemies)
+                if (e != t && Dist(e, t) < 10.0f && !InBreakableCc(e))
+                    ++near2;
+            // the target's pets / guardians next to it (Mirror Image, Water Elemental): Chain Lightning jumps to them
+            // (casters24 Ele vs Frost mage: 33 Mirror Image Frostbolts landed on us per duel, 0-16; the old shaman's
+            // Chain Lightning killed the images)
+            if (!near2)
+                for (Unit* m : t->m_Controlled)
+                    if (m && m->IsAlive() && t->GetDistance(m) < 12.0f)
+                        ++near2;
+            // Chain Lightning on cooldown even single-target: more damage per cast than Lightning Bolt (the old Ele cast it 4-7x
+            // per duel vs a Shadow priest, 15-1; brain 0x, 12-4)
+            if (LockCast(c, t, E_CL, near2 ? "chain lightning" : "chain lightning (single)"))
+                return true;
+            if (LockCast(c, t, E_LB, "lightning bolt"))
+                return true;
+        }
+        Player* tp = t->ToPlayer();
+        if (tp && IsMeleeP(tp) && !Slowed(tp) && !HasWard(t, M_FROSTWARD) && Dist(bot, t) < 20.0f && Cast(c, t, E_FROSTSHOCK, "frost shock"))
+            return true;
+        if ((fsUp || fireWard) && Cast(c, t, E_EARTHSHOCK, moving ? "earth shock (moving)" : "earth shock"))
+            return true;
+        return false;
+    }
+
+    bool EleKick(Ctx& c, Player*, Player*, float) { return CasterKick(c, E_SHEAR, "wind shear (cast)"); }
+
+    RangedSpec const SPEC_SHAMAN_ELE = {&KIT_SHAMAN_ELE, &EleRotation, nullptr, &EleMaintain, nullptr, &EleKick};
+}  // namespace BrainImpl

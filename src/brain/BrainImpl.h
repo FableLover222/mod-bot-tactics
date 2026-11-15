@@ -42,6 +42,7 @@
 #include "brain/SpecDruidBalance.h"
 #include "brain/SpecPriestShadow.h"
 #include "brain/SpecPriestHoly.h"
+#include "brain/SpecShamanEle.h"
 #include "brain/SpecDruidResto.h"
 #include "brain/SpecPaladinHoly.h"
 #include "brain/SpecWarriorProt.h"
@@ -92,6 +93,7 @@ namespace BrainImpl
         {CLASS_MAGE, 0, Role::Ranged, 1, &SPEC_MAGE_ARCANE, nullptr, nullptr},
         {CLASS_DRUID, 0, Role::Ranged, 1, &SPEC_DRUID_BALANCE, nullptr, nullptr},
         {CLASS_PRIEST, 2, Role::Ranged, 1, &SPEC_PRIEST_SHADOW, nullptr, nullptr},
+        {CLASS_SHAMAN, 0, Role::Ranged, 1, &SPEC_SHAMAN_ELE, nullptr, nullptr},
         {CLASS_DRUID, 2, Role::Healer, 1, nullptr, &SPEC_DRUID_RESTO, nullptr},
         {CLASS_PALADIN, 0, Role::Healer, 1, nullptr, &SPEC_PALADIN_HOLY, nullptr},
         {CLASS_PRIEST, 1, Role::Healer, 1, nullptr, &SPEC_PRIEST_HOLY, nullptr},
