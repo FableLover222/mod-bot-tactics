@@ -276,7 +276,8 @@ namespace BrainImpl
             return true;
         }
         // far: Sprint (target out of reach and moving), Shadowstep into the opener
-        if (d > 15.0f && t->isMoving() && !bot->HasAura(Rank(c, RG_SPRINT)))
+        // s150: also against a standing target (a duel opens at 25 yd: Combat vs Fire mage reached melee ~10-19 s in, the mage kites)
+        if (d > 12.0f && !bot->HasAura(Rank(c, RG_SPRINT)))
             Cast(c, bot, RG_SPRINT, "sprint (stealth approach)");
         if (d > 8.0f && d < 25.0f && Cast(c, t, RG_SHADOWSTEP, "shadowstep (opener)"))
             return true;
