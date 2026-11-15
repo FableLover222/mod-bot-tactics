@@ -1297,6 +1297,7 @@ namespace BrainImpl
                 sc -= 200.0f;
             if (InBreakableCc(e))
                 sc -= 100.0f;
+            sc += TeamCoachAdjust(c, e);
             // v79: defensive depth (melee mirror: every kill was a Ret; the DK has IBF / AMS / Lichborne / Pact).
             // A paladin whose bubble is locked (Forbearance / Avenging Wrath marker) is the softest target; a DK in
             // Icebound Fortitude is the hardest.
@@ -1344,4 +1345,3 @@ namespace BrainImpl
 
 }  // namespace BrainImpl
 
-            sc += TeamCoachAdjust(c, e);
