@@ -13,6 +13,7 @@ void AddSC_bot_tactics_quest_drop();
 void AddSC_bot_tactics_pvp_telemetry();
 void AddSC_bot_tactics_fight_recorder();
 void AddSC_bot_tactics_raid_meter();
+void AddSC_bot_tactics_citylife();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -27,4 +28,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_pvp_telemetry();
     AddSC_bot_tactics_fight_recorder();
     AddSC_bot_tactics_raid_meter();
+    AddSC_bot_tactics_citylife();
 }

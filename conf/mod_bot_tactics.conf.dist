@@ -1231,3 +1231,86 @@ BotTactics.ZoneFill.RescueMaxPerPass = 10
 #        Default:     1 (stock); chance is capped at 100%
 
 BotTactics.QuestDropRate = 1
+
+###################################################################################################
+#    CITY LIFE
+#
+#    BotTactics.CityLife.Enable
+#        1 = big cities never look dead: a reserve of random bots per city hangs out there whether or
+#        not a real player is near. They walk / run / ride between the city's auctioneers, bankers,
+#        mailboxes, vendors, trainers, inn, flight master, battlemasters and stable masters (read from
+#        the spawns of the city zone), stand there a while, sit at the inn, emote and now and then
+#        exchange a line of small talk (only when a real player is within 40 yd). Each bot stays
+#        StayMinMinutes-StayMaxMinutes, then walks to a flight master and leaves (playerbots' teleport
+#        for level, only once no real player sees it); replacements arrive over time. While in the city
+#        a bot's playerbots AI does not run (scripted from the world thread, cheap) and nothing else
+#        takes it (zone fill, war-bands, gate duels skip it). Never claimed: bots with a master, in a
+#        group, in a real player's guild / arena team, within RealNearYards of a real player or in a
+#        real player's zone outside the city, at the gate duel spot, in combat, dead, queued or in an
+#        instance. A claimed bot that gets into combat, a duel, a group / trade invite or a BG queue is
+#        released at once (its own AI takes over). Toggle: .citylife on|off, overview: .citylife status.
+#        Default: 0
+BotTactics.CityLife.Enable = 0
+
+#    BotTactics.CityLife.Cities
+#        Comma list of city:count[:minLevel-maxLevel]. Cities: stormwind, ironforge, darnassus, exodar,
+#        orgrimmar, undercity, thunderbluff, silvermoon (one faction each), shattrath, dalaran (both
+#        factions; a bot never visits an npc hostile to it). Default levels: 10-80, Shattrath 62-80,
+#        Dalaran 74-80.
+#        Default: "stormwind:40,dalaran:40"
+BotTactics.CityLife.Cities = "stormwind:40,dalaran:40"
+
+#    BotTactics.CityLife.HighLevel / HighPct
+#        In a city whose level range spans HighLevel, HighPct % of the bots are at HighLevel or above
+#        (cities are mostly full of high-level characters).
+#        Default: 70 / 60
+BotTactics.CityLife.HighLevel = 70
+BotTactics.CityLife.HighPct = 60
+
+#    BotTactics.CityLife.MaxClassPct
+#        No class makes up more than this share of a city's bots.
+#        Default: 25
+BotTactics.CityLife.MaxClassPct = 25
+
+#    BotTactics.CityLife.StayMinMinutes / StayMaxMinutes
+#        How long one bot stays before it leaves (random in the range).
+#        Default: 15 / 45
+BotTactics.CityLife.StayMinMinutes = 15
+BotTactics.CityLife.StayMaxMinutes = 45
+
+#    BotTactics.CityLife.ArrivalsPerMinute
+#        New bots per city and minute (three times as many while the city is below half its count).
+#        Default: 8
+BotTactics.CityLife.ArrivalsPerMinute = 8
+
+#    BotTactics.CityLife.QuietFactor
+#        With no real player in the city, bots stay at each spot this many times longer and never
+#        mount, emote or talk (less work for nobody to see).
+#        Default: 3
+BotTactics.CityLife.QuietFactor = 3
+
+#    BotTactics.CityLife.HiddenYards / RealNearYards
+#        HiddenYards: bots arrive and leave (teleport) only where no real player is this close.
+#        RealNearYards: a bot this close to a real player is never taken from outside the city.
+#        Default: 150 / 300
+BotTactics.CityLife.HiddenYards = 150
+BotTactics.CityLife.RealNearYards = 300
+
+#    BotTactics.CityLife.Mounts / MountYards / Emotes / Chatter / ChatterPct
+#        Ground mount for legs over MountYards (level 20+, outdoors); emotes at a spot; small talk
+#        between two bots standing together (ChatterPct % of arrivals at a spot, at most one
+#        exchange per city every 45 s, only within 40 yd of a real player).
+#        Default: 1 / 110 / 1 / 1 / 20
+BotTactics.CityLife.Mounts = 1
+BotTactics.CityLife.MountYards = 110
+BotTactics.CityLife.Emotes = 1
+BotTactics.CityLife.Chatter = 1
+BotTactics.CityLife.ChatterPct = 20
+
+#    BotTactics.CityLife.TickMs / LogMinutes / Debug
+#        Update interval of the city bots; a "[CityLife]" summary per city (counts, levels, classes,
+#        tick cost) every LogMinutes (0 = off); Debug logs every claim, release and chat.
+#        Default: 1000 / 5 / 0
+BotTactics.CityLife.TickMs = 1000
+BotTactics.CityLife.LogMinutes = 5
+BotTactics.CityLife.Debug = 0
