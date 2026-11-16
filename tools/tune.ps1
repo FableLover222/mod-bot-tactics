@@ -37,6 +37,8 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+# whole pairs of batches only (sides alternate per batch; an unpaired last batch would only cost bench time)
+$MaxRounds = [int]([Math]::Ceiling($MaxRounds / (2.0 * $Rounds)) * 2 * $Rounds)
 if (-not $ParamsH) { $ParamsH = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) '..\src\brain\Params.h' }
 if ($OutDir -like 'E:\WoW\Server*') { throw 'OutDir must not be inside a server folder (no live config writes)' }
 New-Item -ItemType Directory -Force $OutDir | Out-Null
@@ -303,6 +305,7 @@ if ($state.phase -eq 'validate' -and -not $SkipValidation -and $state.incumbent.
     }
     $state.phase = 'done'; Save-State
 }
+if ($state.phase -eq 'validate' -and -not $state.incumbent.Count) { $state.phase = 'done'; Save-State }   # nothing to validate
 if ($script:heldSince) { Drop-Lock }
 
 # ---------------------------------------------------------------- report
