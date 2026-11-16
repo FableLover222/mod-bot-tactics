@@ -8,6 +8,10 @@
  *   rotation    Savage Roar upkeep, Mangle / Rake debuffs, Shred from behind, Rip at 5 points on a healthy target,
  *               Ferocious Bite at 5 points or to kill, Maim as a stun at 4+ points (DR aware) and as an interrupt;
  *               Tiger's Fury on low energy, Berserk as burst (also a fear immunity), Faerie Fire on stealth classes
+ *   defensives  no Berserk into Evasion / Divine Protection / Icebound Fortitude / Shield Wall / Pain Suppression or at
+ *               a rogue whose Evasion is unused; behind an Evading (no dodge from behind) or stunned target; Maim into
+ *               Evasion, pool energy instead of the filler from the front; heal in caster form while the enemy sits in
+ *               Divine Shield / Ice Block / Deterrence
  *   survival    Barkskin / Survival Instincts (kit), Predator's Swiftness: instant Healing Touch when low, instant
  *               Cyclone on the enemy healer in the kill window, instant Entangling Roots on a target that kites us
  */
@@ -19,7 +23,8 @@ namespace BrainImpl
         FD_CAT = 768, FD_PROWL = 5215, FD_POUNCE = 9005, FD_RAVAGE = 6785, FD_SHRED = 5221, FD_MANGLE = 33876,
         FD_RAKE = 1822, FD_RIP = 1079, FD_BITE = 22568, FD_ROAR = 52610, FD_TIGER = 5217, FD_BERSERK = 50334,
         FD_MAIM = 22570, FD_CHARGE = 49376, FD_DASH = 1850, FD_SURVIVAL = 61336, FD_FFF = 16857, FD_BARKSKIN = 22812,
-        FD_HT = 5185, FD_REGROWTH = 8936, FD_CYCLONE = 33786, FD_ROOTS = 339, FD_PREDSWIFT = 69369
+        FD_HT = 5185, FD_REGROWTH = 8936, FD_CYCLONE = 33786, FD_ROOTS = 339, FD_PREDSWIFT = 69369,
+        FD_REJUV = 774, FD_NOURISH = 50464, FD_EVASION1 = 5277, FD_EVASION2 = 26669
     };
 
     Kit MakeFeralKit()
@@ -28,10 +33,150 @@ namespace BrainImpl
         k.gapCloser[0] = FD_CHARGE;
         k.defMajor = FD_SURVIVAL;
         k.defMinor = FD_BARKSKIN;
-        k.burst[0] = FD_BERSERK;
+        // Berserk is not a kit burst: FeralBerserk() casts it (the role layer would pop it into Evasion)
         return k;
     }
     Kit const KIT_FERAL = MakeFeralKit();
+
+    bool FeralTricks(Ctx& c, Player* t, bool killWindow);
+    bool FeralRotation(Ctx& c, Player* t, bool killWindow);
+
+    bool HasEvasion(Unit* u) { return u->HasAura(FD_EVASION1) || u->HasAura(FD_EVASION2); }
+
+    // Evasion only works against attacks from the front (Unit::RollMeleeOutcomeAgainst: a player cannot dodge an
+    // attacker behind it) and not while stunned / controlled
+    bool EvasionFront(Player* bot, Unit* t) { return HasEvasion(t) && !t->isInBack(bot) && !Controlled(t); }
+
+    // Berserk (15 s, 3 min): the role layer's burst rule (in reach, kill window or target below burst_tgt_hp), but not
+    // into an Evasion from the front / a big damage reduction, nor at a healthy rogue whose Evasion is still unused (the
+    // rogue answers Berserk with it: Evasion came within 0.1 s of all 384 Berserks in the old replays). A/B vs Combat,
+    // 64 rounds: all fixes 26 wins, without this one 16.
+    bool FeralBerserk(Ctx& c, Player* t, bool killWindow)
+    {
+        Player* bot = c.bot;
+        if (!bot->IsWithinMeleeRange(t) || DamageImmune(t) || !(killWindow || Hp(t) < Pm(c, PRM_MELEE_BURST_TGT_HP)))
+            return false;
+        uint32 b = Rank(c, FD_BERSERK);
+        if (!b || !Ready(c, b))
+            return false;
+        if (Hp(t) > 20.0f && Hp(bot) > 35.0f)
+        {
+            if (EvasionFront(bot, t))
+                return false;
+            // Divine Protection, Icebound Fortitude, Shield Wall, Pain Suppression
+            for (uint32 id : {498u, 48792u, 871u, 33206u})
+                if (t->HasAura(id))
+                    return false;
+            if (t->getClass() == CLASS_ROGUE && (t->HasSpell(FD_EVASION2) || t->HasSpell(FD_EVASION1)) &&
+                SeenCdLeft(t, FD_EVASION1) == 0 && Hp(t) > 45.0f && !Controlled(t))
+                return false;
+        }
+        return Cast(c, bot, FD_BERSERK, "burst (kill window)");
+    }
+
+    // A point behind the target while it Evades (every 2 s at most, held up to 1.2 s) or is stunned (always, for Shred).
+    // Two repositions in a row that end in front: no more for 10 s (a target that keeps turning to face us).
+    // The old brain stood behind a rogue 0-1% of the time. A/B vs Combat, 64 rounds: all fixes 26 wins, without this 15.
+    std::mutex g_fdLock;
+    std::unordered_map<uint64, uint32> g_fdBehindStart, g_fdRearFails, g_fdRearCounted, g_fdRearBlockedTo;
+
+    bool FeralWantsBehind(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!t)
+            return false;
+        uint64 key = bot->GetGUID().GetRawValue();
+        if (t->isInBack(bot))
+        {
+            std::lock_guard<std::mutex> lock(g_fdLock);
+            g_fdRearFails[key] = 0;
+            return false;
+        }
+        if (Rooted(bot) || !bot->IsWithinMeleeRange(t) || DamageImmune(t) || InBreakableCc(t))
+            return false;
+        bool held = StunLeft(t) > 800;
+        if (!held && !HasEvasion(t))
+            return false;
+        std::lock_guard<std::mutex> lock(g_fdLock);
+        uint32& start = g_fdBehindStart[key];
+        if (start && c.now - start < 1200)
+            return true;
+        uint32& fails = g_fdRearFails[key];
+        uint32& counted = g_fdRearCounted[key];
+        if (start && counted != start)
+        {
+            ++fails;
+            counted = start;
+        }
+        if (!held && g_fdRearBlockedTo[key] > c.now)
+            return false;
+        if (!held && fails >= 2)
+        {
+            g_fdRearBlockedTo[key] = c.now + 10000;
+            fails = 0;
+            return false;
+        }
+        if (held || !start || c.now - start > 2000)
+        {
+            start = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    // a heal out of Cat Form (no Predator's Swiftness needed): only when it goes out now
+    bool FormlessHeal(Ctx& c, uint32 spell, char const* what)
+    {
+        Player* bot = c.bot;
+        uint32 id = Rank(c, spell);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si || bot->HasSpellCooldown(id) || bot->GetGlobalCooldownMgr().HasGlobalCooldown(si) || Casting(bot))
+            return false;
+        if (bot->GetShapeshiftForm() != FORM_NONE)
+            bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+        return Cast(c, bot, spell, what);
+    }
+
+    // An enemy sits in Divine Shield / Ice Block / Deterrence and nobody else can hit us - top up in caster form
+    // (Rejuvenation, Regrowth, Nourish when low) instead of standing next to it; back to Cat Form ~3 s before it ends
+    // (Maintain shifts back as soon as there is nothing left to cast). The old brain idled through the Ret's bubble
+    // (on average at 53% HP, 10.5 s per duel) while the paladin healed to full. A/B vs Ret (with the other fixes),
+    // 64 rounds: 17 -> 38 wins.
+    bool FeralImmuneHeal(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (Hp(bot) > 80.0f || ManaPct(bot) < 25.0f || bot->HasStealthAura() || Controlled(bot))
+            return false;
+        int32 left = 0;
+        for (Player* e : c.enemies)
+        {
+            int32 l = 0;
+            for (uint32 id : {uint32(A_DIVINE_SHIELD), uint32(A_ICE_BLOCK), uint32(A_DETERRENCE)})
+                if (Aura* a = e->GetAura(id))
+                    l = std::max(l, a->GetDuration());
+            if (l > 0)
+                left = std::max(left, l);
+            else if (!Controlled(e) && !InBreakableCc(e) && Dist(bot, e) < 40.0f)
+                return false;  // someone else can hit us: stay a cat
+        }
+        if (left < 3000)
+            return false;
+        uint32 rej = Rank(c, FD_REJUV), rg = Rank(c, FD_REGROWTH);
+        bool wantRej = rej && !bot->HasAura(rej, bot->GetGUID());
+        bool wantRg = rg && left > 3500 && !bot->HasAura(rg, bot->GetGUID());
+        bool wantNou = Rank(c, FD_NOURISH) && left > 3500 && Hp(bot) < 60.0f;
+        if (!wantRej && !wantRg && !wantNou)
+            return false;
+        if (wantRej && FormlessHeal(c, FD_REJUV, "rejuvenation (enemy immune)"))
+            return true;
+        if (wantRg && FormlessHeal(c, FD_REGROWTH, "regrowth (enemy immune)"))
+            return true;
+        if (wantNou && FormlessHeal(c, FD_NOURISH, "nourish (enemy immune)"))
+            return true;
+        // already out of the form, waiting for the GCD: do not shift back in between
+        SpellInfo const* gi = sSpellMgr->GetSpellInfo(rej ? rej : Rank(c, FD_NOURISH));
+        return bot->GetShapeshiftForm() == FORM_NONE && gi && bot->GetGlobalCooldownMgr().HasGlobalCooldown(gi);
+    }
 
     int32 FeralStunLeft(Unit* u)
     {
@@ -126,6 +271,8 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (bot->HasStealthAura())
             return FeralProwlPhase(c, t);
+        if (FeralImmuneHeal(c))
+            return true;
         // Cat Form whenever we are out of it (after a Predator's Swiftness heal, a fear, a reset)
         if (!InCat(bot))
         {
@@ -163,6 +310,23 @@ namespace BrainImpl
             }
             return true;
         }
+        // walk behind an Evading / stunned target (the role layer's chase keeps us in front); attack on the way
+        if (FeralWantsBehind(c, t))
+        {
+            float x, y, z;
+            BehindPoint(t, x, y, z);
+            MoveTo(c, x, y, z, HasEvasion(t) ? "behind (evasion)" : "behind (stunned)");
+            if (bot->GetVictim() != t || !bot->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+            {
+                bot->SetSelection(t->GetGUID());
+                bot->Attack(t, true);
+            }
+            // only when already facing it: Cast() would stop the walk to turn
+            bool kw = Hp(t) < Pm(c, PRM_MELEE_KILLWINDOW_HP);
+            if (bot->HasInArc(float(M_PI) * 0.8f, t) && !FeralTricks(c, t, kw))
+                FeralRotation(c, t, kw);
+            return true;
+        }
         return false;
     }
 
@@ -186,6 +350,8 @@ namespace BrainImpl
         }
         if (!t || !InCat(bot))
             return false;
+        if (FeralBerserk(c, t, killWindow))
+            return true;
         uint8 cp = bot->GetComboPoints(t);
         // Maim as an interrupt on a heal / CC / long cast
         Spell* sp = t->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -217,6 +383,11 @@ namespace BrainImpl
         // stun lock: Maim as the opener stun runs out
         if (maimUp && stun < 400 && !Controlled(t) && cp >= (killWindow ? 2 : 4) && Cast(c, t, FD_MAIM, "maim"))
             return true;
+        // a stunned rogue cannot dodge - Maim into Evasion at 2+ points; no filler into it from the front
+        // (A/B vs Combat, 64 rounds: all fixes 26 wins, without this 21)
+        bool evadeFront = EvasionFront(bot, t);
+        if (evadeFront && maimUp && cp >= 2 && Cast(c, t, FD_MAIM, "maim (evasion)"))
+            return true;
         uint32 roar = Rank(c, FD_ROAR);
         if (roar && !bot->HasAura(roar) && cp >= 1 && Hp(t) > 30.0f && Cast(c, t, FD_ROAR, "savage roar"))
             return true;
@@ -238,6 +409,8 @@ namespace BrainImpl
             return true;
         if (t->isInBack(bot) && Cast(c, t, FD_SHRED, "shred"))
             return true;
+        if (evadeFront && bot->GetPower(POWER_ENERGY) < 80)
+            return false;  // pool: most of it would be dodged
         if (Cast(c, t, FD_MANGLE, "mangle (filler)"))
             return true;
         return false;
