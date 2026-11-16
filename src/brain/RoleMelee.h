@@ -113,6 +113,25 @@ namespace BrainImpl
                 return true;
         if (c.now - c.s->lastStanceMs < 1200)
             return false;
+        // A swap drops rage to what Stance Mastery / Tactical Mastery keep, so no swap for a spell that could still not
+        // go out after it: its caster aura state is not met (Victory Rush without Victorious - never in a duel -,
+        // Overpower without a dodge) or it costs more rage than we would keep (audit 2026-11-16: brain Prot swapped to
+        // battle stance ~23 times per duel, mostly for a Victory Rush that then failed, each swap dropping rage to 10)
+        if (si->CasterAuraState && !c.bot->HasAuraState(AuraStateType(si->CasterAuraState), si, c.bot))
+            return false;
+        {
+            uint32 keep = c.bot->HasSpell(12678) ? 100 : 0;  // Stance Mastery: 10 rage
+            for (uint32 tm : {12677u, 12676u, 12295u})       // Tactical Mastery 3/2/1
+                if (c.bot->HasSpell(tm))
+                {
+                    if (SpellInfo const* tmi = sSpellMgr->GetSpellInfo(tm))
+                        keep += uint32(std::max(0, c.bot->CalculateSpellDamage(c.bot, tmi, 0))) * 10;
+                    break;
+                }
+            int32 cost = si->CalcPowerCost(c.bot, si->GetSchoolMask());
+            if (cost > 0 && uint32(cost) > std::min(c.bot->GetPower(POWER_RAGE), keep))
+                return false;
+        }
         struct
         {
             uint32 form, spell;
