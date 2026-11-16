@@ -670,7 +670,9 @@ namespace BrainImpl
                 Cast(c, t, RG_PREMED, "premeditation (dance)");
                 return false;
             }
-            if (tree == RogueTree::Assa && !bot->HasAura(RG_HFB_BUFF) && HasOwnBleed(bot, t) && Cast(c, bot, RG_HFB, "hunger for blood"))
+            // (the bleed is checked on the spell target: cast at the enemy - cast at ourselves it never went out)
+            if (tree == RogueTree::Assa && !bot->HasAura(RG_HFB_BUFF) && HasOwnBleed(bot, t) &&
+                Cast(c, t, RG_HFB, "hunger for blood"))
                 return true;
             // Preparation: Vanish spent (and Evasion or Shadowstep) - a second re-open / escape
             if (OnCd(bot, Rank(c, RG_VANISH)) && (OnCd(bot, Rank(c, RG_EVASION)) || hp < Pm(c, PRM_ROGUE_PREP_HP) || killWindow) &&
