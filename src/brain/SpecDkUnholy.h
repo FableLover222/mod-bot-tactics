@@ -68,6 +68,11 @@ namespace BrainImpl
             return true;
         if (pet && pet->IsAlive() && !pet->HasAura(63560) && pet->GetVictim() && Cast(c, pet, 63560, "ghoul frenzy"))
             return true;
+        // dk.exp bit 2: Summon Gargoyle as the opener once we stand on the target (it needs ~5 s to arrive and hits for
+        // 30 s); the kill window (target < 45%) came too late for it in most 25-30 s duels
+        if ((uint32(Pm(c, PRM_DK_EXP)) & 2u) && t && bot->IsWithinMeleeRange(t) && !DamageImmune(t) && !InBreakableCc(t) &&
+            Hp(t) < 97.0f && Cast(c, t, D_GARGOYLE, "summon gargoyle (opener)"))
+            return true;
         if (killWindow && t && Dist(bot, t) < 6.0f && Casting(bot) == false)
         {
             bool runesDry = true;
@@ -95,6 +100,11 @@ namespace BrainImpl
             return true;
         if (!bp && Cast(c, t, D_PLAGUE, "plague strike"))
             return true;
+        // Death Strike (same Frost + Unholy runes as Scourge Strike) heals 5% per disease when hurt - the Blood DK's
+        // sustain (#1 in ladder 2); Unholy had none outside Lichborne. Brain mirror, 32 duels per arm, sides swapped:
+        // vs Feral 36% -> 75%, Ret 17% -> 66%, Arms 25% -> 31%, Enh 6% -> 19%
+        if (ff && bp && Hp(bot) < 65.0f && Cast(c, t, D_DEATHSTRIKE, "death strike (heal)"))
+            return true;
         if (ff && bp && Cast(c, t, D_SCOURGE, "scourge strike"))
             return true;
         // Death and Decay under a target that stands (not next to our breakable CC)
@@ -106,8 +116,9 @@ namespace BrainImpl
             return true;
         if (!ff || !bp)
             return false;
-        // nothing else: refresh a disease early with spare runes
-        if (Cast(c, t, D_ICY, "icy touch (spare)"))
+        // nothing else: refresh a disease early with spare runes (dk.exp bit 4: not - the Frost rune is half a Scourge
+        // Strike / Death Strike a moment later)
+        if (!(uint32(Pm(c, PRM_DK_EXP)) & 4u) && Cast(c, t, D_ICY, "icy touch (spare)"))
             return true;
         return false;
     }

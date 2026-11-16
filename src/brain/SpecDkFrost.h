@@ -96,6 +96,10 @@ namespace BrainImpl
             return true;
         if (!bp && Cast(c, t, D_PLAGUE, "plague strike"))
             return true;
+        // Death Strike instead of Obliterate when hurt (same runes, heals 5% per disease): brain mirror, 32 duels per
+        // arm, vs Arms 41% -> 91%, vs Feral 34% -> 78%
+        if (ff && bp && Hp(bot) < 65.0f && Cast(c, t, D_DEATHSTRIKE, "death strike (heal)"))
+            return true;
         if (Cast(c, t, D_OBLITERATE, "obliterate"))
             return true;
         if (Cast(c, t, D_BLOODSTRIKE, "blood strike"))
