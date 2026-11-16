@@ -487,8 +487,6 @@ namespace
 
     bool PoiOk(Poi const& p, TeamId team) { return team == TEAM_ALLIANCE ? p.okA : p.okH; }
 
-    bool IsReal(Player* p) { return !GET_PLAYERBOT_AI(p) || BotTactics::IsStandIn(p); }
-
     bool Hidden(uint32 mapId, float x, float y, float z, std::vector<Player*> const& reals, float yards)
     {
         for (Player* r : reals)
@@ -805,7 +803,8 @@ namespace
     // Random bot nobody else uses (see the file comment).
     bool Claimable(Player* p, PlayerbotAI* ai, Reals const& reals)
     {
-        if (!p->IsInWorld() || IsSelfBot(p) || BotTactics::IsStandIn(p) || !sRandomPlayerbotMgr.IsRandomBot(p))
+        // (a bench stand-in carries a bt pvp override: refused below)
+        if (!p->IsInWorld() || IsSelfBot(p) || !sRandomPlayerbotMgr.IsRandomBot(p))
             return false;
         if (!sPlayerbotAIConfig.IsInRandomAccountList(p->GetSession()->GetAccountId()))
             return false;
