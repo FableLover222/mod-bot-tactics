@@ -36,10 +36,17 @@ BotTactics.Bench.RotatePairs = 1
 
 #    BotTactics.Bench.DebugStats
 #        Duel bench debug: right before each duel, logs every fighter's live stats (max HP, AP / SP / healing,
-#        melee / ranged / spell crit, hit, expertise, haste, ArP, armor, resilience, weapon damage, ilvl) and all of
-#        its auras and its pet's, as "[Bench] debug stats ..." and "[Bench] debug auras ..." lines in Server.log.
-#        Use it to diff a per-character edge between fighters. Two long lines per fighter per round.
+#        melee / ranged / spell crit, hit, expertise, haste, ArP, armor, resilience, dodge / parry / block / block
+#        value / defense, weapon damage, ilvl), all of its auras and its pet's, and its gear (slot:item/enchant/gems),
+#        as "[Bench] debug stats / auras / gear ..." lines in Server.log.
+#        Use it to diff a per-character edge between fighters. Three long lines per fighter per round.
 BotTactics.Bench.DebugStats = 0
+
+#    BotTactics.Bench.DebugBreakdown
+#        Duel bench debug: after the "done" line, logs per side the damage done and the healing received per spell
+#        (per-round averages and hit counts; spell 0 = white melee, "?" = not attributed), as "[Bench] breakdown ..."
+#        lines. Healing received counts every healer (Mark of Blood heals come from the marked enemy).
+BotTactics.Bench.DebugBreakdown = 0
 
 #    Arena bench (.bench arena <2v2|3v3> <teamA> <teamB> [matches] [season] [pvpMask] [na|bem|rol|any] [lanes=N])
 #        Team A = Alliance addclass bots, team B = Horde addclass bots. Between matches the bots wait

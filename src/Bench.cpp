@@ -68,7 +68,9 @@
 #include <fstream>
 #include <sstream>
 #include <map>
+#include <mutex>
 #include <set>
+#include <tuple>
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -315,6 +317,52 @@ namespace
         bool debugStats = false;           // BotTactics.Bench.DebugStats: live stats + auras per fighter before each round
         float worldLeash = 60.0f;          // BotTactics.Bench.WorldLeash: world round leash radius from the start spots (0 = off)
     } g;
+
+    // BotTactics.Bench.DebugBreakdown (off by default): damage done and healing received per side and spell over the
+    // whole run, logged after the "done" line. The spell of a hit comes from the core's pre-mitigation hooks
+    // (ModifySpellDamageTaken / ModifyPeriodicDamageAurasTick / ModifyMeleeDamage = spell 0 / ModifyHealReceived), which
+    // run on the same thread right before the final OnDamage / OnHeal of the same pair of units.
+    struct BdKey
+    {
+        int side;
+        int kind;  // 0 = damage done to the other side (pet included), 1 = healing received (any healer)
+        uint32 spell;
+        bool operator<(BdKey const& o) const { return std::tie(side, kind, spell) < std::tie(o.side, o.kind, o.spell); }
+    };
+    std::atomic<bool> g_bdOn{false};
+    std::mutex g_bdMx;
+    std::map<BdKey, std::pair<uint64, uint32>> g_bd;
+    struct BdPending
+    {
+        Unit* x = nullptr;
+        Unit* y = nullptr;
+        uint32 spell = 0;
+    };
+    thread_local BdPending t_bd;
+    uint32 const BD_UNKNOWN = 0xFFFFFFFFu;
+
+    void BdNote(Unit* x, Unit* y, uint32 spell)
+    {
+        if (g_bdOn.load(std::memory_order_relaxed))
+            t_bd = {x, y, spell};
+    }
+
+    uint32 BdTake(Unit* x, Unit* y)
+    {
+        BdPending p = t_bd;
+        t_bd = {};
+        if ((p.x == x && p.y == y) || (p.x == y && p.y == x))
+            return p.spell;
+        return BD_UNKNOWN;
+    }
+
+    void BdAdd(int side, int kind, uint32 spell, uint32 amount)
+    {
+        std::lock_guard<std::mutex> lk(g_bdMx);
+        auto& e = g_bd[BdKey{side, kind, spell}];
+        e.first += amount;
+        ++e.second;
+    }
 
     // Returns lane * 2 + side for a fighter (or its pet), -1 otherwise. Called from map threads.
     int FighterOf(Unit* u)
@@ -630,6 +678,9 @@ namespace
             " arp " + f1(p->GetRatingBonusValue(CR_ARMOR_PENETRATION)) +
             " armor " + std::to_string(p->GetArmor()) +
             " resil " + std::to_string(p->GetUInt32Value(PLAYER_FIELD_COMBAT_RATING_1 + CR_CRIT_TAKEN_MELEE)) +
+            " dodge " + f1(p->GetFloatValue(PLAYER_DODGE_PERCENTAGE)) + " parry " + f1(p->GetFloatValue(PLAYER_PARRY_PERCENTAGE)) +
+            " block " + f1(p->GetFloatValue(PLAYER_BLOCK_PERCENTAGE)) + " bv " + std::to_string(p->GetShieldBlockValue()) +
+            " def " + std::to_string(p->GetDefenseSkillValue()) +
             " mh " + f1(p->GetFloatValue(UNIT_FIELD_MINDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXDAMAGE)) +
             " oh " + f1(p->GetFloatValue(UNIT_FIELD_MINOFFHANDDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXOFFHANDDAMAGE)) +
             " ranged " + f1(p->GetFloatValue(UNIT_FIELD_MINRANGEDDAMAGE)) + "-" + f1(p->GetFloatValue(UNIT_FIELD_MAXRANGEDDAMAGE)) +
@@ -659,6 +710,17 @@ namespace
         if (Pet* pet = p->GetPet())
             au += " | pet hp " + std::to_string(pet->GetMaxHealth()) + ":" + auraList(pet);
         Say("debug auras " + who + ":" + au);
+        std::string gear;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* it = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                // slot:item/permanent enchant/gems (socket 1-3, socket bonus, belt buckle)
+                gear += " " + std::to_string(slot) + ":" + std::to_string(it->GetEntry()) + "/" +
+                        std::to_string(it->GetEnchantmentId(PERM_ENCHANTMENT_SLOT)) + "/";
+                for (uint8 e = SOCK_ENCHANTMENT_SLOT; e <= PRISMATIC_ENCHANTMENT_SLOT; ++e)
+                    gear += (e == SOCK_ENCHANTMENT_SLOT ? "" : ",") + std::to_string(it->GetEnchantmentId(EnchantmentSlot(e)));
+            }
+        Say("debug gear " + who + ":" + gear);
     }
 
     // Stops the lane's duel, clears its hooks and logs its fighters out.
@@ -734,6 +796,37 @@ namespace
             << g.sumCc[0] << " B " << g.sumCc[1] << " | trinket A " << g.sumTrinket[0] << " B " << g.sumTrinket[1]
             << " | csv " << g.csvPath;
         Say(out.str());
+        if (g_bdOn.exchange(false))
+        {
+            std::lock_guard<std::mutex> lk(g_bdMx);
+            for (int side = 0; side < 2; ++side)
+                for (int kind = 0; kind < 2; ++kind)
+                {
+                    std::vector<std::pair<uint64, std::pair<uint32, uint32>>> rows;  // total, (spell, hits)
+                    uint64 sum = 0;
+                    for (auto const& [k, v] : g_bd)
+                        if (k.side == side && k.kind == kind)
+                        {
+                            rows.push_back({v.first, {k.spell, v.second}});
+                            sum += v.first;
+                        }
+                    std::sort(rows.begin(), rows.end(), [](auto const& a, auto const& b) { return a.first > b.first; });
+                    std::ostringstream o;
+                    o << "breakdown " << (side ? "B " : "A ") << g.spec[side].Label() << (kind ? " heal-in" : " dmg")
+                      << " per round " << sum / n << ":";
+                    for (size_t i = 0; i < rows.size() && i < 16; ++i)
+                    {
+                        uint32 id = rows[i].second.first;
+                        std::string nm = id == 0 ? "melee" : id == BD_UNKNOWN ? "?" : "";
+                        if (nm.empty())
+                            if (SpellInfo const* si = sSpellMgr->GetSpellInfo(id))
+                                nm = si->SpellName[0] ? si->SpellName[0] : "";
+                        o << " " << nm << "(" << id << ") " << rows[i].first / n << " x" << rows[i].second.second / n << ";";
+                    }
+                    Say(o.str());
+                }
+            g_bd.clear();
+        }
         if (g.csv.is_open())
         {
             g.csv << "# " << out.str() << "\n";
@@ -1837,6 +1930,11 @@ namespace
         // v113 pairing rotation / mirror side swap (see BenchState::rotate)
         g.rotate = sConfigMgr->GetOption<bool>("BotTactics.Bench.RotatePairs", true);
         g.debugStats = sConfigMgr->GetOption<bool>("BotTactics.Bench.DebugStats", false);
+        {
+            std::lock_guard<std::mutex> lk(g_bdMx);
+            g_bd.clear();
+        }
+        g_bdOn = sConfigMgr->GetOption<bool>("BotTactics.Bench.DebugBreakdown", false);
         g.worldLeash = sConfigMgr->GetOption<float>("BotTactics.Bench.WorldLeash", 60.0f);
         g.mirror = g.rotate && s[0].Label() == s[1].Label();
         g.poolOrder.clear();
@@ -2036,14 +2134,33 @@ class BotTacticsBenchUnit : public UnitScript
 {
 public:
     BotTacticsBenchUnit()
-        : UnitScript("BotTacticsBenchUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY})
+        : UnitScript("BotTacticsBenchUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_MODIFY_HEAL_RECEIVED, UNITHOOK_ON_AURA_APPLY,
+                                                   UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN, UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK,
+                                                   UNITHOOK_MODIFY_MELEE_DAMAGE})
     {
+    }
+
+    // DebugBreakdown: remember the spell of the hit / heal the core is about to deal (see BdNote)
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& /*damage*/, SpellInfo const* si) override
+    {
+        BdNote(target, attacker, si ? si->Id : BD_UNKNOWN);
+    }
+
+    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& /*damage*/, SpellInfo const* si) override
+    {
+        BdNote(target, attacker, si ? si->Id : BD_UNKNOWN);
+    }
+
+    void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& /*damage*/) override
+    {
+        BdNote(target, attacker, 0);
     }
 
     // Healer dampening (see g_healerDamp). The core passes (healer, target) from HealBySpell and (target, caster) from
     // periodic heals, so either unit may be the fighter.
-    void ModifyHealReceived(Unit* u1, Unit* u2, uint32& heal, SpellInfo const* /*spellInfo*/) override
+    void ModifyHealReceived(Unit* u1, Unit* u2, uint32& heal, SpellInfo const* spellInfo) override
     {
+        BdNote(u1, u2, spellInfo ? spellInfo->Id : BD_UNKNOWN);
         if (!g_healerDamp || !heal)
             return;
         int f = FighterOf(u1);
@@ -2075,16 +2192,28 @@ public:
 
     void OnDamage(Unit* attacker, Unit* victim, uint32& damage) override
     {
+        uint32 bdSpell = g_bdOn.load(std::memory_order_relaxed) ? BdTake(attacker, victim) : 0;
         int fa = FighterOf(attacker);
         if (fa < 0 || !g_lanes[fa / 2].live)
             return;
         // Victim must be the other side of the same lane.
         if (FighterOf(victim) == (fa ^ 1))
+        {
             g_lanes[fa / 2].stats[fa % 2].dmg += damage;
+            if (g_bdOn.load(std::memory_order_relaxed) && damage)
+                BdAdd(fa % 2, 0, bdSpell, damage);
+        }
     }
 
     void OnHeal(Unit* healer, Unit* receiver, uint32& gain) override
     {
+        if (g_bdOn.load(std::memory_order_relaxed))
+        {
+            uint32 bdSpell = BdTake(healer, receiver);
+            int fr = FighterOf(receiver);
+            if (fr >= 0 && gain && g_lanes[fr / 2].live && receiver->IsPlayer())
+                BdAdd(fr % 2, 1, bdSpell, gain);
+        }
         int fh = FighterOf(healer);
         if (fh < 0 || !g_lanes[fh / 2].live)
             return;
