@@ -68,11 +68,6 @@ namespace BrainImpl
             return true;
         if (pet && pet->IsAlive() && !pet->HasAura(63560) && pet->GetVictim() && Cast(c, pet, 63560, "ghoul frenzy"))
             return true;
-        // dk.exp bit 2: Summon Gargoyle as the opener once we stand on the target (it needs ~5 s to arrive and hits for
-        // 30 s); the kill window (target < 45%) came too late for it in most 25-30 s duels
-        if ((uint32(Pm(c, PRM_DK_EXP)) & 2u) && t && bot->IsWithinMeleeRange(t) && !DamageImmune(t) && !InBreakableCc(t) &&
-            Hp(t) < 97.0f && Cast(c, t, D_GARGOYLE, "summon gargoyle (opener)"))
-            return true;
         if (killWindow && t && Dist(bot, t) < 6.0f && Casting(bot) == false)
         {
             bool runesDry = true;
@@ -116,9 +111,8 @@ namespace BrainImpl
             return true;
         if (!ff || !bp)
             return false;
-        // nothing else: refresh a disease early with spare runes (dk.exp bit 4: not - the Frost rune is half a Scourge
-        // Strike / Death Strike a moment later)
-        if (!(uint32(Pm(c, PRM_DK_EXP)) & 4u) && Cast(c, t, D_ICY, "icy touch (spare)"))
+        // nothing else: refresh a disease early with spare runes
+        if (Cast(c, t, D_ICY, "icy touch (spare)"))
             return true;
         return false;
     }

@@ -246,7 +246,99 @@ namespace BrainImpl
         return false;
     }
 
-    bool EleKick(Ctx& c, Player*, Player*, float) { return CasterKick(c, E_SHEAR, "wind shear (cast)"); }
+    // A melee without an interrupt or gap closer (Ret) is fought standing, not kited. An Elemental shaman
+    // cannot outrun anything (no Blink, no Disengage); kiting left it one instant per GCD (ladder 2: 0-12% vs every
+    // melee spec, dead in 20-25 s with ~28 "move kite" and ~10 casts per duel). Standing: Thunderstorm, Frost Shock /
+    // Earthbind, Flame Shock, Elemental Mastery, hard-cast Lava Burst / Chain Lightning, Lesser Healing Wave when low.
+    // Measured (32 duels per arm): brain Ret 0% -> 22-28%. Vs a kicker (warrior, rogue, DK, Enh) standing gained
+    // nothing vs the brain (0-2 of 32 either way) and lost vs the old warrior (78% -> 53%): those are still kited.
+    // Owns the tick while such a melee is on us.
+    bool EleTurret(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        Player* bot = c.bot;
+        Player* m = onMe ? onMe : MeleeOn(c, bot, 10.0f);
+        if (!m || PhysImmune(m) || (m->GetVictim() != bot && Dist(bot, m) > 6.0f))
+            return false;
+        // (a Feral has no kick either, but Feral Charge / Dash: standing vs the old Feral in the open world fell from
+        // 75% to 34%, duel 97% -> 94%, brain Feral 0 -> 0; so only a paladin - no kick, no gap closer)
+        if (m->getClass() != CLASS_PALADIN)
+            return false;
+        for (uint32 id : INTERRUPTS)
+            if (m->HasSpell(id))
+                return false;
+        if (Spell* cs = CastingNow(bot))
+        {
+            int32 left = cs->GetCastTimeRemaining();
+            if (left > 200 && KickThreat(c, uint32(left)))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (kick)");
+            }
+            else
+                return true;  // let it land; no kite step that would cancel it
+        }
+        ShamMem& sm = ShamOf(c);
+        float hp = Hp(bot), d = Dist(bot, m);
+        bool canHit = !InBreakableCc(m) && !DamageImmune(m);
+        if (c.s->moving && MovingNow(bot))
+            StopMove(c);
+        RacialSustain(c, true);
+        if (hp < 40.0f)
+        {
+            if (!bot->HasAura(E_NS) && Cast(c, bot, E_NS, "nature's swiftness"))
+                return true;
+            if (bot->HasAura(E_NS) && Cast(c, bot, E_HW, "healing wave (ns)"))
+                return true;
+        }
+        if (d < 9.0f && !Rooted(m) && !InBreakableCc(m) && (m->getClass() != CLASS_ROGUE || SeenCdLeft(m, 408) > 0 || hp < 75.0f) &&
+            Cast(c, bot, E_THUNDER, "thunderstorm"))
+            return true;
+        if (canHit && !Slowed(m) && !m->HasAura(A_HOF) && !HasWard(m, M_FROSTWARD) && Cast(c, m, E_FROSTSHOCK, "frost shock (turret)"))
+            return true;
+        if (!Slowed(m) && !m->HasAura(A_HOF) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
+            return true;
+        if (hp < 50.0f && c.now - sm.selfHealMs > 4000 && (hp < 35.0f || !KickThreat(c, CastMsOf(c, E_LHW) + 200)) &&
+            Cast(c, bot, E_LHW, "lesser healing wave self (turret)"))
+        {
+            sm.selfHealMs = c.now;
+            return true;
+        }
+        Unit* t = canHit ? m : (tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) ? tgt : nullptr);
+        if (!t)
+            return true;
+        bool fireWard = HasWard(t, M_FIREWARD);
+        uint32 fs = Rank(c, E_FLAMESHOCK);
+        bool fsUp = fs && t->HasAura(fs, bot->GetGUID());
+        if (!fireWard && !fsUp && Cast(c, t, E_FLAMESHOCK, "flame shock"))
+            return true;
+        if (!bot->HasAura(E_EM) && fsUp && Hp(t) < 85.0f)
+            Cast(c, bot, E_EM, "elemental mastery", true);
+        if (bot->HasAura(E_EM) || bot->HasAura(64701))
+        {
+            if (!fireWard && fsUp && Cast(c, t, E_LVB, "lava burst (em)"))
+                return true;
+            if (InstantNow(c, E_LB) && Cast(c, t, E_LB, "lightning bolt (em)"))
+                return true;
+        }
+        // (cast through a ready kick: waiting for it idled the Ele 15 s of a 22 s duel vs Arms; a kicked Lava Burst only locks Fire)
+        if (!fireWard && fsUp && Cast(c, t, E_LVB, "lava burst (turret)"))
+            return true;
+        if (Cast(c, t, E_CL, "chain lightning (turret)"))
+            return true;
+        if (Cast(c, t, E_LB, "lightning bolt (turret)"))
+            return true;
+        if ((fsUp || fireWard) && Cast(c, t, E_EARTHSHOCK, "earth shock"))
+            return true;
+        (void)mana;
+        return true;
+    }
+
+    bool EleKick(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        if (CasterKick(c, E_SHEAR, "wind shear (cast)"))
+            return true;
+        return EleTurret(c, tgt, onMe, mana);
+    }
 
     RangedSpec const SPEC_SHAMAN_ELE = {&KIT_SHAMAN_ELE, &EleRotation, nullptr, &EleMaintain, nullptr, &EleKick};
 }  // namespace BrainImpl

@@ -12,7 +12,7 @@ namespace BrainImpl
     {
         HL_HOLYSHOCK = 20473, HL_HOLYLIGHT = 635, HL_BEACON = 53563, HL_SACREDSHIELD = 53601, HL_DIVFAVOR = 20216,
         HL_ILLUM = 31842, HL_AURAMASTERY = 31821, HL_SEAL_WISDOM = 20166, HL_SEAL_LIGHT = 20165, HL_INFUSION = 54149,
-        HL_CONC_AURA = 19746
+        HL_CONC_AURA = 19746, HL_JUDGE_WISDOM = 53408
     };
 
     Kit MakeHolyPaladinKit()
@@ -30,9 +30,140 @@ namespace BrainImpl
     }
     Kit const KIT_HOLY_PALADIN = MakeHolyPaladinKit();
 
+    // A dispellable healing cut that is not a chill: Wound Poison yes; a Frostbolt / Mirror Image Frostbolt under
+    // Permafrost no (it comes back with the next bolt: ladder 2 vs Frost mage, 9 Cleanses in a 31 s duel)
+    bool HPalHealCut(Unit* u)
+    {
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            if (kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel >= 32 || !((DM_MAGIC | DM_POISON | DM_DISEASE) & (1u << si->Dispel)))
+                continue;
+            if (si->HasAura(SPELL_AURA_MOD_HEALING_PCT) && !si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED))
+                return true;
+        }
+        return false;
+    }
+
+    // A 1v1 (duel / lone world fight) is won by damage, not by topping up. Real Holy paladins walk
+    // into the enemy, Judge, Holy Shock, Exorcism, Hammer of Justice into damage, Hammer of Wrath, Avenging Wrath when
+    // ahead, and heal themselves in short bursts below ~60%. Before: ladder 2 Holy pal 14% (0-16 vs 19 of 26 specs),
+    // ~1 cast per 3 s and Flash of Light top-ups above 85% (vs Fire mage 315 s: 62 Flashes, 11 Exorcisms, 0
+    // Judgements; vs Ret 284 s: 48 top-ups). Owns the whole tick (always returns true). Brain mirror, 32 duels per arm,
+    // before -> after: Fire mage 0 -> 100%, Affliction 0 -> 53%, Arms 25 -> 53%, Disc 0 -> 50%, Unholy 31 -> 44%,
+    // Ret 0 -> 16%, Shadow 0 -> 9-16%, Feral 0 -> 6%; vs the old Arms duel 44% / world 75% (brain before: world 44%,
+    // old Holy paladin 12% / 0%). (Tried and dropped: a Cleanse of 2+ enemy DoTs - Shadow 3% vs 16%, Affli 44% vs 53%.)
+    bool HPalSolo(Ctx& c, Player* e, Player* onMe)
+    {
+        Player* bot = c.bot;
+        float hp = Hp(bot), eh = Hp(e), mana = ManaPct(bot), d = Dist(bot, e);
+        bool forb = bot->HasAura(R_FORBEARANCE), bubbled = bot->HasAura(A_DIVINE_SHIELD);
+        bool attacked = onMe || e->GetVictim() == bot;
+        bool bursting = EnemyBursting(e);
+        bool canHit = !DamageImmune(e) && !InBreakableCc(e);
+        bool eStunned = HardCcLeft(e) > 1000;
+        SetState(c, onMe ? St::SelfSurvive : St::Heal);
+
+        // survival ------------------------------------------------------------------------------------
+        if (hp < 22.0f && attacked && !forb && Cast(c, bot, R_BUBBLE, "divine shield"))
+            return true;
+        if (hp < 45.0f && attacked && !forb && !bubbled && Cast(c, bot, R_DIVPROT, "divine protection"))
+            return true;
+        if (hp < 15.0f && !forb && !bubbled && Cast(c, bot, R_LOH, "lay on hands self"))
+            return true;
+        RacialSustain(c, attacked);
+        if (!Controlled(bot) && SelfDispelWorth(c, DM_MAGIC | DM_POISON | DM_DISEASE) && Cast(c, bot, R_CLEANSE, "dispel self"))
+            return true;
+        if (hp < 80.0f && HPalHealCut(bot) && Cast(c, bot, R_CLEANSE, "dispel healing reduction"))
+            return true;
+        // heal phase: below 60% (75% while it bursts), or full heals while the enemy cannot be hit
+        float healT = bursting ? 75.0f : 60.0f;
+        if (eh < 25.0f && hp > 35.0f && canHit)
+            healT = 35.0f;  // the kill is close: keep hitting
+        bool needHeal = hp < healT || (!canHit && hp < 90.0f) || (bubbled && hp < 95.0f);
+        if (needHeal)
+        {
+            if (hp < 40.0f)
+                Cast(c, bot, HL_DIVFAVOR, "divine favor", true);
+            if (Cast(c, bot, HL_HOLYSHOCK, "holy shock self"))
+                return true;
+            if (bot->HasAura(HL_INFUSION) && InstantNow(c, R_FLASH) && Cast(c, bot, R_FLASH, "flash of light (infusion)"))
+                return true;
+            // a melee with a ready kick on us: stun it first, else bait the kick
+            if (onMe && !CastSafe(c, 1700))
+            {
+                if (!Controlled(onMe) && BtPvp::DrAllows(onMe, Rank(c, R_HOJ)) && Cast(c, onMe, R_HOJ, "hammer of justice (heal window)"))
+                    return true;
+                if (HealerFakeCast(c, bot, R_FLASH))
+                    return true;
+            }
+            uint32 ss = Rank(c, HL_SACREDSHIELD);
+            if (ss && !bot->HasAura(ss) && Cast(c, bot, HL_SACREDSHIELD, "sacred shield self"))
+                return true;
+            if (hp < 45.0f && CastSafe(c, 2600) && Cast(c, bot, HL_HOLYLIGHT, "holy light self"))
+                return true;
+            if (CastSafe(c, 1700) && Cast(c, bot, R_FLASH, "flash of light self"))
+                return true;
+            // nothing castable (kick ready, HoJ down): fall through and hit
+        }
+
+        // upkeep -------------------------------------------------------------------------------------
+        uint32 ss = Rank(c, HL_SACREDSHIELD);
+        if (ss && !bot->HasAura(ss) && attacked && Cast(c, bot, HL_SACREDSHIELD, "sacred shield self"))
+            return true;
+        if (mana < 70.0f && hp > 70.0f && !bursting && Cast(c, bot, R_PLEA, "divine plea"))
+            return true;
+
+        if (!canHit)
+            return true;
+
+        // offense ------------------------------------------------------------------------------------
+        // walk in: Judgement / Hammer of Justice are 10 yd, Holy Shock 20, auto attack in melee
+        if (!Casting(bot) && !Controlled(bot))
+        {
+            MeleeOnTarget(c, e);
+            if (!bot->IsWithinMeleeRange(e))
+            {
+                if (Slowed(bot) && d > 8.0f && !bot->HasAura(A_HOF) && Cast(c, bot, R_HOF, "hand of freedom (chase)"))
+                    return true;
+                Chase(c, e, "holy paladin offense");
+            }
+        }
+        if (eh < 20.0f && Cast(c, e, R_WRATH, "hammer of wrath"))
+            return true;
+        // Hammer of Justice: stop a cast, or open a damage window when we are ahead
+        Spell* ecs = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        bool eCasting = (ecs && ecs->GetCastTimeRemaining() > 300) || e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+        if (!Controlled(e) && BtPvp::DrAllows(e, Rank(c, R_HOJ)) && (eCasting || (eh < 60.0f && hp > 50.0f)) &&
+            Cast(c, e, R_HOJ, "hammer of justice (offense)"))
+            return true;
+        // Avenging Wrath (blocks Divine Shield for 30 s): only when we are well ahead or the enemy is stunned
+        // (off the GCD, so the tick goes on)
+        if (hp > 70.0f && d < 12.0f && (eStunned || eh < 50.0f) && !forb)
+            Cast(c, bot, R_AVENGING, "avenging wrath", true);
+        // mana war (ws3 vs Ret: 13 of 16 losses ended at 1-2% mana, the Ret at 70-98%): Judgement of Wisdom (our hits
+        // give mana back) whenever we are not full, the expensive spells only with mana to spare
+        if (mana < 90.0f && Cast(c, e, HL_JUDGE_WISDOM, "judgement of wisdom"))
+            return true;
+        if (Cast(c, e, R_LIGHT_J, "judgement"))
+            return true;
+        if (hp > 60.0f && (mana > 35.0f || eh < 25.0f) && Cast(c, e, HL_HOLYSHOCK, "holy shock (damage)"))
+            return true;
+        if ((mana > 25.0f || eh < 25.0f) && CastSafe(c, 1600) && (eStunned || d < 6.0f || !MovingNow(e)) &&
+            Cast(c, e, R_EXORCISM, "exorcism"))
+            return true;
+        if (d < 7.0f && mana > 75.0f && Cast(c, bot, R_CONSECRATE, "consecration"))
+            return true;
+        return true;
+    }
+
     bool HPalEmergency(Ctx& c, Player* low, Player* onMe, Player* partner)
     {
         Player* bot = c.bot;
+        if (c.enemies.size() == 1 && c.allies.size() == 1 && c.hidden.empty())
+            return HPalSolo(c, c.enemies[0], onMe);
         float hp = Hp(bot), lh = Hp(low);
         int onMeN = AttackersOf(c, bot);
         bool forb = bot->HasAura(R_FORBEARANCE);

@@ -138,10 +138,6 @@
     X(ROGUE_SND_EARLY_CP,       "rogue.snd_early_cp",           2,   1, 5) \
     X(ROGUE_ADRENALINE_ENERGY,  "rogue.adrenaline_energy",     40,   0, 100) \
     X(ROGUE_SPREE_TGT_HP,       "rogue.spree_tgt_hp",          70,   0, 100) \
-    /* weak-spec experiments (bit masks; 0 = the old behaviour) */ \
-    X(HPAL_EXP,                 "hpal.exp",                     0,   0, 255)   /* Holy paladin (SpecPaladinHoly.h) */ \
-    X(ELE_EXP,                  "ele.exp",                      0,   0, 255)   /* Elemental shaman (SpecShamanEle.h) */ \
-    X(DK_EXP,                   "dk.exp",                       0,   0, 255)   /* Unholy / Frost DK (SpecDk*.h) */ \
     /* Discipline priest (SpecPriestDisc.h) */ \
     X(DISC_PAINSUP_HP,          "disc.painsup_hp",             35,   0, 100)   /* Pain Suppression on the low ally */ \
     X(DISC_DESPERATE_HP,        "disc.desperate_hp",           45,   0, 100) \
