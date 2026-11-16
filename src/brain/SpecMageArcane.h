@@ -42,6 +42,20 @@ namespace BrainImpl
         uint8 stacks = 0;
         if (Aura* a = bot->GetAura(MA_AB_STACK))
             stacks = a->GetStackAmount();
+        // Presence of Mind (off the GCD): the next Arcane Blast goes out instant - in Arcane Power, in the kill window or
+        // on the move vs a hurt target (audit 2026-11-17: the header promised it, the brain never cast it - 0 PoM in 768
+        // Arcane bot-matches, the old AI 0.2 per fight)
+        uint32 pom = Rank(c, M_POM);
+        if (pom && Pm(c, PRM_ARCANE_POM) >= 0.5f &&!bot->HasAura(pom) && Ready(c, pom) && Dist(bot, t) <= 30.0f && Los(bot, t) &&
+            (bot->HasAura(Rank(c, M_APOWER)) || th < 40.0f || (moving && th < 60.0f)))
+            Cast(c, bot, M_POM, "presence of mind", true);
+        if (pom && bot->HasAura(pom))
+        {
+            if (MageToRange(c, t, M_ABLAST))
+                return true;
+            if (Cast(c, t, M_ABLAST, "arcane blast (presence of mind)"))
+                return true;
+        }
         if (!moving)
         {
             // Missile Barrage: fast Arcane Missiles (a channel: only when nothing reaches us during it)

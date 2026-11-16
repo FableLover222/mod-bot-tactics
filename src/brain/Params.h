@@ -94,6 +94,9 @@
     X(RET_SACRIFICE_ALLY_HP,    "ret.sacrifice_ally_hp",       35,   0, 100) \
     X(RET_SACRIFICE_SELF_HP,    "ret.sacrifice_self_hp",       60,   0, 100) \
     X(RET_HAMMER_HP,            "ret.hammer_hp",               20,   0, 20) \
+    /* unused-abilities audit 2026-11-17 (UNUSED_ABILITIES.md): 1 = cast it, 0 = the behaviour before (off until A/B) */ \
+    X(ARCANE_POM,               "arcane.pom",                   0,   0, 1)     /* Presence of Mind -> instant Arcane Blast */ \
+    X(ENH_FIRE_ELE,             "enh.fire_elemental",           0,   0, 1)     /* Fire Elemental Totem as burst */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
     X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \

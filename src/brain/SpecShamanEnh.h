@@ -21,7 +21,7 @@ namespace BrainImpl
         SH_LBOLT = 403, SH_HW = 331, SH_LHW = 8004, SH_FERAL = 51533, SH_SRAGE = 30823, SH_WINDSHEAR = 57994,
         SH_PURGE = 370, SH_HEX = 51514, SH_GROUNDING = 8177, SH_TREMOR = 8143, SH_EARTHBIND = 2484, SH_SOE = 8075,
         SH_WFTOTEM = 8512, SH_LSHIELD = 324, SH_WSHIELD = 52127, SH_HEROISM = 32182, SH_BLOODLUST = 2825,
-        SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723
+        SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723, SH_FIREELE = 2894
     };
 
     Kit MakeEnhKit()
@@ -152,6 +152,12 @@ namespace BrainImpl
                 Cast(c, bot, SH_WFTOTEM, "windfury totem"))
                 return true;
         }
+        // Fire Elemental Totem (10 min cooldown, 2 min of Fire Nova / Fire Blast) once the fight is on: in melee, target
+        // below 85% or in the kill window, no breakable CC of ours it could break (audit 2026-11-17: the old Enh drops it
+        // 0.9 per fight, the brain never)
+        if (Pm(c, PRM_ENH_FIRE_ELE) >= 0.5f && bot->IsWithinMeleeRange(t) && (killWindow || Hp(t) < 85.0f) &&
+            !InBreakableCc(t) && !OurCcNear(c, 20.0f) && ManaPct(bot) > 25.0f && Cast(c, bot, SH_FIREELE, "fire elemental totem"))
+            return true;
         // Heroism / Bloodlust in the kill window
         if (killWindow && bot->IsWithinMeleeRange(t) && !bot->HasAura(SH_SATED) && !bot->HasAura(SH_EXHAUSTION) &&
             (Cast(c, bot, SH_HEROISM, "heroism") || Cast(c, bot, SH_BLOODLUST, "bloodlust")))
