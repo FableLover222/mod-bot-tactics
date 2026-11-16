@@ -22,6 +22,17 @@
  * tick only does a cheap check. The real player's own bots (non random-bot accounts) and grouped bots are never
  * touched.
  *
+ * Level band (Band.*, 2026-11-16): the crowd is built around ONE real player, the reference (the one who activated
+ * the feature while he stays near, else the real player nearest the spot): only bots of level
+ * [ref - Band.Below, ref + Band.Above] (at the level cap: the cap only) are recruited, bots already in the band
+ * first (Elwynn / Stormwind first, then the gate's map, then other continents with Band.OtherMaps). Before, the band
+ * was only applied between bots (SeekLevels) and the crowd was then topped up with bots of any level teleported in
+ * from anywhere, so a lvl 74 player saw 13-78. When too few bots
+ * are in the band, random bots just below it (at most Relevel.MaxGap levels under, closest first) are raised to a
+ * level in the band with the war-band empowerment path (BotTactics::RaiseRandomBot: quiet level-up, spells,
+ * talents, gear re-roll) before they are teleported in; bots above the band are never lowered. Crowd members that
+ * fall out of the band (the player levelled, another player became the reference) are released when idle.
+ *
  * Threading: all state lives on the world thread (WorldScript::OnUpdate, never concurrent with map updates; chat
  * commands are processed there too). The PlayerScript duel hooks fire on map threads: they only read a mutex
  * protected set of crowd guids, top up a challenged crowd bot (same map as the challenger) and queue an event.
@@ -48,6 +59,7 @@
 #include "SharedDefines.h"
 #include "SpellAuraDefines.h"
 #include "StringFormat.h"
+#include "World.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
@@ -59,6 +71,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -91,10 +104,14 @@ namespace
         float x = -9090.0f, y = 395.0f, z = 93.0f;
         std::unordered_set<uint32> ringAreas{12};
         float ringMin = 12.0f, ringMax = 40.0f, maxDz = 4.0f;
-        uint32 ringPoints = 72;
-        float slotSpacing = 16.0f; // min yards between the centres of two duels running at the same time
+        uint32 ringPoints = 96;
+        float slotSpacing = 14.0f; // min yards between the centres of two duels running at the same time
         bool givePvpTrinket = true;
-        uint32 crowd = 30, pairs = 8, levelBand = 3, minLevel = 10;
+        uint32 crowd = 40, pairs = 12, levelBand = 3, minLevel = 10;
+        bool bandEnable = true, bandCapExact = true, bandOtherMaps = true;
+        uint32 bandBelow = 2, bandAbove = 1;
+        bool relevel = true;
+        uint32 relevelMaxGap = 20, relevelPerHour = 40;
         float duelGap = 7.0f;
         uint32 restMinMs = 10000, restMaxMs = 30000, swapChance = 50;
         bool heal = true;
@@ -255,6 +272,7 @@ namespace
         uint32 pReq = 0, pStart = 0, pNoAccept = 0, pWin = 0, pLoss = 0;
         uint32 cTry = 0, cReq = 0, cStart = 0, cFail = 0, cExpired = 0;
         uint32 announces = 0;
+        uint32 relevels = 0, relevelFails = 0;
         std::map<std::string, uint32> drops;
     };
 
@@ -282,7 +300,15 @@ namespace
         std::map<uint32, Pair> pairs;
         uint32 nextPairId = 1;
         std::unordered_map<uint64, uint64> cool;
-        std::vector<ObjectGuid> cands;
+        std::vector<ObjectGuid> cands;      // band on: in-band bots only
+        std::vector<ObjectGuid> raiseCands; // band on: bots just below the band (closest first), raised on recruit
+        std::deque<uint64> relevelTimes;    // relevels in the last hour (Relevel.PerHour)
+        // level band around the reference real player
+        bool bandOn = false;
+        uint8 bandLo = 0, bandHi = 0, bandRefLevel = 0;
+        ObjectGuid refGuid;
+        std::string refName;
+        uint8 debugLevel = 0;               // .gate level <n>: band reference level without a player (0 = off)
         std::vector<Position> ring;
         std::vector<std::pair<uint32, uint32>> slots;
         bool ringProvisional = false;
@@ -796,9 +822,19 @@ namespace
         BLog("player duel over for {} ({}), back to the crowd after a rest", m.name, why);
     }
 
-    bool Eligible(Player* p)
+    // otherMaps: also a bot on another open-world continent (band recruiting: a lvl 74 player's peers are mostly in
+    // Northrend; Join's TeleportTo then is a far teleport, which the bot's own AI acknowledges).
+    bool Eligible(Player* p, bool otherMaps = false)
     {
-        if (!InWorldOnMap(p) || !p->GetSession())
+        if (!p || !p->GetSession())
+            return false;
+        if (otherMaps)
+        {
+            if (!p->IsInWorld() || p->IsBeingTeleported() || !p->GetMap() || p->GetMap()->Instanceable() ||
+                p->InBattleground() || p->InBattlegroundQueue() || p->IsUsingLfg())
+                return false;
+        }
+        else if (!InWorldOnMap(p))
             return false;
         uint64 raw = p->GetGUID().GetRawValue();
         if (g.crowd.count(raw))
@@ -817,29 +853,66 @@ namespace
         if (!p->IsAlive() || p->GetGroup() || p->IsInCombat() || p->IsInFlight() || p->duel || p->GetVehicle() ||
             p->IsGameMaster())
             return false;
+        // a bot with a master (a real player's), or owned by the bench / war-bands (pvp override set)
+        if (ai->GetMaster() || BotTactics::GetPvpOverride(p->GetGUID()) >= 0 || BotTactics::DuelBenchFighter(p))
+            return false;
         return true;
+    }
+
+    bool BandOtherMaps()
+    {
+        return g.bandOn && cfg.bandOtherMaps;
+    }
+
+    bool InBand(uint32 level)
+    {
+        return !g.bandOn || (level >= g.bandLo && level <= g.bandHi);
+    }
+
+    // Band on: a bot below the band that may be raised into it (Relevel.*).
+    bool Raisable(uint32 level)
+    {
+        if (!g.bandOn || !cfg.relevel || level >= g.bandLo)
+            return false;
+        return !cfg.relevelMaxGap || g.bandLo - level <= cfg.relevelMaxGap;
     }
 
     void ScanCandidates()
     {
         g.lastCandScan = g.now;
         std::vector<std::pair<uint32, ObjectGuid>> found;
+        std::vector<std::pair<uint32, ObjectGuid>> below;
+        bool otherMaps = BandOtherMaps();
         for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
         {
-            if (!p || p->GetMapId() != cfg.mapId || !Eligible(p))
+            if (!p || (!otherMaps && p->GetMapId() != cfg.mapId) || !Eligible(p, otherMaps))
                 continue;
             uint32 zone = p->GetZoneId();
-            uint32 pref = (zone == 12 || zone == 1519) ? 0 : 1; // Elwynn / Stormwind first
-            found.emplace_back(pref * 1000000 + urand(0, 999999), p->GetGUID());
+            // Elwynn / Stormwind first, then the rest of the gate's map, then other continents
+            uint32 pref = p->GetMapId() != cfg.mapId ? 2 : (zone == 12 || zone == 1519) ? 0 : 1;
+            uint32 lvl = p->GetLevel();
+            if (InBand(lvl))
+                found.emplace_back(pref * 1000000 + urand(0, 999999), p->GetGUID());
+            else if (Raisable(lvl))
+                below.emplace_back((g.bandLo - lvl) * 3000000 + pref * 1000000 + urand(0, 999999), p->GetGUID());
+            // above the band: never (levels are not lowered)
         }
-        std::sort(found.begin(), found.end(),
-                  [](auto const& l, auto const& r) { return l.first < r.first; });
+        auto byKey = [](auto const& l, auto const& r) { return l.first < r.first; };
+        std::sort(found.begin(), found.end(), byKey);
+        std::sort(below.begin(), below.end(), byKey);
         g.cands.clear();
+        g.raiseCands.clear();
         for (auto const& [k, gd] : found)
         {
             if (g.cands.size() >= 80)
                 break;
             g.cands.push_back(gd);
+        }
+        for (auto const& [k, gd] : below)
+        {
+            if (g.raiseCands.size() >= 40)
+                break;
+            g.raiseCands.push_back(gd);
         }
     }
 
@@ -850,7 +923,7 @@ namespace
             DuelPrep::EnsurePvpTrinket(p); // "bt break cc" uses it (Pvp/BtPvp.cpp FindPvpTrinket)
         float d = DistSpot(p);
         bool tele = false;
-        if (d > cfg.ringMax + 2.0f || !AreaAllowsDuels(p->GetAreaId()))
+        if (p->GetMapId() != cfg.mapId || d > cfg.ringMax + 2.0f || !AreaAllowsDuels(p->GetAreaId()))
         {
             Position pt = RingPoint();
             float o = std::atan2(cfg.y - pt.GetPositionY(), cfg.x - pt.GetPositionX());
@@ -909,6 +982,41 @@ namespace
         return seek;
     }
 
+    // Band on and no in-band candidate left: raise one bot from just below the band into it and let it join
+    // (one per tick: the empowerment is a few ms of PlayerbotFactory work; at most Relevel.PerHour).
+    void RecruitRaised()
+    {
+        while (!g.relevelTimes.empty() && g.now - g.relevelTimes.front() >= 3600000)
+            g.relevelTimes.pop_front();
+        if (cfg.relevelPerHour && g.relevelTimes.size() >= cfg.relevelPerHour)
+            return;
+        while (!g.raiseCands.empty())
+        {
+            ObjectGuid gd = g.raiseCands.front();
+            g.raiseCands.erase(g.raiseCands.begin());
+            Player* p = FindP(gd);
+            if (!p || !Eligible(p, BandOtherMaps()) || InBand(p->GetLevel()) || !Raisable(p->GetLevel()))
+                continue;
+            uint32 oldLevel = p->GetLevel();
+            uint8 target = uint8(urand(g.bandLo, g.bandHi));
+            std::string what = BotTactics::RaiseRandomBot(p, target);
+            g.relevelTimes.push_back(g.now);
+            if (!InBand(p->GetLevel()))
+            {
+                ++g.stats.relevelFails;
+                GLog("relevel failed: {} (lvl {} -> {}, band {}-{})", p->GetName(), oldLevel, uint32(p->GetLevel()),
+                     uint32(g.bandLo), uint32(g.bandHi));
+                g.cool[gd.GetRawValue()] = g.now + cfg.cooldownMs;
+                return;
+            }
+            ++g.stats.relevels;
+            GLog("relevel for band {}-{} ({} lvl {}): {}", uint32(g.bandLo), uint32(g.bandHi), g.refName,
+                 uint32(g.bandRefLevel), what);
+            Join(p);
+            return;
+        }
+    }
+
     void Recruit()
     {
         if (g.crowd.size() >= cfg.crowd || g.ring.empty())
@@ -916,6 +1024,22 @@ namespace
         if ((g.cands.empty() && g.now - g.lastCandScan >= 3000) || g.now - g.lastCandScan >= cfg.candidateRefreshMs)
             ScanCandidates();
         uint32 added = 0;
+        if (g.bandOn)
+        {
+            // only bots in the band of the reference player; never a fill-up with other levels
+            for (size_t i = 0; i < g.cands.size() && added < cfg.recruitPerTick && g.crowd.size() < cfg.crowd;)
+            {
+                Player* p = FindP(g.cands[i]);
+                g.cands.erase(g.cands.begin() + i);
+                if (!p || !Eligible(p, BandOtherMaps()) || !InBand(p->GetLevel()))
+                    continue;
+                if (Join(p))
+                    ++added;
+            }
+            if (!added && g.cands.empty() && g.crowd.size() < cfg.crowd)
+                RecruitRaised();
+            return;
+        }
         std::vector<uint8> seek = SeekLevels();
         auto take = [&](bool filtered)
         {
@@ -1250,6 +1374,16 @@ namespace
                     else
                         m->combatTicks = 0;
                 }
+            }
+            if (reason.empty() && !InBand(p->GetLevel()) && !m->reserved && !PairBusy(*m) && !p->duel)
+            {
+                // the reference player levelled or changed: idle members outside the new band leave (no cooldown:
+                // a bot below the band may come back raised)
+                Drop(gd, "off level band",
+                     Acore::StringFormat("lvl {}, band {}-{}", uint32(p->GetLevel()), uint32(g.bandLo),
+                                         uint32(g.bandHi)),
+                     false);
+                continue;
             }
             if (!reason.empty())
             {
@@ -2057,6 +2191,80 @@ namespace
         return nullptr;
     }
 
+    uint32 MaxBotLevel() { return std::min<uint32>(80, sWorld->getIntConfig(CONFIG_MAX_PLAYER_LEVEL)); }
+
+    bool NearGate(Player* p)
+    {
+        return p && p->IsInWorld() && p->GetMapId() == cfg.mapId &&
+               (cfg.activeZones.count(p->GetZoneId()) || DistSpot(p) <= cfg.activeRange);
+    }
+
+    // The reference real player (kept while he stays near, else the one nearest the spot) and the band around his
+    // level. No reference (debug mode) -> .gate level <n> if set, else no band (old behaviour: any level, bots
+    // paired by LevelBand).
+    void UpdateBand()
+    {
+        bool wasOn = g.bandOn;
+        uint8 oldLo = g.bandLo, oldHi = g.bandHi;
+        uint32 refLevel = 0;
+        Player* ref = nullptr;
+        if (cfg.bandEnable)
+        {
+            Player* cur = FindP(g.refGuid);
+            if (cur && IsHuman(cur) && NearGate(cur))
+                ref = cur;
+            else
+            {
+                float bestD = 0.0f;
+                for (ObjectGuid const& rg : g.real)
+                {
+                    Player* p = FindP(rg);
+                    if (!NearGate(p))
+                        continue;
+                    float d = DistSpot(p);
+                    if (!ref || d < bestD)
+                    {
+                        ref = p;
+                        bestD = d;
+                    }
+                }
+            }
+            if (ref)
+                refLevel = ref->GetLevel();
+            else if (g.debugLevel)
+                refLevel = g.debugLevel;
+        }
+        if (!refLevel)
+        {
+            g.bandOn = false;
+            g.refGuid.Clear();
+            if (wasOn)
+                GLog("level band off (no reference player)");
+            return;
+        }
+        uint32 maxL = MaxBotLevel();
+        uint32 lvl = std::min(refLevel, maxL);
+        uint32 lo = lvl > cfg.bandBelow ? lvl - cfg.bandBelow : 1;
+        uint32 hi = std::min(lvl + cfg.bandAbove, maxL);
+        if (cfg.bandCapExact && lvl >= maxL)
+            lo = hi = maxL;
+        g.bandOn = true;
+        g.bandLo = uint8(lo);
+        g.bandHi = uint8(hi);
+        g.bandRefLevel = uint8(refLevel);
+        g.refGuid = ref ? ref->GetGUID() : ObjectGuid::Empty;
+        std::string name = ref ? ref->GetName() : std::string("debug");
+        if (!wasOn || oldLo != g.bandLo || oldHi != g.bandHi || name != g.refName)
+        {
+            g.refName = name;
+            GLog("level band {}-{} (reference {} lvl {})", lo, hi, g.refName, refLevel);
+            // the candidate lists were built for the old band
+            g.cands.clear();
+            g.raiseCands.clear();
+            g.lastCandScan = 0;
+        }
+    }
+
     std::string StatLine();
 
     void Tick()
@@ -2092,6 +2300,7 @@ namespace
             GLog("activated by {}", g.activeBy);
         }
         EnsureRing(anchor);
+        UpdateBand();
         DrainEvents();
         Validate();
         Recruit();
@@ -2123,13 +2332,21 @@ namespace
         cfg.ringMin = std::max(0.0f, sConfigMgr->GetOption<float>("BotTactics.Gate.RingMin", 12.0f));
         cfg.ringMax = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.RingMax", 40.0f), cfg.ringMin + 2.0f, 120.0f);
         cfg.maxDz = sConfigMgr->GetOption<float>("BotTactics.Gate.RingMaxDz", 4.0f);
-        cfg.ringPoints = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.RingPoints", 72), 16, 200);
-        cfg.slotSpacing = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.SlotSpacing", 16.0f), 0.0f, 60.0f);
+        cfg.ringPoints = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.RingPoints", 96), 16, 200);
+        cfg.slotSpacing = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.SlotSpacing", 14.0f), 0.0f, 60.0f);
         cfg.givePvpTrinket = sConfigMgr->GetOption<bool>("BotTactics.Gate.GivePvpTrinket", true);
-        cfg.crowd = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Crowd", 30), 2, 100);
-        cfg.pairs = std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Pairs", 8), cfg.crowd / 2);
+        cfg.crowd = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Crowd", 40), 2, 100);
+        cfg.pairs = std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Pairs", 12), cfg.crowd / 2);
         cfg.levelBand = sConfigMgr->GetOption<uint32>("BotTactics.Gate.LevelBand", 3);
         cfg.minLevel = sConfigMgr->GetOption<uint32>("BotTactics.Gate.MinLevel", 10);
+        cfg.bandEnable = sConfigMgr->GetOption<bool>("BotTactics.Gate.Band.Enable", true);
+        cfg.bandBelow = std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Band.Below", 2), 79);
+        cfg.bandAbove = std::min<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Band.Above", 1), 79);
+        cfg.bandCapExact = sConfigMgr->GetOption<bool>("BotTactics.Gate.Band.CapExact", true);
+        cfg.bandOtherMaps = sConfigMgr->GetOption<bool>("BotTactics.Gate.Band.OtherMaps", true);
+        cfg.relevel = sConfigMgr->GetOption<bool>("BotTactics.Gate.Relevel.Enable", true);
+        cfg.relevelMaxGap = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Relevel.MaxGap", 20);
+        cfg.relevelPerHour = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Relevel.PerHour", 40);
         cfg.duelGap = std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.DuelGap", 7.0f), 4.0f, 9.0f);
         cfg.restMinMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.RestMinSecs", 10) * 1000;
         cfg.restMaxMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.RestMaxSecs", 30) * 1000;
@@ -2190,10 +2407,13 @@ namespace
             g.slots.clear();
         }
         GLog("config: enable={} spot={:.1f},{:.1f},{:.1f} (map {}) ring={:.0f}-{:.0f}yd x{} slotSpacing={:.0f} "
-            "leash={:.0f}/{:.0f} crowd={} pairs={} band={} duelTimeout={}s challenger={} btPvp={} pvpTrinket={} "
-            "ladder={} tick={}ms",
+            "leash={:.0f}/{:.0f} crowd={} pairs={} band={} playerBand={} (-{}/+{}{}) relevel={} (gap {}, {}/h) "
+            "duelTimeout={}s challenger={} btPvp={} pvpTrinket={} ladder={} tick={}ms",
             cfg.enable, cfg.x, cfg.y, cfg.z, cfg.mapId, cfg.ringMin, cfg.ringMax, cfg.ringPoints, cfg.slotSpacing,
-            cfg.leash, cfg.leashDuel, cfg.crowd, cfg.pairs, cfg.levelBand, cfg.duelTimeoutMs / 1000,
+            cfg.leash, cfg.leashDuel, cfg.crowd, cfg.pairs, cfg.levelBand, cfg.bandEnable, cfg.bandBelow,
+            cfg.bandAbove, std::string(cfg.bandCapExact ? ", cap exact" : "") + (cfg.bandOtherMaps ? ", all maps" : ""),
+            cfg.relevel, cfg.relevelMaxGap, cfg.relevelPerHour,
+            cfg.duelTimeoutMs / 1000,
             cfg.challengePlayer, cfg.useBtPvp, cfg.givePvpTrinket, cfg.ladderPersist, cfg.tickMs);
     }
 
@@ -2214,11 +2434,15 @@ namespace
         return Acore::StringFormat(
             "crowd={}/{} pairs={} ({} {}, {} {}, {} {}, {} {}, {} {}) withPlayer={} | challenges={} requests={} noRequest={} "
             "forcedAccepts={} started={} ({}%) ended={} fled={} declined={} reqTimeouts={} duelTimeouts={} stalls={} "
-            "retries={} swaps={} joined={} announces={} | drops[{}]",
+            "retries={} swaps={} joined={} announces={} | band={} relevels={} (failed {}) | drops[{}]",
             uint32(g.crowd.size()), cfg.crowd, uint32(g.pairs.size()), n[2], PStName(PSt::On), n[1], PStName(PSt::Req),
             n[0], PStName(PSt::Setup), n[4], PStName(PSt::Prep), n[3], PStName(PSt::Rest), reserved, s.challenges, s.requests, s.noRequest,
             s.forcedAccepts, s.started, rate, s.ended, s.fled, s.declined, s.reqTimeouts, s.duelTimeouts, s.stalls,
-            s.retries, s.swaps, s.joined, s.announces, drops);
+            s.retries, s.swaps, s.joined, s.announces,
+            g.bandOn ? Acore::StringFormat("{}-{} ({} lvl {})", uint32(g.bandLo), uint32(g.bandHi), g.refName,
+                                           uint32(g.bandRefLevel))
+                     : std::string("off"),
+            s.relevels, s.relevelFails, drops);
     }
 
     std::string PlayerStatLine()
@@ -2327,6 +2551,7 @@ public:
             {"challenge", HandleChallenge, SEC_GAMEMASTER, Console::Yes},
             {"me", HandleMe, SEC_PLAYER, Console::No},
             {"debug", HandleDebug, SEC_GAMEMASTER, Console::Yes},
+            {"level", HandleLevel, SEC_GAMEMASTER, Console::Yes},
         };
         static ChatCommandTable root = {
             {"gate", gateTable},
@@ -2372,6 +2597,21 @@ public:
         g.noPlayer = !g.noPlayer;
         handler->SendSysMessage(Acore::StringFormat("Gate duels run without a real player near: {}",
                                                     g.noPlayer ? "ON (self-test)" : "OFF"));
+        return true;
+    }
+
+    // Band reference level used while no real player is near (debug self-test); 0 = off. A real player near the
+    // gate always takes precedence.
+    static bool HandleLevel(ChatHandler* handler, Optional<uint32> level)
+    {
+        if (level)
+            g.debugLevel = uint8(std::min<uint32>(*level, 80));
+        handler->SendSysMessage(Acore::StringFormat(
+            "Gate duels band reference level without a player: {} | current band: {}",
+            g.debugLevel ? std::to_string(g.debugLevel) : std::string("off"),
+            g.bandOn ? Acore::StringFormat("{}-{} ({} lvl {})", uint32(g.bandLo), uint32(g.bandHi), g.refName,
+                                           uint32(g.bandRefLevel))
+                     : std::string("off")));
         return true;
     }
 

@@ -343,7 +343,7 @@ BotTactics.PvpLoadout.Log = 1
 #
 #    A crowd of random bots dueling outside the Stormwind gate (C++ port of GateDuels.lua - do not run
 #    both, remove lua_scripts/GateDuels.lua). Runs only while a real player is near. Commands:
-#    .gate status | on | off | top [n] | challenge on|off | me | debug
+#    .gate status | on | off | top [n] | challenge on|off | me | debug | level [n]
 ###################################################################################################
 
 #    BotTactics.Gate.Enable
@@ -375,19 +375,49 @@ BotTactics.Gate.RingMin = 12
 BotTactics.Gate.RingMax = 40
 BotTactics.Gate.RingMaxDz = 4.0
 BotTactics.Gate.RingAreas = "12"
-BotTactics.Gate.RingPoints = 72
-BotTactics.Gate.SlotSpacing = 16
+BotTactics.Gate.RingPoints = 96
+BotTactics.Gate.SlotSpacing = 14
 
 #    BotTactics.Gate.Crowd / Pairs
-#        Bots at the spot (duelists + spectators, 2-100) and duel pairs (at most Crowd / 2).
-BotTactics.Gate.Crowd = 30
-BotTactics.Gate.Pairs = 8
+#        Bots at the spot (duelists + spectators, 2-100) and duel pairs (at most Crowd / 2). A pair rests
+#        RestMin-RestMax s between duels, so about half the pairs fight at any moment. The 12-40 yd ring
+#        holds about 9-13 non-overlapping duels at SlotSpacing 14 with 96 points (simulated; 7-10 at 16 / 72),
+#        beyond that duels share space (a new pair then takes the slot farthest from the others).
+#        Before 2026-11-16: 30 / 8 (72 points, spacing 16).
+BotTactics.Gate.Crowd = 40
+BotTactics.Gate.Pairs = 12
 
 #    BotTactics.Gate.LevelBand / MinLevel
 #        Duelists differ by at most LevelBand levels (then the closest ladder rating is preferred).
 #        Bots below MinLevel are not recruited.
 BotTactics.Gate.LevelBand = 3
 BotTactics.Gate.MinLevel = 10
+
+#    BotTactics.Gate.Band.Enable / Below / Above / CapExact
+#        1 = the whole crowd is matched to ONE real player near the gate (the one who activated it while
+#        he stays near, else the nearest): only bots of level [player - Below, player + Above] are
+#        recruited, bots already in that band first; idle crowd bots outside it (the player levelled) leave.
+#        CapExact = 1: a player at the level cap (80) gets only cap-level bots. 0 = old behaviour (any level
+#        >= MinLevel, only the two duelists matched by LevelBand; the crowd was filled with any level).
+#        Keep Below + Above <= LevelBand so every crowd bot can duel every other.
+#        .gate level <n> sets a reference level for the self-test (.gate debug) without a player.
+#        OtherMaps = 1: band bots are also taken from the other continents (not instances / battlegrounds),
+#        the gate's own map first - most random bots of 70+ are in Northrend / Outland.
+BotTactics.Gate.Band.Enable = 1
+BotTactics.Gate.Band.Below = 2
+BotTactics.Gate.Band.Above = 1
+BotTactics.Gate.Band.CapExact = 1
+BotTactics.Gate.Band.OtherMaps = 1
+
+#    BotTactics.Gate.Relevel.Enable / MaxGap / PerHour
+#        Band on and no idle random bot of the band left: a random bot below the band (at most MaxGap
+#        levels under it, 0 = any; closest first) is raised to a level in the band and re-geared the way
+#        war-band empowerment does it (quiet level-up, class spells, talents, gear re-roll with the
+#        random-bot gear settings) before it is brought in. One per tick, at most PerHour per hour (0 = no
+#        limit). Bots above the band are never lowered. The raise is permanent for that random bot.
+BotTactics.Gate.Relevel.Enable = 1
+BotTactics.Gate.Relevel.MaxGap = 20
+BotTactics.Gate.Relevel.PerHour = 40
 
 #    BotTactics.Gate.DuelGap
 #        Yards between the two duelists when the challenge is cast (4-9; the duel spell range is 10).

@@ -46,6 +46,11 @@ namespace BotTactics
     uint32 ClearBenchBags(Player* p);
     std::string PinBenchGear(Player* p, std::string const& key);
     void ResetBenchGearPins();
+
+    // War-band empowerment for other subsystems (WarBands.cpp, world thread, alive bot out of combat): raises the bot
+    // to `level` quietly (no level-up packet / OnPlayerLevelChanged, so no teleport for level), learns the spells and
+    // talents its level-up handler would, re-rolls its gear with the random-bot settings. Returns a log fragment.
+    std::string RaiseRandomBot(Player* p, uint8 level);
 }
 
 #endif

@@ -4823,6 +4823,12 @@ namespace
     }
 }
 
+// Gate duels raise random bots to the real player's level band the same way (tier 0: the bot's own gear ceiling).
+std::string BotTactics::RaiseRandomBot(Player* p, uint8 level)
+{
+    return EmpowerMember(p, level, 0);
+}
+
 // ---------------------------------------------------------------------------------------------------- BtTeam store
 // Written by the coordinator (world thread), read by bt pvp on map threads: one immutable snapshot per band,
 // swapped under the mutex; readers keep their shared_ptr while they use it. The same mutex guards the damage /
