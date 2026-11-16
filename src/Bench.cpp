@@ -261,6 +261,7 @@ namespace
         uint32 tries = 0;
         bool claimed = false; // holds one slot of the shared round counter
         bool spread = false;  // moved apart to the start gap during this round's duel countdown
+        ObjectGuid holdGuid;  // first-mover fairness: this fighter's AI is held over the duel start (random side)
         bool dbgLogged = false; // DebugStats lines written for this round (Settle passes TopUp every tick)
         bool spotChecked = false; // lane spots checked for ground (a lane over a drop never started a duel)
         uint32 spotMoves = 0;     // lane shifted along Y because the fighters did not land on the same level
@@ -661,9 +662,25 @@ namespace
     }
 
     // Stops the lane's duel, clears its hooks and logs its fighters out.
+    // First-mover fairness (tuning agent 2026-11-16). Map::Update runs players in map-list order and a player joins the
+    // list at its head (MapReference::insertFirst), so the fighter that logged in LAST acts first in every tick. At the
+    // duel start that decides the opener (warrior mirror: the first Charge stun won 70%); the bench logs side A in before
+    // side B, so B acted first in 73% of 2200 main-bench rounds and won 62%. Fix: a random side's AI is held from the
+    // countdown until the first bench tick of the fight - the other side opens, chosen by a coin flip.
+    void HoldRelease(Lane& L, uint32 l, bool mark)
+    {
+        if (L.holdGuid.IsEmpty())
+            return;
+        PlayerbotAI::SetAiPaused(L.holdGuid, false);
+        if (mark)
+            FightRecorder::Mark(l, "first_hold", std::string("\"side\":\"") + (L.holdGuid == L.guid[1] ? "B" : "A") + "\"");
+        L.holdGuid.Clear();
+    }
+
     void ReleaseLane(uint32 l)
     {
         Lane& L = g.lanes[l];
+        HoldRelease(L, l, false);
         g_lanes[l].live = false;
         g_lanes[l].raw[0] = 0;
         g_lanes[l].raw[1] = 0;
@@ -1116,6 +1133,7 @@ namespace
                     }
                 }
                 sh.ResetRound();
+                HoldRelease(L, l, false);
                 L.spread = false;
                 L.dbgLogged = false;
                 L.places = 0;
@@ -1393,6 +1411,13 @@ namespace
                 {
                     NudgeArrival(a);
                     NudgeArrival(b);
+                    // first-mover fairness (see HoldRelease): hold a random side for the whole countdown (from 2.5 s
+                    // before its end it held in only 55 of 128 rounds - the countdown is often seen late)
+                    if (L.holdGuid.IsEmpty())
+                    {
+                        L.holdGuid = L.guid[urand(0, 1)];
+                        PlayerbotAI::SetAiPaused(L.holdGuid, true);
+                    }
                 }
                 // Accept on the challenged side's behalf (same packet AcceptDuelAction sends) instead of
                 // relying on the bot AI noticing the request: masterless bench bots do not always run "duel".
@@ -1458,6 +1483,7 @@ namespace
             }
             case St::Fight:
             {
+                HoldRelease(L, l, true);  // first-mover fairness: the held side acts from this tick on
                 bool worldFight = g.pvpMask > 0 && (g.pvpMask & 1024);
                 bool ended = worldFight ? (!a->IsAlive() || !b->IsAlive()) : sh.duelEnded.load();
                 bool timeout = !ended && L.stMs > g.timeoutMs;
