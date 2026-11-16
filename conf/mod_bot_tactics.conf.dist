@@ -109,6 +109,13 @@ BotTactics.Telemetry.IgnoreSpells = ""
 #        scripts/replay_anomalies.ps1, scenario tests: .bench scenario. Live switch: .bench record on|off|status.
 BotTactics.Recorder.Enable = 1
 
+#    BotTactics.Recorder.Cooldowns
+#        Loss analyzer (scripts/loss_analyzer.pl): at the end of each recorded match, one "cd" line per player with the
+#        defensives / racials (rdy / cdn) and on-use trinkets / potions / healthstones (irdy / icdn) that were still
+#        ready or on cooldown, and whether a potion was used (pot). One short line per player per match.
+#    Default: 0 - off
+BotTactics.Recorder.Cooldowns = 0
+
 #    BotTactics.Brain.Enable
 #        Stage 1 PvP brain (src/brain): in a running arena match it drives MM hunters and Disc priests instead of
 #        the playerbots engine (other classes/specs keep playerbots). The arena bench sets it per side with pvp

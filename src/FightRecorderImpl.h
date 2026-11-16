@@ -5,9 +5,11 @@
 
 #include "FightRecorder.h"
 
+#include "Bag.h"
 #include "Chat.h"
 #include "Config.h"
 #include "GameTime.h"
+#include "Item.h"
 #include "Log.h"
 #include "Map.h"
 #include "MoveSpline.h"
@@ -193,6 +195,12 @@ namespace FrImpl
     std::atomic<uint64> frg_raw[frMAXL * frMAXU];
     std::atomic<uint32> frg_activeLanes{0};
     int frg_override = -1; // -1 config, 0 off, 1 on
+    bool frg_cdOn = false;  // BotTactics.Recorder.Cooldowns: "cd" line per player at match end (loss analyzer)
+
+    // Cooldowns checked by the "cd" line on top of frDEFENSIVES (first ranks): Lay on Hands, Desperate Prayer, Shield
+    // Block, Retaliation, Vampiric Blood, Rune Tap, Frenzied Regeneration, Feint, War Stomp, Gift of the Naaru,
+    // Arcane Torrent, Will of the Forsaken already in frDEFENSIVES.
+    uint32 const frCDEXTRA[] = {633, 19236, 2565, 20230, 55233, 48982, 22842, 1966, 20549, 28880, 28730};
     uint32 frg_tickAcc = 0;
     std::unordered_set<uint32> frg_def;
     std::map<uint32, std::vector<std::pair<float, float>>> frg_obstacles;
@@ -658,6 +666,69 @@ namespace FrImpl
         frg_activeLanes = n;
     }
 
+    // Loss analyzer: which defensives / racials / on-use items (trinkets, potions, healthstones) a player still had
+    // ready when the match ended. "rdy" / "cdn" = class spells ready / on cooldown (first-rank ids), "irdy" / "icdn" =
+    // item on-use spells (spell ids), "pot" = a potion was used this combat. World thread, lane locked.
+    void frCooldownLine(frLRec& L, uint32 t, frURec const& r, Player* p)
+    {
+        std::string rdy, cdn, irdy, icdn;
+        auto add = [](std::string& s, uint32 id)
+        {
+            if (!s.empty())
+                s += ',';
+            s += std::to_string(id);
+        };
+        std::unordered_set<uint32> seen;
+        auto spell = [&](uint32 first)
+        {
+            uint32 known = 0;
+            for (SpellInfo const* s = sSpellMgr->GetSpellInfo(first); s; s = s->GetNextRankSpell())
+                if (p->HasSpell(s->Id))
+                    known = s->Id;
+            if (!known || !seen.insert(first).second)
+                return;
+            add(p->HasSpellCooldown(known) ? cdn : rdy, first);
+        };
+        for (uint32 id : frDEFENSIVES)
+            if (SpellInfo const* si = sSpellMgr->GetSpellInfo(id))
+                spell(si->GetFirstRankSpell()->Id);
+        for (uint32 id : frCDEXTRA)
+            spell(id);
+        std::unordered_set<uint32> iseen;
+        auto item = [&](Item* it)
+        {
+            if (!it)
+                return;
+            ItemTemplate const* proto = it->GetTemplate();
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                _Spell const& sp = proto->Spells[i];
+                if (sp.SpellId <= 0 || sp.SpellTrigger != ITEM_SPELLTRIGGER_ON_USE || !iseen.insert(uint32(sp.SpellId)).second)
+                    continue;
+                add(p->HasSpellCooldown(uint32(sp.SpellId)) ? icdn : irdy, uint32(sp.SpellId));
+            }
+        };
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            item(p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
+        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; ++slot)
+            if (Item* it = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                if (it->GetTemplate()->Class == ITEM_CLASS_CONSUMABLE)
+                    item(it);
+        for (uint8 bag = INVENTORY_SLOT_BAG_START; bag < INVENTORY_SLOT_BAG_END; ++bag)
+            if (Bag* b = p->GetBagByPos(bag))
+                for (uint32 slot = 0; slot < b->GetBagSize(); ++slot)
+                    if (Item* it = b->GetItemByPos(uint8(slot)))
+                        if (it->GetTemplate()->Class == ITEM_CLASS_CONSUMABLE)
+                            item(it);
+        std::string& o = L.buf;
+        frBeginLine(o, t);
+        o += ",\"e\":\"cd\"";
+        frStr(o, "u", r.id);
+        o += ",\"rdy\":[" + rdy + "],\"cdn\":[" + cdn + "],\"irdy\":[" + irdy + "],\"icdn\":[" + icdn + "]";
+        frInt(o, "pot", p->GetLastPotionId() ? 1 : 0);
+        o += "}\n";
+    }
+
     void frCloseLane(uint32 lane, frLRec& L, std::string const& result, uint64 durMs)
     {
         // caller holds L.mx
@@ -720,6 +791,7 @@ std::string FightRecorder::MatchStart(uint32 lane, std::string const& matchId, s
     using namespace FrImpl; // names are fr-prefixed (shares a TU with PvpTelemetry.cpp)
     if (lane >= frMAXL || !Enabled())
         return std::string();
+    frg_cdOn = sConfigMgr->GetOption<bool>("BotTactics.Recorder.Cooldowns", false);
     if (frg_def.empty())
         for (uint32 id : frDEFENSIVES)
             if (SpellInfo const* si = sSpellMgr->GetSpellInfo(id))
@@ -851,6 +923,14 @@ void FightRecorder::MatchEnd(uint32 lane, std::string const& result, uint64 durM
         if (!L.active)
             return;
         frSampleLane(lane, L); // final state
+        if (frg_cdOn && result != "abort")
+        {
+            uint32 t = uint32(frNowMs() - L.startMs);
+            for (uint32 i = 0; i < L.n; ++i)
+                if (!L.u[i].pet)
+                    if (Player* p = ObjectAccessor::FindConnectedPlayer(L.u[i].guid))
+                        frCooldownLine(L, t, L.u[i], p);
+        }
         frCloseLane(lane, L, result, durMs);
     }
     frRecountActive();
