@@ -92,6 +92,8 @@ namespace BrainImpl
         {CLASS_ROGUE, 1, Role::Melee, 2, nullptr, nullptr, &SPEC_ROGUE_COMBAT},
         {CLASS_MAGE, 1, Role::Ranged, 1, &SPEC_MAGE_FIRE, nullptr, nullptr},
         {CLASS_MAGE, 0, Role::Ranged, 1, &SPEC_MAGE_ARCANE, nullptr, nullptr},
+        {CLASS_MAGE, 2, Role::Ranged, 1, &SPEC_MAGE_FROST, nullptr, nullptr},
+        {CLASS_WARLOCK, 0, Role::Ranged, 1, &SPEC_WARLOCK_AFF, nullptr, nullptr},
         {CLASS_DRUID, 0, Role::Ranged, 1, &SPEC_DRUID_BALANCE, nullptr, nullptr},
         {CLASS_PRIEST, 2, Role::Ranged, 1, &SPEC_PRIEST_SHADOW, nullptr, nullptr},
         {CLASS_WARLOCK, 2, Role::Ranged, 1, &SPEC_WARLOCK_DESTRO, nullptr, nullptr},
