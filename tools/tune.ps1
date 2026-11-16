@@ -52,6 +52,16 @@ foreach ($line in Get-Content $ParamsH) {
     if ($m.Success) { $defs[$m.Groups[1].Value] = @{ def = [double]$m.Groups[2].Value; lo = [double]$m.Groups[3].Value; hi = [double]$m.Groups[4].Value } }
 }
 if (-not $defs.Count) { throw "no X(...) entries in $ParamsH" }
+# per-spec defaults S(CLASS, tab, ID, value): the binary's default for -Spec (ID -> key through the X(...) lines)
+$idKey = @{}
+foreach ($line in Get-Content $ParamsH) { $m = [regex]::Match($line, 'X\(\s*(\w+)\s*,\s*"([^"]+)"'); if ($m.Success) { $idKey[$m.Groups[1].Value] = $m.Groups[2].Value } }
+foreach ($line in Get-Content $ParamsH) {
+    $m = [regex]::Match($line, '^\s*S\(\s*(\w+)\s*,\s*(\d)\s*,\s*(\w+)\s*,\s*([-\d.]+)\s*\)')
+    if (-not $m.Success) { continue }
+    $sp = "$($m.Groups[1].Value.ToLower().Replace('_', '')):$($m.Groups[2].Value)"
+    $k = $idKey[$m.Groups[3].Value]
+    if ($k -and $sp -eq $Spec) { $defs[$k].def = [double]$m.Groups[4].Value }
+}
 if (-not $Keys.Count) { $Keys = @($defs.Keys | Where-Object { $KeyPrefix -and $_.StartsWith($KeyPrefix) }) }
 $Keys = @($Keys | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 foreach ($k in $Keys) { if (-not $defs.Contains($k)) { throw "unknown key $k" } }

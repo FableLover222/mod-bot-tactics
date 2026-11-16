@@ -127,11 +127,46 @@ namespace BrainImpl
 
     inline uint32 PrmSlot(uint8 cls, uint8 tab) { return std::min<uint32>(uint32(cls) * 3 + std::min<uint8>(tab, 2), PRM_SLOTS - 1); }
 
+    // Per-spec defaults: validated tuning results that hold for one spec only (a role-layer key keeps its X(...)
+    // default for every other spec). S(CLASS, talent tab, ID, value) - tools/tune.ps1 reads these lines too.
+    // clang-format off
+#define BRAIN_SPEC_DEFAULTS(S) \
+    /* tuning 2026-11-16: burst below 80% (was 90%). Fresh mirror vs 90: 75-53 + 70-58 = 145-111 (56.6%, 95% CI 50.5-62.6%); \
+       vs old-AI UDK 56-8 vs 50-14, vs old-AI Ret 56-8 vs 56-8 and 56-8 vs 54-10, vs brain Fury 39-25 vs 41-23 */ \
+    S(WARRIOR, 0, MELEE_BURST_TGT_HP,    80) \
+    /* tuning 2026-11-16: Enraged Regeneration below 50% (was 60%). Fresh mirror vs 60: 112-80 (58.3%, CI 51.3-65.1%); \
+       vs old-AI Ret 32-32 vs 23-41, vs brain Arms 16-48 vs 16-48 */ \
+    S(WARRIOR, 1, MELEE_DEFMINOR_HP_WAR, 50)
+    // clang-format on
+
+    struct PrmSpecDef
+    {
+        uint8 cls, tab;
+        uint16 id;
+        float v;
+    };
+
+    PrmSpecDef const PRM_SPEC_DEFS[] = {
+#define BRAIN_PRM_SDEF(cls, tab, id, v) {uint8(CLASS_##cls), uint8(tab), uint16(PRM_##id), float(v)},
+        BRAIN_SPEC_DEFAULTS(BRAIN_PRM_SDEF)
+#undef BRAIN_PRM_SDEF
+    };
+
+    // built-in default of key i for spec slot s (X(...) default unless a per-spec default applies)
+    float PrmDefault(uint32 s, uint32 i)
+    {
+        for (PrmSpecDef const& d : PRM_SPEC_DEFS)
+            if (d.id == i && PrmSlot(d.cls, d.tab) == s)
+                return d.v;
+        return PRM_DEFS[i].def;
+    }
+
+    // set == fromSet: reset to the built-in defaults; else copy fromSet
     void PrmFill(uint32 set, uint32 fromSet)
     {
         for (uint32 s = 0; s < PRM_SLOTS; ++s)
             for (uint32 i = 0; i < PRM_COUNT; ++i)
-                g_prm[set][s][i].store(set == fromSet ? PRM_DEFS[i].def : g_prm[fromSet][s][i].load(std::memory_order_relaxed),
+                g_prm[set][s][i].store(set == fromSet ? PrmDefault(s, i) : g_prm[fromSet][s][i].load(std::memory_order_relaxed),
                                        std::memory_order_relaxed);
     }
 
@@ -247,7 +282,7 @@ namespace BrainImpl
         return g_prm[set][PrmSlot(cls, tab)];
     }
 
-    // Values of `set` that differ from the built-in defaults (any slot), "key=value ..." ("defaults" when none).
+    // Values of `set` that differ from the built-in (per-spec) defaults (any slot), "key=value ..." ("defaults" when none).
     std::string PrmReport(uint32 set)
     {
         std::string out;
@@ -258,7 +293,7 @@ namespace BrainImpl
             for (uint32 s = 0; s < PRM_SLOTS && !diff; ++s)
             {
                 float x = g_prm[set][s][i].load(std::memory_order_relaxed);
-                if (x != PRM_DEFS[i].def)
+                if (x != PrmDefault(s, i))
                 {
                     diff = true;
                     v = x;
