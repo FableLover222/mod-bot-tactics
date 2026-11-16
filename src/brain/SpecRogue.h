@@ -144,7 +144,7 @@ namespace BrainImpl
         if (!bot->IsWithinMeleeRange(t))
             return false;
         // Premeditation (no GCD) first
-        if (bot->GetComboPoints(t) <= 3)
+        if (bot->GetComboPoints(t) <= uint8(Pm(c, PRM_ROGUE_PREMED_MAX_CP)))
             Cast(c, t, RG_PREMED, "premeditation");
         // Cheap Shot while the opening stun DR is free and the target is not already controlled
         if (!Controlled(t) && !PhysImmune(t) && BtPvp::DrAllows(t, RG_CHEAP) && Cast(c, t, RG_CHEAP, "cheap shot (opener)"))
@@ -356,14 +356,14 @@ namespace BrainImpl
         }
         // far: Sprint (target out of reach and moving), Shadowstep into the opener
         // s150: also against a standing target (a duel opens at 25 yd: Combat vs Fire mage reached melee ~10-19 s in, the mage kites)
-        if (d > 12.0f && !bot->HasAura(Rank(c, RG_SPRINT)))
+        if (d > Pm(c, PRM_ROGUE_SPRINT_STEALTH_YD) && !bot->HasAura(Rank(c, RG_SPRINT)))
             Cast(c, bot, RG_SPRINT, "sprint (stealth approach)");
         if (d > 8.0f && d < 25.0f && Cast(c, t, RG_SHADOWSTEP, "shadowstep (opener)"))
             return true;
         if (RogueOpener(c, t, tree))
             return true;
         // Sap our own target when it is out of combat and we lack energy (duel opener: Sap -> pool -> Cheap Shot)
-        if (!t->IsInCombat() && bot->GetPower(POWER_ENERGY) < 70 && c.enemies.size() == 1 && !sapped &&
+        if (!t->IsInCombat() && bot->GetPower(POWER_ENERGY) < uint32(Pm(c, PRM_ROGUE_SAP_POOL_ENERGY)) && c.enemies.size() == 1 && !sapped &&
             BtPvp::DrAllows(t, RG_SAP) && Cast(c, t, RG_SAP, "sap (pool for opener)"))
             return true;
         // approach: behind the target when an Ambush / Garrote opener is all we have, else straight
@@ -421,7 +421,7 @@ namespace BrainImpl
                 s0 = c.now;
             start = s0;
         }
-        if (c.now - start > 1500)
+        if (c.now - start > uint32(Pm(c, PRM_ROGUE_RETAL_CHASE_MS)))
         {
             // the chase failed: put it in control (it cannot counter while incapacitated / stunned), or take its weapon
             if (bot->IsWithinMeleeRange(t))
@@ -515,7 +515,7 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (!closest || Dist(bot, e) < Dist(bot, closest))
                 closest = e;
-        if (!bot->IsInCombat() && closest && Dist(bot, closest) > 6.0f && Cast(c, bot, RG_STEALTH, "stealth"))
+        if (!bot->IsInCombat() && closest && Dist(bot, closest) > Pm(c, PRM_ROGUE_STEALTH_MIN_YD) && Cast(c, bot, RG_STEALTH, "stealth"))
             return true;
 
         float hp = Hp(bot);
@@ -540,11 +540,11 @@ namespace BrainImpl
                 burst = true;
         }
         // Evasion vs a physical attacker that bursts or while we drop
-        if (phys && (hp < 60.0f || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
+        if (phys && (hp < Pm(c, PRM_ROGUE_EVASION_HP) || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
             return false;  // off-GCD
         // Vanish when low and losing: back into the opener (Cheap Shot resets the fight)
-        bool losing = !t || Hp(t) > hp + 10.0f;
-        if (hp < 30.0f && losing && !bot->HasAura(Rank(c, RG_EVASION)))
+        bool losing = !t || Hp(t) > hp + Pm(c, PRM_ROGUE_VANISH_MARGIN);
+        if (hp < Pm(c, PRM_ROGUE_VANISH_HP) && losing && !bot->HasAura(Rank(c, RG_EVASION)))
         {
             if (Cast(c, bot, RG_VANISH, "vanish (low)"))
                 return true;
@@ -562,7 +562,7 @@ namespace BrainImpl
             if (magicRoot && Cast(c, bot, RG_CLOAK, "cloak (root)"))
                 return false;
         }
-        if (hp < 40.0f && MagicDot(bot) && !phys && Cast(c, bot, RG_CLOAK, "cloak (dots, low)"))
+        if (hp < Pm(c, PRM_ROGUE_CLOAK_DOT_HP) && MagicDot(bot) && !phys && Cast(c, bot, RG_CLOAK, "cloak (dots, low)"))
             return false;
         // ml3: Retaliation counters attacks from the front only - get behind, no swing from the front (ml2 Sub vs Arms:
         // Retaliation 0.84 per duel into our front)
@@ -570,8 +570,8 @@ namespace BrainImpl
             return true;
         // ml3: offensive Vanish - the opening stun DR is free, Kidney is down or DR'd: Vanish -> Cheap Shot re-opens the
         // stun lock (old Sub: Vanish 1.6 per duel, ml2 brain 0.4)
-        if (t && bot->IsWithinMeleeRange(t) && StunLeft(t) == 0 && !Controlled(t) && !PhysImmune(t) && Hp(t) > 25.0f &&
-            hp > 30.0f && BtPvp::DrAllows(t, RG_CHEAP) && bot->GetPower(POWER_ENERGY) >= 60 &&
+        if (t && bot->IsWithinMeleeRange(t) && StunLeft(t) == 0 && !Controlled(t) && !PhysImmune(t) && Hp(t) > Pm(c, PRM_ROGUE_REOPEN_TGT_HP) &&
+            hp > Pm(c, PRM_ROGUE_REOPEN_SELF_HP) && BtPvp::DrAllows(t, RG_CHEAP) && bot->GetPower(POWER_ENERGY) >= uint32(Pm(c, PRM_ROGUE_REOPEN_ENERGY)) &&
             (OnCd(bot, Rank(c, RG_KIDNEY)) || !BtPvp::DrAllows(t, Rank(c, RG_KIDNEY))) && !bot->HasAura(RG_DANCE) &&
             !(tree == RogueTree::Sub && !OnCd(bot, Rank(c, RG_DANCE))) && Cast(c, bot, RG_VANISH, "vanish (re-open)"))
             return true;
@@ -626,13 +626,13 @@ namespace BrainImpl
         bool kidneyWaits = kidney && cp >= 3 && !PhysImmune(t) && BtPvp::DrAllows(t, kidney) &&
                            (!OnCd(bot, kidney) || bot->GetSpellCooldownDelay(kidney) < 1500);
         // Dismantle vs a weapon class out of a stun (its weapon is its damage)
-        if (inMelee && WeaponClass(t) && StunLeft(t) == 0 && !kidneyWaits && !t->HasAuraType(SPELL_AURA_MOD_DISARM) && Hp(t) > 20.0f &&
+        if (inMelee && WeaponClass(t) && StunLeft(t) == 0 && !kidneyWaits && !t->HasAuraType(SPELL_AURA_MOD_DISARM) && Hp(t) > Pm(c, PRM_ROGUE_DISMANTLE_TGT_HP) &&
             !PhysImmune(t) && BtPvp::DrAllows(t, Rank(c, RG_DISMANTLE)) &&
             Cast(c, t, RG_DISMANTLE, "dismantle"))
             return false;  // off-GCD
 
         // Blind as a reset: we are losing the trade, no Vanish, target clean of DoTs (they would break it)
-        if (hp < 40.0f && Hp(t) > hp + 15.0f && OnCd(bot, Rank(c, RG_VANISH)) && !BtPvp::HasDamageOverTime(t) &&
+        if (hp < Pm(c, PRM_ROGUE_BLIND_HP) && Hp(t) > hp + Pm(c, PRM_ROGUE_BLIND_MARGIN) && OnCd(bot, Rank(c, RG_VANISH)) && !BtPvp::HasDamageOverTime(t) &&
             !Controlled(t) && Cast(c, t, RG_BLIND, "blind (reset)"))
             return true;
         // kill window, team fight: Blind the enemy healer (not DoT'd)
@@ -644,7 +644,7 @@ namespace BrainImpl
 
         // stick: Sprint after a runner, Deadly Throw (snare) with points on a target out of reach
         float d = Dist(bot, t);
-        if (!inMelee && d > 10.0f && t->isMoving() && !Rooted(bot) && Cast(c, bot, RG_SPRINT, "sprint (chase)"))
+        if (!inMelee && d > Pm(c, PRM_ROGUE_SPRINT_CHASE_YD) && t->isMoving() && !Rooted(bot) && Cast(c, bot, RG_SPRINT, "sprint (chase)"))
             return false;
         if (!inMelee && d > 8.0f && cp >= 1 && !Slowed(t) && Cast(c, t, RG_DEADLYTHROW, "deadly throw (snare)"))
             return true;
@@ -658,13 +658,13 @@ namespace BrainImpl
             if (tree == RogueTree::Combat)
             {
                 Cast(c, bot, RG_FLURRY, "blade flurry");
-                if (energy < 40 && (killWindow || Hp(t) < 80.0f) && Cast(c, bot, RG_ADRENALINE, "adrenaline rush"))
+                if (energy < uint32(Pm(c, PRM_ROGUE_ADRENALINE_ENERGY)) && (killWindow || Hp(t) < 80.0f) && Cast(c, bot, RG_ADRENALINE, "adrenaline rush"))
                     return false;
-                if ((killWindow || Hp(t) < 70.0f) && StunLeft(t) == 0 && Cast(c, t, RG_SPREE, "killing spree"))
+                if ((killWindow || Hp(t) < Pm(c, PRM_ROGUE_SPREE_TGT_HP)) && StunLeft(t) == 0 && Cast(c, t, RG_SPREE, "killing spree"))
                     return true;
             }
             // ml3: 50 energy is enough (Cheap Shot 40 / Premeditation), the rotation pools for it
-            if (tree == RogueTree::Sub && energy >= 50 && StunLeft(t) < 500 && !Controlled(t) &&
+            if (tree == RogueTree::Sub && energy >= uint32(Pm(c, PRM_ROGUE_DANCE_ENERGY)) && StunLeft(t) < 500 && !Controlled(t) &&
                 (BtPvp::DrAllows(t, RG_CHEAP) || RogueDagger(bot, BASE_ATTACK)) && Cast(c, bot, RG_DANCE, "shadow dance"))
             {
                 Cast(c, t, RG_PREMED, "premeditation (dance)");
@@ -673,7 +673,7 @@ namespace BrainImpl
             if (tree == RogueTree::Assa && !bot->HasAura(RG_HFB_BUFF) && HasOwnBleed(bot, t) && Cast(c, bot, RG_HFB, "hunger for blood"))
                 return true;
             // Preparation: Vanish spent (and Evasion or Shadowstep) - a second re-open / escape
-            if (OnCd(bot, Rank(c, RG_VANISH)) && (OnCd(bot, Rank(c, RG_EVASION)) || hp < 55.0f || killWindow) &&
+            if (OnCd(bot, Rank(c, RG_VANISH)) && (OnCd(bot, Rank(c, RG_EVASION)) || hp < Pm(c, PRM_ROGUE_PREP_HP) || killWindow) &&
                 Cast(c, bot, RG_PREP, "preparation"))
                 return true;
         }
@@ -712,16 +712,16 @@ namespace BrainImpl
         }
 
         // stun lock: Kidney as the current stun runs out
-        int needCp = killWindow ? 2 : 4;
-        if (kidneyUp && stun < 400 && !Controlled(t) && cp >= needCp && Cast(c, t, RG_KIDNEY, "kidney shot"))
+        int needCp = int(Pm(c, killWindow ? PRM_ROGUE_KIDNEY_CP_KW : PRM_ROGUE_KIDNEY_CP));
+        if (kidneyUp && stun < int32(Pm(c, PRM_ROGUE_KIDNEY_STUN_MS)) && !Controlled(t) && cp >= needCp && Cast(c, t, RG_KIDNEY, "kidney shot"))
             return true;
 
         // finishers
-        bool finish = cp >= 5 || (cp >= 2 && Hp(t) < 20.0f) || (cp >= 3 && killWindow && !kidneyUp);
+        bool finish = cp >= int(Pm(c, PRM_ROGUE_FINISH_CP)) || (cp >= 2 && Hp(t) < Pm(c, PRM_ROGUE_FINISH_EXEC_HP)) || (cp >= 3 && killWindow && !kidneyUp);
         // hold points for Kidney when it comes back soon and the target is not stunned (stun lock beats damage)
         if (finish && cp >= 4 && !killWindow && kidney && BtPvp::DrAllows(t, kidney) &&
-            bot->GetSpellCooldownDelay(kidney) < 2000 &&
-            stun == 0 && Hp(t) > 35.0f)
+            bot->GetSpellCooldownDelay(kidney) < uint32(Pm(c, PRM_ROGUE_KIDNEY_HOLD_MS)) &&
+            stun == 0 && Hp(t) > Pm(c, PRM_ROGUE_KIDNEY_HOLD_TGT_HP))
             finish = false;
         // ml6: the opener stun still runs and Kidney waits for its end: keep the points for it (ml2 vs Arms: Cheap Shot ->
         // Backstab -> Eviscerate at 5 points inside the Cheap Shot, the Kidney chain never happened)
@@ -737,7 +737,7 @@ namespace BrainImpl
                 Cast(c, bot, RG_COLDBLOOD, "cold blood");
             // Slice and Dice first when it is down and the target is not about to die (Combat / Assassination)
             uint32 snd = Rank(c, RG_SND);
-            if (snd && !bot->HasAura(snd) && Hp(t) > 40.0f && Cast(c, t, RG_SND, "slice and dice"))
+            if (snd && !bot->HasAura(snd) && Hp(t) > Pm(c, PRM_ROGUE_SND_MIN_TGT_HP) && Cast(c, t, RG_SND, "slice and dice"))
                 return true;
             if (tree == RogueTree::Assa && Hp(t) > 40.0f && !HasOwnBleed(bot, t) && Rank(c, RG_HFB) &&
                 Cast(c, t, RG_RUPTURE, "rupture (hunger for blood)"))
@@ -752,7 +752,7 @@ namespace BrainImpl
         }
         // Slice and Dice at 2 points on a fresh fight (Combat)
         uint32 snd = Rank(c, RG_SND);
-        if (tree != RogueTree::Assa && snd && cp >= 2 && !bot->HasAura(snd) && stun == 0 && Hp(t) > 50.0f &&
+        if (tree != RogueTree::Assa && snd && cp >= int(Pm(c, PRM_ROGUE_SND_EARLY_CP)) && !bot->HasAura(snd) && stun == 0 && Hp(t) > 50.0f &&
             Cast(c, t, RG_SND, "slice and dice (early)"))
             return true;
         if (!inMelee)
@@ -763,7 +763,7 @@ namespace BrainImpl
         // ml3 Sub: pool to 50 for Shadow Dance -> Cheap Shot when the opening stun DR is free and the target is not
         // stunned (the cast itself sits in the tricks hook)
         uint32 dance = Rank(c, RG_DANCE);
-        if (tree == RogueTree::Sub && dance && !OnCd(bot, dance) && energy < 50 && stun == 0 && !Controlled(t) &&
+        if (tree == RogueTree::Sub && dance && !OnCd(bot, dance) && energy < uint32(Pm(c, PRM_ROGUE_DANCE_ENERGY)) && stun == 0 && !Controlled(t) &&
             BtPvp::DrAllows(t, RG_CHEAP) && Hp(t) > 20.0f)
             return false;
         Cast(c, t, RG_RIPOSTE, "riposte");

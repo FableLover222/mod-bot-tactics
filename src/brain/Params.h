@@ -107,7 +107,57 @@
     X(FURY_EXECUTE_HP,          "fury.execute_hp",             20,   0, 20) \
     /* mage layer (SpecMageFrost.h MageReflexes) */ \
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
-    X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */
+    X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \
+    /* rogue, all three trees (SpecRogue.h; per tree: rogue:0/ assa, rogue:1/ combat, rogue:2/ sub) */ \
+    X(ROGUE_PREMED_MAX_CP,      "rogue.premed_max_cp",          3,   0, 5)     /* Premeditation at <= this many points */ \
+    X(ROGUE_SAP_POOL_ENERGY,    "rogue.sap_pool_energy",       70,   0, 100)   /* Sap own target to pool below this */ \
+    X(ROGUE_SPRINT_STEALTH_YD,  "rogue.sprint_stealth_yd",     12,   5, 30)    /* Sprint in the stealth approach beyond */ \
+    X(ROGUE_SPRINT_CHASE_YD,    "rogue.sprint_chase_yd",       10,   5, 30)    /* Sprint after a runner beyond */ \
+    X(ROGUE_STEALTH_MIN_YD,     "rogue.stealth_min_yd",         6,   0, 30)    /* re-Stealth out of combat beyond */ \
+    X(ROGUE_EVASION_HP,         "rogue.evasion_hp",            60,   0, 100) \
+    X(ROGUE_VANISH_HP,          "rogue.vanish_hp",             30,   0, 100)   /* defensive Vanish below ... */ \
+    X(ROGUE_VANISH_MARGIN,      "rogue.vanish_lose_margin",    10, -50, 50)    /* ... while target HP > ours + this */ \
+    X(ROGUE_CLOAK_DOT_HP,       "rogue.cloak_dot_hp",          40,   0, 100) \
+    X(ROGUE_RETAL_CHASE_MS,     "rogue.retal_chase_ms",      1500, 0, 6000)    /* walk behind a Retaliation this long */ \
+    X(ROGUE_REOPEN_ENERGY,      "rogue.reopen_energy",         60,   0, 100)   /* offensive Vanish re-open: energy */ \
+    X(ROGUE_REOPEN_TGT_HP,      "rogue.reopen_tgt_min_hp",     25,   0, 100) \
+    X(ROGUE_REOPEN_SELF_HP,     "rogue.reopen_self_min_hp",    30,   0, 100) \
+    X(ROGUE_BLIND_HP,           "rogue.blind_hp",              40,   0, 100)   /* Blind reset below ... */ \
+    X(ROGUE_BLIND_MARGIN,       "rogue.blind_margin",          15, -50, 50)    /* ... target HP > ours + this */ \
+    X(ROGUE_DISMANTLE_TGT_HP,   "rogue.dismantle_tgt_min_hp",  20,   0, 100) \
+    X(ROGUE_PREP_HP,            "rogue.prep_hp",               55,   0, 100) \
+    X(ROGUE_DANCE_ENERGY,       "rogue.dance_energy",          50,   0, 100)   /* Shadow Dance / pool for it */ \
+    X(ROGUE_KIDNEY_CP,          "rogue.kidney_cp",              4,   1, 5) \
+    X(ROGUE_KIDNEY_CP_KW,       "rogue.kidney_cp_kw",           2,   1, 5)     /* in the kill window */ \
+    X(ROGUE_KIDNEY_STUN_MS,     "rogue.kidney_stun_left_ms",  400,   0, 3000)  /* chain Kidney when the stun has < this */ \
+    X(ROGUE_FINISH_CP,          "rogue.finish_cp",              5,   2, 5) \
+    X(ROGUE_FINISH_EXEC_HP,     "rogue.finish_exec_hp",        20,   0, 100)   /* finish at 2+ points below this HP */ \
+    X(ROGUE_KIDNEY_HOLD_MS,     "rogue.kidney_hold_ms",      2000,   0, 10000) /* hold points if Kidney is back within */ \
+    X(ROGUE_KIDNEY_HOLD_TGT_HP, "rogue.kidney_hold_tgt_hp",    35,   0, 100) \
+    X(ROGUE_SND_MIN_TGT_HP,     "rogue.snd_min_tgt_hp",        40,   0, 100) \
+    X(ROGUE_SND_EARLY_CP,       "rogue.snd_early_cp",           2,   1, 5) \
+    X(ROGUE_ADRENALINE_ENERGY,  "rogue.adrenaline_energy",     40,   0, 100) \
+    X(ROGUE_SPREE_TGT_HP,       "rogue.spree_tgt_hp",          70,   0, 100) \
+    /* Discipline priest (SpecPriestDisc.h) */ \
+    X(DISC_PAINSUP_HP,          "disc.painsup_hp",             35,   0, 100)   /* Pain Suppression on the low ally */ \
+    X(DISC_DESPERATE_HP,        "disc.desperate_hp",           45,   0, 100) \
+    X(DISC_SHIELD_SELF_HP,      "disc.shield_self_hp",         90,   0, 101)   /* PW:S self with a melee on us */ \
+    X(DISC_SHIELD_STEALER_HP,   "disc.shield_stealer_hp",      92,   0, 101)   /* PW:S self at range vs a Spellsteal mage */ \
+    X(DISC_DISPEL_DOTS_HP,      "disc.dispel_dots_hp",         70,   0, 100)   /* self dispel at 1 magic DoT below */ \
+    X(DISC_DISPEL_LONEDOT_HP,   "disc.dispel_lonedot_hp",      45,   0, 100)   /* ... a lone non-priest/lock DoT only below */ \
+    X(DISC_DISEASE_HP,          "disc.disease_hp",             90,   0, 101)   /* Abolish Disease self */ \
+    X(DISC_RENEW_SELF_HP,       "disc.renew_self_hp",          97,   0, 101)   /* trained by melee */ \
+    X(DISC_SWD_TGT_HP,          "disc.swd_tgt_hp",             30,   0, 100)   /* SW:Death execute */ \
+    X(DISC_BAIT_HP,             "disc.bait_hp",                70,   0, 100)   /* Mind Blast into a ready interrupt above */ \
+    X(DISC_BURN_MIN_MANA,       "disc.burn_min_mana",          40,   0, 100)   /* Mana Burn only above this own mana % */ \
+    X(DISC_PENANCE_HP,          "disc.penance_hp",             50,   0, 100) \
+    X(DISC_PENANCE_KICK_HP,     "disc.penance_kick_hp",        60,   0, 100)   /* Penance through a ready interrupt */ \
+    X(DISC_FLASH_HP_HD,         "disc.flash_hp_healerduel",    55,   0, 100) \
+    X(DISC_FLASH_HP,            "disc.flash_hp",               70,   0, 100) \
+    X(DISC_TOPUP_PENANCE_HP,    "disc.topup_penance_hp",       80,   0, 100)   /* not healer duel / arena eff */ \
+    X(DISC_TOPUP_FLASH_HP,      "disc.topup_flash_hp",         85,   0, 100) \
+    X(DISC_OFFENSE_SAFE_HP,     "disc.offense_safe_hp",        75,   0, 101)   /* trained: offense when self + low above */ \
+    X(DISC_FIEND_MANA,          "disc.fiend_mana",             55,   0, 100)   /* Shadowfiend below this mana % */
 // clang-format on
 
 namespace BrainImpl
