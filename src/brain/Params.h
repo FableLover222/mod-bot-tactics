@@ -79,6 +79,21 @@
     X(ARMS_BATTLE_BACK_RAGE,    "arms.battle_back_rage",       25,   0, 100) \
     X(ARMS_THROW_MIN_YD,        "arms.throw_min_yd",            8,   5, 30) \
     X(ARMS_EXECUTE_HP,          "arms.execute_hp",             20,   0, 20) \
+    /* Unholy death knight (SpecDkUnholy.h) */ \
+    X(UDK_RAISEDEAD_YD,         "udk.raisedead_yd",            10,   0, 40)    /* re-raise the ghoul with the target beyond */ \
+    X(UDK_DEATHPACT_HP,         "udk.deathpact_hp",            30,   0, 100) \
+    X(UDK_LICHBORNE_HP,         "udk.lichborne_hp",            40,   0, 100)   /* Lichborne + Death Coil self heal below */ \
+    X(UDK_LICHBORNE_RP,         "udk.lichborne_rp",            40,   0, 100)   /* ... with this much runic power */ \
+    X(UDK_COIL_SELF_HP,         "udk.coil_self_hp",            60,   0, 100) \
+    X(UDK_COIL_CAP_RP,          "udk.coil_cap_rp",             80,  30, 130)   /* Death Coil at this runic power */ \
+    X(UDK_COIL_RANGE_RP,        "udk.coil_range_rp",           40,  40, 130)   /* ... or this, out of melee */ \
+    X(UDK_COIL_DUMP_RP,         "udk.coil_dump_rp",            40,  40, 130)   /* filler dump */ \
+    /* Retribution paladin (SpecPaladinRet.h) */ \
+    X(RET_PLEA_MANA,            "ret.plea_mana",               35,   0, 100)   /* Divine Plea below this mana % */ \
+    X(RET_FLASH_AOW_HP,         "ret.flash_aow_hp",            60,   0, 100)   /* Art of War Flash of Light below */ \
+    X(RET_SACRIFICE_ALLY_HP,    "ret.sacrifice_ally_hp",       35,   0, 100) \
+    X(RET_SACRIFICE_SELF_HP,    "ret.sacrifice_self_hp",       60,   0, 100) \
+    X(RET_HAMMER_HP,            "ret.hammer_hp",               20,   0, 20) \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
     X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \

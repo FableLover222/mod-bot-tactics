@@ -24,7 +24,7 @@ namespace BrainImpl
         if (sacred && !bot->HasAura(sacred) && MeleeOn(c, bot, 8.0f) && Cast(c, bot, R_SACRED, "sacred shield"))
             return true;
         float mana = ManaPct(bot);
-        if (mana < 35.0f && !MeleeOn(c, bot, 10.0f) && Cast(c, bot, R_PLEA, "divine plea"))
+        if (mana < Pm(c, PRM_RET_PLEA_MANA) && !MeleeOn(c, bot, 10.0f) && Cast(c, bot, R_PLEA, "divine plea"))
             return true;
         return false;
     }
@@ -44,14 +44,14 @@ namespace BrainImpl
             for (Player* a : c.allies)
                 if (Hp(a) < Hp(low))
                     low = a;
-            if (Hp(low) < 60.0f && Cast(c, low, R_FLASH, "flash of light (art of war)"))
+            if (Hp(low) < Pm(c, PRM_RET_FLASH_AOW_HP) && Cast(c, low, R_FLASH, "flash of light (art of war)"))
                 return true;
             if (t && !InBreakableCc(t) && !DamageImmune(t) && Cast(c, t, R_EXORCISM, "exorcism (art of war)"))
                 return true;
         }
         // Hand of Sacrifice on a teammate taking a beating while we are healthy
         for (Player* a : c.allies)
-            if (a != bot && Hp(a) < 35.0f && Hp(bot) > 60.0f && Cast(c, a, R_SACRIFICE, "hand of sacrifice"))
+            if (a != bot && Hp(a) < Pm(c, PRM_RET_SACRIFICE_ALLY_HP) && Hp(bot) > Pm(c, PRM_RET_SACRIFICE_SELF_HP) && Cast(c, a, R_SACRIFICE, "hand of sacrifice"))
                 return true;
         return false;
     }
@@ -61,7 +61,7 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;
-        if (Hp(t) < 20.0f && Cast(c, t, R_WRATH, "hammer of wrath"))
+        if (Hp(t) < Pm(c, PRM_RET_HAMMER_HP) && Cast(c, t, R_WRATH, "hammer of wrath"))
             return true;
         if (Cast(c, t, R_LIGHT_J, "judgement"))
             return true;

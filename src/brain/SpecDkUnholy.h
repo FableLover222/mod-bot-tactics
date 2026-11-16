@@ -20,7 +20,7 @@ namespace BrainImpl
         if (horn && !bot->HasAura(horn) && Cast(c, bot, D_HORN, "horn of winter"))
             return true;
         Pet* pet = bot->GetPet();
-        if ((!pet || !pet->IsAlive()) && t && Dist(bot, t) > 10.0f && Cast(c, bot, D_RAISEDEAD, "raise dead"))
+        if ((!pet || !pet->IsAlive()) && t && Dist(bot, t) > Pm(c, PRM_UDK_RAISEDEAD_YD) && Cast(c, bot, D_RAISEDEAD, "raise dead"))
             return true;
         return false;
     }
@@ -58,13 +58,13 @@ namespace BrainImpl
         Player* bot = c.bot;
         GhoulGnaw(c, t, killWindow);
         Pet* pet = bot->GetPet();
-        if (Hp(bot) < 30.0f && pet && pet->IsAlive() && Cast(c, bot, D_DEATHPACT, "death pact"))
+        if (Hp(bot) < Pm(c, PRM_UDK_DEATHPACT_HP) && pet && pet->IsAlive() && Cast(c, bot, D_DEATHPACT, "death pact"))
             return true;
         // Lichborne + Death Coil self heal when low (the old AI does it), Ghoul Frenzy on the ghoul
-        if (Hp(bot) < 40.0f && !bot->HasAura(D_LICHBORNE) && bot->GetPower(POWER_RUNIC_POWER) >= 400 &&
+        if (Hp(bot) < Pm(c, PRM_UDK_LICHBORNE_HP) && !bot->HasAura(D_LICHBORNE) && bot->GetPower(POWER_RUNIC_POWER) >= uint32(Pm(c, PRM_UDK_LICHBORNE_RP) * 10.0f) &&
             Cast(c, bot, D_LICHBORNE, "lichborne (self heal)"))
             return false;  // off-GCD
-        if (bot->HasAura(D_LICHBORNE) && Hp(bot) < 60.0f && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+        if (bot->HasAura(D_LICHBORNE) && Hp(bot) < Pm(c, PRM_UDK_COIL_SELF_HP) && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
             return true;
         if (pet && pet->IsAlive() && !pet->HasAura(63560) && pet->GetVictim() && Cast(c, pet, 63560, "ghoul frenzy"))
             return true;
@@ -89,7 +89,7 @@ namespace BrainImpl
         bool bp = t->HasAura(D_BLOOD_PLAGUE, bot->GetGUID());
         uint32 rp = bot->GetPower(POWER_RUNIC_POWER) / 10;
         // Death Coil when runic power caps / the target is out of reach
-        if ((rp >= 80 || (rp >= 40 && !bot->IsWithinMeleeRange(t))) && Cast(c, t, D_COIL, "death coil"))
+        if ((rp >= uint32(Pm(c, PRM_UDK_COIL_CAP_RP)) || (rp >= uint32(Pm(c, PRM_UDK_COIL_RANGE_RP)) && !bot->IsWithinMeleeRange(t))) && Cast(c, t, D_COIL, "death coil"))
             return true;
         if (!ff && Cast(c, t, D_ICY, "icy touch"))
             return true;
@@ -102,7 +102,7 @@ namespace BrainImpl
             return true;
         if (Cast(c, t, D_BLOODSTRIKE, "blood strike"))
             return true;
-        if (rp >= 40 && Cast(c, t, D_COIL, "death coil (dump)"))
+        if (rp >= uint32(Pm(c, PRM_UDK_COIL_DUMP_RP)) && Cast(c, t, D_COIL, "death coil (dump)"))
             return true;
         if (!ff || !bp)
             return false;
