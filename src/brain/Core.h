@@ -902,13 +902,30 @@ namespace BrainImpl
             return false;
         // v113 (Stage 3a): save ours while the enemy still has its own (seen-cast tracker) and we are not in danger - its
         // trinket would answer our next CC, ours is worth more for its kill attempt; a long control (> 6 s) still breaks
-        if (Hp(bot) >= 50.0f && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= int32(Pm(c, PRM_CORE_TRINKET_HOLD_CC_MS)))
+        // (Disc: hold only above 75% - vs a Frost mage it held through Deep Freeze at 51% and died in the shatter combo)
+        float holdHp = bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 ? 75.0f : 50.0f;
+        if (Hp(bot) >= holdHp && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= int32(Pm(c, PRM_CORE_TRINKET_HOLD_CC_MS)))
             for (Player* e : c.enemies)
                 if (EnemyTrinketUp(e) && Hp(e) > 35.0f)
                 {
                     Act(c, "hold trinket (enemy trinket up)");
                     return false;
                 }
+        // rogues: every enemy on us is immune (a bubbled Ret's Hammer of Justice) - nothing to do with the freedom; keep
+        // the trinket for the stun after the bubble (A/B together with the rogue Kidney chain fix: Assa 15% -> 26% over
+        // Arms / Unholy / Frost mage / Ret / Enh, 32 duels each)
+        if (bot->getClass() == CLASS_ROGUE && Hp(bot) >= 35.0f && on >= 1 && on < 2)
+        {
+            bool allImmune = true;
+            for (Player* e : c.enemies)
+                if ((e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && !DamageImmune(e))
+                    allImmune = false;
+            if (allImmune)
+            {
+                Act(c, "hold trinket (enemy immune)");
+                return false;
+            }
+        }
         return UseMedallion(c, "cc");
     }
 

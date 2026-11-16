@@ -6,6 +6,32 @@ namespace BrainImpl
 {
     bool DispelUseful(Unit* u, bool friendly);
 
+    // an enemy shoots / casts at us or hits us (any range)
+    bool AttackedByAny(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if ((e->GetVictim() == c.bot || e->GetTarget() == c.bot->GetGUID()) && !Controlled(e) && Dist(e, c.bot) < 41.0f)
+                return true;
+        return false;
+    }
+
+    // a magic root on us: a caster can still cast; only worth a dispel with a melee in reach (we must move)
+    bool OnlyRootOrSnare(Unit* u)
+    {
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel != DISPEL_MAGIC || kv.second->IsPositive())
+                continue;
+            if (BtPvp::IsCcSpell(si) && !si->HasAura(SPELL_AURA_MOD_ROOT))
+                return false;
+            if (si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) || si->HasAura(SPELL_AURA_MOD_SILENCE) ||
+                si->HasAura(SPELL_AURA_MOD_CONFUSE) || si->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE))
+                return false;
+        }
+        return true;
+    }
+
     // v129: a 1v1 against a healer (mirror, Holy paladin, Resto shaman): mana goes to damage, not to PoM on a healthy
     // self or to dispelling every DoT (Disc mirror v128: 11.7 PoM and 8.5 self dispels per round, 23k damage vs the
     // old priest's 73k from Smite / Holy Fire; the dampened end phase went to the side that had dealt the damage, 1-15)
@@ -152,6 +178,11 @@ namespace BrainImpl
             return true;
         if (onMe && Hp(bot) < 90.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;
+        // rogue-priest fix: a ranged attacker on us - shield on cooldown like a player (Rapture refunds mana); ladder 2 Disc vs
+        // Frost mage 3-13: shields only below 80%, the Deep Freeze burst took 89 -> 51% through no absorb
+        if (!onMe && (!stealer || Hp(bot) < 92.0f) && !bot->HasAura(P_WEAKSOUL) &&
+            !bot->HasAura(Rank(c, P_SHIELD)) && AttackedByAny(c) && Cast(c, bot, P_SHIELD, "pw:shield self (attacked)"))
+            return true;
         // no fear on a unit carrying a DoT / bleed (ours: Piercing Shots, Serpent Sting): it breaks at once,
         // unless we are low and need the seconds anyway
         if (onMe && Dist(bot, onMe) <= 7.0f && !FearImmune(onMe) && !InBreakableCc(onMe) &&
@@ -188,7 +219,9 @@ namespace BrainImpl
         if (partner && Hp(low) > 25.0f && DispelUseful(partner, true) && PartnerDispelWorth(c, partner) &&
             Cast(c, partner, P_DISPEL, "dispel partner cc"))
             return true;
-        if (!Controlled(bot) && DispelUseful(bot, true) && Cast(c, bot, P_DISPEL, "dispel self"))
+        // (rogue-priest fix: a root alone only with a melee in reach - Disc vs Frost mage: 3.4 root self dispels per duel at 22 yd)
+        if (!Controlled(bot) && DispelUseful(bot, true) &&
+            (!OnlyRootOrSnare(bot) || MeleeOn(c, bot, 10.0f)) && Cast(c, bot, P_DISPEL, "dispel self"))
             return true;
         // v122: enemy DoTs on us. Dispel Magic takes 2 magic DoTs (SW:Pain, Vampiric Touch, Corruption, Immolate ...; never
         // Unstable Affliction: its dispel silences us); Abolish Disease on Devouring Plague. Disc vs Shadow was 0-16 with
@@ -197,6 +230,7 @@ namespace BrainImpl
         {
             uint32 magicDots = 0;
             bool disease = false;
+            bool dotClass = false;  // a real DoT caster (priest / warlock) put one on us
             for (auto const& kv : bot->GetAppliedAuras())
             {
                 Aura const* a = kv.second->GetBase();
@@ -207,11 +241,19 @@ namespace BrainImpl
                 if (!by || !bot->IsHostileTo(by))
                     continue;
                 if (si->Dispel == DISPEL_MAGIC && sSpellMgr->GetFirstSpellInChain(si->Id) != 30108)
+                {
                     ++magicDots;
+                    if (by->GetTypeId() == TYPEID_PLAYER && (by->getClass() == CLASS_PRIEST || by->getClass() == CLASS_WARLOCK))
+                        dotClass = true;
+                }
                 else if (si->Dispel == DISPEL_DISEASE)
                     disease = true;
             }
-            if (magicDots >= (Hp(bot) < 70.0f ? 1u : (HealerDuel(c) ? 99u : 2u)) && Cast(c, bot, P_DISPEL, "dispel dots self"))
+            uint32 needDots = Hp(bot) < 70.0f ? 1u : (HealerDuel(c) ? 99u : 2u);
+            // rogue-priest fix: one small DoT (a mage's Frostfire Bolt) is not worth a GCD + 14% base mana unless we are low
+            if (needDots == 1u && !dotClass && Hp(bot) >= 45.0f)
+                needDots = 2u;
+            if (magicDots >= needDots && Cast(c, bot, P_DISPEL, "dispel dots self"))
                 return true;
             if (disease && !bot->HasAura(552) && Hp(bot) < 90.0f && Cast(c, bot, 552, "abolish disease self"))
                 return true;

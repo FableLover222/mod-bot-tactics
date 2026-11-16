@@ -168,7 +168,9 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     uint32 const RG_WOUND_ITEMS[] = {43235, 43234, 22055, 10922, 10921, 10920, 10918};  // Wound Poison VII .. I
     uint32 const RG_CRIPPLING_ITEM = 3775;
+    uint32 const RG_DEADLY_ITEMS[] = {43233, 43232, 22054, 22053, 20844, 8985, 8984, 2893, 2892};  // Deadly Poison IX .. I
     std::unordered_map<uint64, uint32> g_rgPoisonTry;
+    std::unordered_map<uint64, uint32> g_rgFlagSince;  // bot -> ms it reached the duel flag without seeing anybody
 
     uint32 PoisonEnchantOf(Item* poison)
     {
@@ -210,20 +212,44 @@ namespace BrainImpl
         // Wound Poison as the default
         uint8 tc = t ? t->getClass() : 0;
         bool wound = tc != CLASS_ROGUE && tc != CLASS_HUNTER;
+        bool assa = AiFactory::GetPlayerSpecTab(bot) == 0;
+        // first poison of a list in the bags; the top rank is added when none is there (the bench clears the bags)
+        auto findPoison = [&](uint32 const* ids, size_t n) -> Item*
+        {
+            for (size_t i = 0; i < n; ++i)
+                if (Item* it = c.ai->FindConsumable(ids[i]))
+                    return it;
+            if (bot->GetLevel() >= 80 && bot->AddItem(ids[0], 5))
+                return c.ai->FindConsumable(ids[0]);
+            return nullptr;
+        };
+        // (A/B 2026-11-16, Assa main hand vs casters, 32 duels per cell: Wound beat Mind-numbing and Crippling - vs
+        // Shadow priest 27/32 vs 5/16 and 4/32, vs Frost mage 10/64 vs 4/32 and 3/32, Affliction 31/32 vs 30 / 29)
+        // ... but vs a hunter (no Wound by the owner rule) Crippling on the Assa main hand sticks to the kiter: 28/32 vs
+        // 47/64 with the body's poison
         if (wound)
         {
-            Item* found = nullptr;
-            for (uint32 id : RG_WOUND_ITEMS)
-                if ((found = c.ai->FindConsumable(id)))
-                    break;
-            if (!found && bot->GetLevel() >= 80 && bot->AddItem(RG_WOUND_ITEMS[0], 5))
-                found = c.ai->FindConsumable(RG_WOUND_ITEMS[0]);
-            if (found)
-                wants.push_back({EQUIPMENT_SLOT_MAINHAND, found});
+            if (Item* mh = findPoison(RG_WOUND_ITEMS, std::size(RG_WOUND_ITEMS)))
+                wants.push_back({EQUIPMENT_SLOT_MAINHAND, mh});
         }
+        else if (assa && tc == CLASS_HUNTER)
+            if (Item* mh = findPoison(&RG_CRIPPLING_ITEM, 1))
+                wants.push_back({EQUIPMENT_SLOT_MAINHAND, mh});
         // (Wound Poison first: one 3 s imbue fits before the opener, the second often does not - v145 vs Fire mage:
         // Crippling went on first in 4 of 13 rounds and the main hand kept the body's Instant Poison)
-        if (t && !IsMeleeP(t))
+        // rogue fix: Deadly Poison on the off hand. Assassination always (Envenom needs Deadly on the target; ladder 2:
+        // the off hand kept a stale Crippling Poison from an earlier caster duel in 100% of the Assa duels, 0 Envenoms
+        // vs every non-melee, 0.7 vs Ret), the other trees vs a melee (Crippling only slows a target that is on us anyway).
+        // A/B (32 duels per cell, sides swapped): Assa vs Arms 8 -> 13, vs Frost mage 3% -> 16%
+        bool deadlyOh = assa || (t && IsMeleeP(t));
+        if (deadlyOh)
+        {
+            Item* dp = findPoison(RG_DEADLY_ITEMS, std::size(RG_DEADLY_ITEMS));
+            // Assa: before the Wound Poison (one 3 s imbue fits the duel countdown)
+            if (dp)
+                wants.insert(assa ? wants.begin() : wants.end(), Want{EQUIPMENT_SLOT_OFFHAND, dp});
+        }
+        else if (t && !IsMeleeP(t))
             if (Item* cr = c.ai->FindConsumable(RG_CRIPPLING_ITEM))
                 wants.push_back({EQUIPMENT_SLOT_OFFHAND, cr});
         for (Want const& w : wants)
@@ -241,7 +267,8 @@ namespace BrainImpl
             c.ai->ImbueItem(w.poison, w.slot);
             if (Casting(bot))
             {
-                Act(c, w.slot == EQUIPMENT_SLOT_OFFHAND ? "crippling poison (off hand)" : "wound poison (main hand)");
+                Act(c, w.slot == EQUIPMENT_SLOT_MAINHAND ? (wound ? "wound poison (main hand)" : "crippling poison (main hand)")
+                   : deadlyOh ? "deadly poison (off hand)" : "crippling poison (off hand)");
                 return true;
             }
         }
@@ -267,6 +294,41 @@ namespace BrainImpl
                     MoveTo(c, g.x, g.y, g.z, "stealth to last seen");
                     return true;
                 }
+            // rogue fix: a duel against a stealthed rogue / prowling druid that we never saw - both waited at their start
+            // spots for the whole 150 s (ladder 2: rogue mirrors 10-14 draws of 16). Walk to the duel flag (the midpoint)
+            // like a player; still nobody there after 6 s: drop Stealth and fight in the open.
+            if (c.bounded)
+            {
+                uint64 key = bot->GetGUID().GetRawValue();
+                float fx = bot->GetPositionX() - c.bx, fy = bot->GetPositionY() - c.by;
+                if (fx * fx + fy * fy > 9.0f)
+                {
+                    {
+                        std::lock_guard<std::mutex> lock(g_rgLock);
+                        g_rgFlagSince.erase(key);
+                    }
+                    MoveTo(c, c.bx, c.by, bot->GetPositionZ(), "stealth to duel flag");
+                    return true;
+                }
+                bool drop = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_rgLock);
+                    uint32& since = g_rgFlagSince[key];
+                    if (!since)
+                        since = c.now;
+                    else if (c.now - since > 6000)
+                    {
+                        drop = true;
+                        since = 0;
+                    }
+                }
+                if (drop)
+                {
+                    bot->RemoveAurasByType(SPELL_AURA_MOD_STEALTH);
+                    Act(c, "unstealth (nobody at the duel flag)");
+                    return true;
+                }
+            }
             if (MovingNow(bot) && s.moving)
                 StopMove(c);
             return true;
@@ -558,8 +620,13 @@ namespace BrainImpl
                 return true;
         }
 
+        // rogue fix: a Kidney chain waiting at the end of a stun keeps its energy (ladder 2, Assa: Dismantle
+        // went out in 73-75% of the 0.5-3 s gaps between Cheap Shot and Kidney; Dismantle comes after the Kidney instead)
+        uint32 kidney = Rank(c, RG_KIDNEY);
+        bool kidneyWaits = kidney && cp >= 3 && !PhysImmune(t) && BtPvp::DrAllows(t, kidney) &&
+                           (!OnCd(bot, kidney) || bot->GetSpellCooldownDelay(kidney) < 1500);
         // Dismantle vs a weapon class out of a stun (its weapon is its damage)
-        if (inMelee && WeaponClass(t) && StunLeft(t) == 0 && !t->HasAuraType(SPELL_AURA_MOD_DISARM) && Hp(t) > 20.0f &&
+        if (inMelee && WeaponClass(t) && StunLeft(t) == 0 && !kidneyWaits && !t->HasAuraType(SPELL_AURA_MOD_DISARM) && Hp(t) > 20.0f &&
             !PhysImmune(t) && BtPvp::DrAllows(t, Rank(c, RG_DISMANTLE)) &&
             Cast(c, t, RG_DISMANTLE, "dismantle"))
             return false;  // off-GCD
