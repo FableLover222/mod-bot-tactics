@@ -13,14 +13,14 @@ namespace BrainImpl
         // a stance is always needed (prep may leave us in none / defensive): battle
         uint32 form = bot->GetShapeshiftForm();
         if (form != FORM_BATTLESTANCE && form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > 1200 &&
-            bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
+            !StanceHeld(c) && bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;
             Act(c, "battle stance");
         }
         // back to battle stance (Overpower / Charge) a while after a berserker-only spell
         if (form == FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > uint32(Pm(c, PRM_ARMS_BATTLE_BACK_MS)) &&
-            bot->GetPower(POWER_RAGE) <= uint32(Pm(c, PRM_ARMS_BATTLE_BACK_RAGE) * 10.0f) &&
+            !StanceHeld(c) && bot->GetPower(POWER_RAGE) <= uint32(Pm(c, PRM_ARMS_BATTLE_BACK_RAGE) * 10.0f) &&
             bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;

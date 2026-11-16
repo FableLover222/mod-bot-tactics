@@ -47,6 +47,7 @@ namespace BrainImpl
         Player* bot = c.bot;
         uint32 form = bot->GetShapeshiftForm();
         if (form != FORM_DEFENSIVESTANCE && c.now - c.s->lastStanceMs > (form == FORM_NONE ? 0u : 3000u) &&
+            !StanceHeld(c) &&
             bot->GetPower(POWER_RAGE) <= 250 && bot->HasSpell(W_DEFSTANCE) && bot->CastSpell(bot, W_DEFSTANCE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;

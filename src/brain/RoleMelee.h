@@ -94,8 +94,26 @@ namespace BrainImpl
         return true;
     }
 
+    // Warrior stance hold (audit 2026-11-16: brain Arms swapped ~9 times per duel, battle <-> berserker every 1.2 s: a
+    // berserker swap for Recklessness that could not go out yet (GCD), then a battle swap for an Overpower without a
+    // dodge, and again). A swap is made for one spell; the stance is held for it until it goes out or 3 s pass. A swap
+    // whose spell never went out blocks new swaps for that spell for 10 s. The Maintain hooks do not swap home while
+    // held.
+    bool StanceHeld(Ctx& c)
+    {
+        BotState& s = *c.s;
+        if (!s.stanceFor)
+            return false;
+        if (c.now < s.stanceForUntil)
+            return true;
+        s.swapBlockSpell = s.stanceFor;
+        s.swapBlockUntil = c.now + 10000;
+        s.stanceFor = 0;
+        return false;
+    }
+
     // Warrior stances: a stance-bound spell switches to a stance it allows first (battle > berserker > defensive).
-    bool StanceFor(Ctx& c, uint32 id)
+    bool StanceFor(Ctx& c, uint32 id, Unit* t = nullptr)
     {
         if (c.bot->getClass() != CLASS_WARRIOR || !id)
             return true;
@@ -113,6 +131,22 @@ namespace BrainImpl
                 return true;
         if (c.now - c.s->lastStanceMs < 1200)
             return false;
+        // the stance is held for the spell of the last swap (an interrupt may still take it), and no swap for a spell
+        // whose last swap was wasted
+        if (!si->HasEffect(SPELL_EFFECT_INTERRUPT_CAST) && StanceHeld(c) && c.s->stanceFor != id)
+            return false;
+        if (c.s->swapBlockSpell == id && c.now < c.s->swapBlockUntil)
+            return false;
+        // combo point spells (Overpower: a dodge, or Taste for Blood which lifts the need) - not lit, no swap
+        if (si->NeedsComboPoints() && !c.bot->GetComboPoints(t))
+        {
+            bool lifted = false;
+            for (AuraEffect const* eff : c.bot->GetAuraEffectsByType(SPELL_AURA_ABILITY_IGNORE_AURASTATE))
+                if (eff->IsAffectedOnSpell(si))
+                    lifted = true;
+            if (!lifted)
+                return false;
+        }
         // A swap drops rage to what Stance Mastery / Tactical Mastery keep, so no swap for a spell that could still not
         // go out after it: its caster aura state is not met (Victory Rush without Victorious - never in a duel -,
         // Overpower without a dodge) or it costs more rage than we would keep (audit 2026-11-16: brain Prot swapped to
@@ -143,7 +177,10 @@ namespace BrainImpl
             if (c.bot->CastSpell(c.bot, o.spell, false) == SPELL_CAST_OK)
             {
                 c.s->lastStanceMs = c.now;
-                Act(c, o.spell == W_BATTLE ? "battle stance" : (o.spell == W_ZERKER ? "berserker stance" : "defensive stance"));
+                c.s->stanceFor = id;
+                c.s->stanceForUntil = c.now + 3000;
+                char const* name = o.spell == W_BATTLE ? "battle" : (o.spell == W_ZERKER ? "berserker" : "defensive");
+                Act(c, std::string(name) + " stance" + " (for " + si->SpellName[0] + ")");
                 return c.bot->GetShapeshiftForm() == o.form;
             }
             return false;
@@ -170,8 +207,12 @@ namespace BrainImpl
                 if (!inR || !Los(c.bot, t))
                     return false;
             }
-            if (!StanceFor(c, id))
+            if (!StanceFor(c, id, t && t != c.bot ? t : nullptr))
                 return false;
+            bool ok = Cast(c, t, first, what);
+            if (ok && c.s->stanceFor == id)
+                c.s->stanceFor = 0;  // the spell of the last swap went out: the stance hold ends
+            return ok;
         }
         return Cast(c, t, first, what);
     }

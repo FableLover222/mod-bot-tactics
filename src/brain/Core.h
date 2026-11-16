@@ -176,6 +176,10 @@ namespace BrainImpl
         uint32 swapUntil = 0;
         uint32 noLosSince = 0;   // kill target out of LOS since (0 = in LOS)
         uint32 lastStanceMs = 0;
+        uint32 stanceFor = 0;        // warrior: spell the last stance swap was made for, until it goes out (StanceFor)
+        uint32 stanceForUntil = 0;   // ... the stance is held for it until then
+        uint32 swapBlockSpell = 0;   // ... a swap for this spell expired without the cast: no new swap for it until
+        uint32 swapBlockUntil = 0;
         uint32 lastGapMs = 0;
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;

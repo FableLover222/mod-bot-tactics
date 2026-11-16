@@ -44,6 +44,7 @@ namespace BrainImpl
         uint32 form = bot->GetShapeshiftForm();
         // home stance: berserker (from none / defensive at once, from battle 3 s after the last stance swap)
         if (form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > (form == FORM_BATTLESTANCE ? uint32(Pm(c, PRM_FURY_ZERKER_BACK_MS)) : 1200u) &&
+            !StanceHeld(c) &&
             bot->GetPower(POWER_RAGE) <= uint32(Pm(c, PRM_FURY_ZERKER_RAGE) * 10.0f) && bot->HasSpell(W_ZERKER) && bot->CastSpell(bot, W_ZERKER, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;
