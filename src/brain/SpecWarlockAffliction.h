@@ -46,9 +46,12 @@ namespace BrainImpl
         uint64 winTgt = 0;
         uint32 winCastMs = 0;
         bool hitThrough = false;
+        // warlock.fable_variant: when the opener last waited for the Succubus' Seduction
+        uint32 sedHoldMs = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
+    std::unordered_map<uint64, bool> g_lockPetTop;  // AF_PETHP: bench prep summoned the matchup demon for these warlocks
 
     LockMem& LockOf(Ctx& c)
     {
@@ -56,11 +59,113 @@ namespace BrainImpl
         return g_lockMem[c.bot->GetGUID().GetRawValue()];
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // warlock.fable_variant (Affliction only, bits; 0 = the rules before). Found in the lost duels vs Unholy DK (0/32),
+    // Protection warrior (2/32) and Discipline priest (E:\WoW\build\fable_aff.md):
+    //   AF_STAND   no kite without a gap to win (39 of 50 free seconds running vs the warrior, 0.4 UA per duel; vs the DK
+    //              0 UA / Haunt / Drain Life in 31 duels): stand and cast the whole rotation with the melee on us, a cast
+    //              is not dropped "because the melee arrives". Run only while we are free, the melee is snared and its gap
+    //              closer is down. A ready kick: UA / Haunt go anyway, Drain Life / Shadow Bolt / Fear after a fire fake
+    //              cast. Curse of Agony instead of Curse of Exhaustion. Fel Domination resummon under the melee.
+    //   AF_FEAR    Fear the melee on us (0 casts in 95 duels: "no interrupt in reach" never held) once its free break
+    //              (Berserker Rage / Lichborne - Howl of Terror baits them) is on cooldown.
+    //   AF_WINDOW  fear / coil window: instants and the circle first and on the way; the full rotation into a control that
+    //              damage does not break (Death Coil); no run into Intercept / Death Grip range.
+    //   AF_REFLECT nothing targeted into Spell Reflection (Curse of Weakness takes it off) or Anti-Magic Shell.
+    //   AF_SUSTAIN Drain Life as the filler under a melee, Shadow Ward vs DK / warlock, Death Coil at 80%, Life Tap and
+    //              the wand at the dry end (5 of 5 priest losses: 42-102 s at 0-5% mana doing nothing).
+    //   AF_CIRCLE  Demonic Circle whenever nobody is in melee reach (0.2 per DK duel before); teleport only to a circle
+    //              12+ yd from the melee.
+    //   AF_MANA    vs a lone healer: Drain Mana as the filler while the DoTs are up and it has mana.
+    //   AF_PETHP   bench only: the matchup demon the bench prep summons comes with 0-1% health (26 of 31 DK duels) and
+    //              dies to the first hit, Soul Link with it - full health at the first tick.
+    //   AF_SUCC    Seduction as control vs a melee: before the DoTs go on (opener, DoTs gone), UA / Corruption / curse
+    //              into it; the Succubus stops attacking and is not moved while she channels (Core.h PetAttack).
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32
+    {
+        AF_STAND = 1, AF_FEAR = 2, AF_WINDOW = 4, AF_REFLECT = 8, AF_SUSTAIN = 16, AF_CIRCLE = 32, AF_MANA = 64,
+        AF_PETHP = 128, AF_SUCC = 256, AF_ANY = 511,
+        L_DRAINMANA = 5138, L_COW = 702, L_SWARD = 6229, L_SHOOT = 5019, A_SPELLREFLECT = 23920, A_AMS = 48707
+    };
+
+    inline bool AffV(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_WARLOCK && c.s->tab == 0 && (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & bit) != 0;
+    }
+
+    // AF_REFLECT: a targeted spell on u comes back (Spell Reflection) or does not land (Anti-Magic Shell)
+    inline bool AffNoTarget(Unit* u) { return u->HasAura(A_SPELLREFLECT) || u->HasAura(A_AMS); }
+
+    // a gap closer of m (Intercept, Death Grip) is ready within ms
+    bool AffGapSoon(Player* m, uint32 ms)
+    {
+        for (GapCloserInfo const& g : ENEMY_GAPCLOSERS)
+            if (m->getClass() == g.cls && m->HasSpell(g.spell) && m->GetSpellCooldownDelay(g.spell) <= ms)
+                return true;
+        // (Charge is not in the table: a Protection warrior charges in combat)
+        return m->getClass() == CLASS_WARRIOR && m->HasSpell(57499) && m->HasSpell(11578) && m->GetSpellCooldownDelay(11578) <= ms;
+    }
+
+    // AF_STAND: running from m wins nothing - fight where we stand
+    bool AffStandNow(Ctx& c, Player* m)
+    {
+        if (!AffV(c, AF_STAND) || !m || m->HasAura(A_BLADESTORM))
+            return false;
+        if (Slowed(c.bot) || !Slowed(m))
+            return true;
+        return AffGapSoon(m, 3000);
+    }
+
+    // AF_STAND: a cast may start with a kick ready in reach - a short one always, a kickable one (Fear, a channel,
+    // Shadow Bolt) only after a fake cast was shown in the last 8 s
+    bool AffKickOk(Ctx& c, uint32 castMs, bool kickable)
+    {
+        if (!kickable || !KickThreat(c, castMs + 200))
+            return true;
+        LockMem& lm = LockOf(c);
+        return lm.baitMs && c.now - lm.baitMs < 8000;
+    }
+
+    // the fake cast for it: fire school, in melee too
+    bool AffBait(Ctx& c, Unit* t)
+    {
+        LockMem& lm = LockOf(c);
+        if ((lm.baitMs && c.now - lm.baitMs < 8000) || AffNoTarget(t))
+            return false;
+        if (Cast(c, t, L_IMMO, "bait cast (fake cast)"))
+        {
+            lm.baitMs = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    // AF_PETHP: see above; only a demon the bench prep summoned (LockMatchupPet instant)
+    void AffPetTopUp(Ctx& c)
+    {
+        if (!AffV(c, AF_PETHP))
+            return;
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive())
+            return;
+        {
+            std::lock_guard<std::mutex> lock(g_lockLock);
+            auto it = g_lockPetTop.find(c.bot->GetGUID().GetRawValue());
+            if (it == g_lockPetTop.end())
+                return;
+            g_lockPetTop.erase(it);
+        }
+        pet->SetFullHealth();
+        Act(c, "bench: matchup demon to full health");
+    }
+
     // Soul Link (talent 19028, 20% of our damage taken goes to the demon): needs a live demon, drops with it. true = it
     // went out. (owner 2026-11-17: the brain never cast it - the old AI's in-combat trigger is not run under the brain)
     bool LockSoulLink(Ctx& c, char const* what)
     {
         Player* bot = c.bot;
+        AffPetTopUp(c);
         Pet* pet = bot->GetPet();
         if (!bot->HasSpell(L_SOULLINK) || !pet || !pet->IsAlive() || bot->HasAura(L_SOULLINK) || bot->HasAura(LA_SOULLINK))
             return false;
@@ -153,7 +258,14 @@ namespace BrainImpl
         if (pet && pet->IsAlive() && pet->GetEntry() == entry)
             return false;
         if (instant)
-            return bot->CastSpell(bot, summon, true) == SPELL_CAST_OK;
+        {
+            if (bot->CastSpell(bot, summon, true) != SPELL_CAST_OK)
+                return false;
+            // (AF_PETHP: this demon arrives with 0-1% health - AffPetTopUp, only with the switch on)
+            std::lock_guard<std::mutex> lock(g_lockLock);
+            g_lockPetTop[bot->GetGUID().GetRawValue()] = true;
+            return true;
+        }
         if (bot->GetCurrentSpell(CURRENT_GENERIC_SPELL) || bot->isMoving())
             return false;
         if (bot->HasSpell(L_FELDOM) && !bot->HasSpellCooldown(L_FELDOM) && !bot->HasAura(L_FELDOM))
@@ -183,7 +295,8 @@ namespace BrainImpl
         bool felDom = bot->HasAura(L_FELDOM);
         bool felDomReady = !felDom && bot->HasSpell(L_FELDOM) && !bot->HasSpellCooldown(L_FELDOM);
         uint32 castMs = (felDom || felDomReady) ? 1000 : CastMsOf(c, summon);
-        if (!MageCastOk(c, castMs) || InterruptThreat(c, castMs + 200))
+        // (AF_STAND: the 0.5 s Fel Domination summon goes out under the melee too - Soul Link needs the demon)
+        if ((!MageCastOk(c, castMs) || InterruptThreat(c, castMs + 200)) && !(AffV(c, AF_STAND) && (felDom || felDomReady)))
             return false;
         if (felDomReady && bot->CastSpell(bot, L_FELDOM, false) == SPELL_CAST_OK)
             Act(c, "fel domination");
@@ -207,14 +320,25 @@ namespace BrainImpl
                     sed = id;
             if (!sed || pet->HasSpellCooldown(sed) || pet->GetCurrentSpell(CURRENT_GENERIC_SPELL))
                 return;
+            // AF_SUCC: also on the melee's way in (the opener, before our DoTs are on it), not into a reflect / AMS
+            bool const succ = AffV(c, AF_SUCC);
+            if (succ && pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                return;
             for (Player* e : c.enemies)
             {
-                if (!IsMeleeP(e) || Dist(e, bot) > 8.0f || Controlled(e) || InBreakableCc(e) || FearImmune(e) ||
+                if (!IsMeleeP(e) || Dist(e, bot) > (succ ? 30.0f : 8.0f) || Controlled(e) || InBreakableCc(e) || FearImmune(e) ||
                     BtPvp::HasDamageOverTime(e) || !BtPvp::DrAllows(e, sed) || pet->GetDistance(e) > 28.0f ||
-                    !pet->IsWithinLOSInMap(e))
+                    !pet->IsWithinLOSInMap(e) || (succ && AffNoTarget(e)))
                     continue;
                 if (pet->CastSpell(e, sed, false) == SPELL_CAST_OK)
                 {
+                    if (succ)
+                    {
+                        // her own hit broke it 17 times in 30 duels
+                        pet->AttackStop();
+                        if (pet->GetCharmInfo())
+                            pet->GetCharmInfo()->SetIsCommandAttack(false);
+                    }
                     lm.petMs = c.now;
                     Act(c, "seduction (succubus peel)");
                     return;
@@ -297,19 +421,31 @@ namespace BrainImpl
             if (!Controlled(e) && (e->GetVictim() == bot || (e->GetTarget() == bot->GetGUID() && !IsMeleeP(e))))
                 ++attackers;
         bool attacked = attackers > 0 || onMe;
+        AffPetTopUp(c);
         LockPet(c);
+        bool const stand = AffV(c, AF_STAND);
 
         // cast in flight: hold it while it lands before the melee / an interrupt; cancel otherwise (bait school stays)
         if (Spell* cs = CastingNow(bot))
         {
             int32 left = cs->GetCastTimeRemaining();
             bool bait = cs->GetSpellInfo()->GetSchoolMask() != fl.mainSchool && !BtPvp::IsCcSpell(cs->GetSpellInfo());
-            if (!bait && left > 200 && KickThreat(c, uint32(left)))
+            // AF_STAND: a short cast (UA, Haunt) or one after a shown fake cast is not dropped for a ready kick, and no
+            // cast for an arriving melee
+            bool const keepKick = stand && ((!BtPvp::IsCcSpell(cs->GetSpellInfo()) && cs->GetCastTime() <= 1600) ||
+                                            (lm.baitMs && c.now - lm.baitMs < 10000));
+            Unit* const ct = cs->m_targets.GetUnitTarget();
+            if (left > 200 && ct && ct != bot && AffV(c, AF_REFLECT) && ct->HasAura(A_SPELLREFLECT))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (spell reflection)");
+            }
+            else if (!bait && !keepKick && left > 200 && KickThreat(c, uint32(left)))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
-            else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
+            else if (stand || Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
                 return true;
             else
             {
@@ -322,7 +458,8 @@ namespace BrainImpl
         {
             // Drain Life / Drain Soul: through a melee only when we are rooted anyway; an interrupt in reach ends it
             // a kick in reach ends it (KickThreat: <= 10 yd, the kicker has the mana; a ranged silence only locks a school)
-            if (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot)))
+            // (AF_STAND: Drain Life / Drain Mana are channelled under the melee - Fel Concentration)
+            if (!stand && (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot))))
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (threat)");
@@ -335,20 +472,31 @@ namespace BrainImpl
 
         // Demonic Circle: placed early in the fight (no enemy close), teleport when a melee sticks to us snared / rooted
         uint32 dcs = Rank(c, L_DCSUM);
-        if (dcs && !bot->HasAura(LA_DCIRCLE) && !onMe && MeleeEta(c) > 3.0f && Cast(c, bot, L_DCSUM, "demonic circle: summon"))
+        // AF_CIRCLE: placed whenever nobody is in melee reach (a DK's Death Grip is "near" from the first tick: 0.2 circles
+        // per DK duel); the teleport only to a circle that is 12+ yd from the melee, and also when its gap closer is down
+        bool const vcircle = AffV(c, AF_CIRCLE);
+        if (dcs && !bot->HasAura(LA_DCIRCLE) && (vcircle ? !MeleeOn(c, bot, 6.0f) : (!onMe && MeleeEta(c) > 3.0f)) &&
+            Cast(c, bot, L_DCSUM, "demonic circle: summon"))
             return true;
-        if (onMe && bot->HasAura(LA_DCIRCLE) && (Rooted(bot) || Slowed(bot) || hp < 50.0f) && Dist(bot, onMe) <= 6.0f &&
+        bool tpNow = Rooted(bot) || Slowed(bot) || hp < 50.0f;
+        if (vcircle && onMe)
+        {
+            GameObject* circle = bot->GetGameObject(dcs);
+            tpNow = circle && circle->GetDistance(onMe) >= 12.0f && (tpNow || hp < 60.0f || !AffGapSoon(onMe, 4000));
+        }
+        if (onMe && bot->HasAura(LA_DCIRCLE) && tpNow && Dist(bot, onMe) <= 6.0f &&
             Cast(c, bot, L_DCTP, "demonic circle: teleport", true))
         {
             c.s->kiteUntil = c.now + 1500;
             return true;
         }
+        bool const vrefl = AffV(c, AF_REFLECT);
 
         // Howl of Terror: free melee next to us (fear DR, not fear-immune); instant with the talent, else castable rooted
         int howlN = 0;
         for (Player* e : c.enemies)
             if (IsMeleeP(e) && !Controlled(e) && !FearImmune(e) && !InBreakableCc(e) && Dist(bot, e) <= 9.0f &&
-                BtPvp::DrAllows(e, Rank(c, L_HOWL)))
+                BtPvp::DrAllows(e, Rank(c, L_HOWL)) && !(vrefl && e->HasAura(A_AMS)))
                 ++howlN;
         // (Demo / Destro have no instant Howl: the 1.5 s cast goes out next to the melee unless a kick can stop it - the
         // gate "melee arrives after the cast" never held with the melee already on us: 0.01 Howls per fight vs old 0.75)
@@ -373,11 +521,38 @@ namespace BrainImpl
             Cast(c, c.enemies[0], L_COIL, "death coil (caster)"))
             return true;
         // Death Coil: melee on us and we are hurt (horror + heal), or our healer's melee
-        if (onMe && hp < 70.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
+        if (onMe && hp < (AffV(c, AF_SUSTAIN) ? 80.0f : 70.0f) && !Controlled(onMe) && !InBreakableCc(onMe) &&
+            !(vrefl && AffNoTarget(onMe)) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
             Cast(c, onMe, L_COIL, "death coil (self-peel)"))
             return true;
         // Fear the melee on us (cast: only when it lands) - it is the reset of the kite
-        if (onMe && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && c.now - lm.fearMs > 2000 &&
+        if (AffV(c, AF_FEAR))
+        {
+            // AF_FEAR: "no interrupt in reach" never held next to a warrior / DK (0 Fears in 95 duels). Fear once its free
+            // break is gone (Berserker Rage / Lichborne ready: Howl of Terror baits it, a 1.5 s cast would be wasted);
+            // a ready kick gets the fake cast first.
+            bool freeBreak = false;
+            if (onMe)
+                for (uint32 id : {uint32(A_BERSERKER_RAGE), uint32(A_LICHBORNE)})
+                    if (onMe->HasSpell(id) && onMe->GetSpellCooldownDelay(id) == 0)
+                        freeBreak = true;
+            if (onMe && !freeBreak && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && !AffNoTarget(onMe) &&
+                c.now - lm.fearMs > 2000 && BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) && Hp(onMe) > 20.0f && Rank(c, L_FEAR) &&
+                Ready(c, Rank(c, L_FEAR)))
+            {
+                if (!AffKickOk(c, CastMsOf(c, L_FEAR), true))
+                {
+                    if (AffBait(c, onMe))
+                        return true;
+                }
+                else if (Cast(c, onMe, L_FEAR, "fear (melee on us)"))
+                {
+                    lm.fearMs = c.now;
+                    return true;
+                }
+            }
+        }
+        else if (onMe && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && c.now - lm.fearMs > 2000 &&
             BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) && !InterruptThreat(c, CastMsOf(c, L_FEAR) + 200) &&
             (Rooted(onMe) || Hp(onMe) > 20.0f) && Cast(c, onMe, L_FEAR, "fear (melee on us)"))
         {
@@ -606,11 +781,45 @@ namespace BrainImpl
             }
         }
         bool melee = IsMeleeP(t);
+        // AF_WINDOW: the instants and the circle first and on the way (they came only after the run to 14 yd); a control
+        // that damage does not break (Death Coil) takes the whole rotation; no run into Intercept / Death Grip range
+        bool const vwin = AffV(c, AF_WINDOW);
+        bool const stay = vwin && melee && AffGapSoon(t, uint32(std::max<int32>(0, w.endMs)) + 2000);
+        if (vwin && !AffNoTarget(t))
+        {
+            if (w.budget >= 1000000)
+            {
+                lm.hitThrough = true;
+                bool r = pl.Rotation(c, t, mana, false);
+                lm.hitThrough = false;
+                if (r)
+                {
+                    mark();
+                    return true;
+                }
+            }
+            else if (!(melee && Hp(bot) < 40.0f))
+            {
+                if (Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()) && Cast(c, t, L_CORR, "corruption (fear window)"))
+                {
+                    mark();
+                    return true;
+                }
+                if (AffV(c, AF_STAND) && !HasOurCurse(c, t) && Cast(c, t, L_COA, "curse of agony (fear window)"))
+                {
+                    mark();
+                    return true;
+                }
+            }
+            if (AffV(c, AF_CIRCLE) && Rank(c, L_DCSUM) && !bot->HasAura(LA_DCIRCLE) && d > 6.0f &&
+                Cast(c, bot, L_DCSUM, "demonic circle: summon (fear window)"))
+                return true;
+        }
         // a melee: the snare curse first (no damage), then distance while the fear lasts
         if (melee && !HasOurCurse(c, t) && Rank(c, L_COEX) && !t->HasAura(A_HOF) &&
             Cast(c, t, L_COEX, "curse of exhaustion (fear window)"))
             return true;
-        if (melee && d < 14.0f && w.endMs > 1000 && !Rooted(bot))
+        if (melee && !stay && d < 14.0f && w.endMs > 1000 && !Rooted(bot))
         {
             float x, y, z;
             if (AwayPoint(c, t, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
@@ -636,7 +845,8 @@ namespace BrainImpl
         // free time: mana for later
         if (mana < 70.0f && Hp(bot) > 60.0f && w.endMs > 1600 && Cast(c, bot, L_LIFETAP, "life tap (fear window)"))
             return true;
-        return false;
+        // (AF_WINDOW: staying out of its gap closer's range - the layer's cc window would run us out)
+        return stay;
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -645,11 +855,197 @@ namespace BrainImpl
     Kit const KIT_WARLOCK_AFF = MakeWarlockKit();
     LockFlavor const FLAVOR_AFF = {SPELL_SCHOOL_MASK_SHADOW, L_IMMO};
 
+    // AF_STAND cast gate: the old one (melee arrives after the cast, no kick in reach), or under the melee with AffKickOk
+    bool AffCast(Ctx& c, Unit* t, uint32 first, char const* what, bool kickable)
+    {
+        if (!AffV(c, AF_STAND))
+            return LockCast(c, t, first, what);
+        if (!Rank(c, first) || !Ready(c, Rank(c, first)))
+            return false;
+        uint32 const ms = CastMsOf(c, first);
+        if (!MageCastOk(c, ms) && !AffKickOk(c, ms, kickable))
+            return false;
+        if (MageToRange(c, t, first))
+            return true;
+        return Cast(c, t, first, what);
+    }
+
+    // AF_SUCC: our Succubus is about to seduce t (a melee without a DoT on it): the DoTs wait for it, at most 3 s per 20 s
+    bool AffSeduceComing(Ctx& c, Player* t)
+    {
+        if (!AffV(c, AF_SUCC) || !IsMeleeP(t))
+            return false;
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || pet->GetEntry() != PET_SUCCUBUS || !pet->HasSpell(L_SEDUCTION) ||
+            pet->HasUnitState(UNIT_STATE_CONTROLLED))
+            return false;
+        bool casting = false;
+        if (Spell* ps = pet->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            casting = ps->GetSpellInfo()->Id == L_SEDUCTION && ps->m_targets.GetUnitTarget() == t;
+        if (!casting && (pet->HasSpellCooldown(L_SEDUCTION) || BtPvp::HasDamageOverTime(t) || FearImmune(t) || AffNoTarget(t) ||
+                         Controlled(t) || !BtPvp::DrAllows(t, L_SEDUCTION) || pet->GetDistance(t) > 28.0f ||
+                         !pet->IsWithinLOSInMap(t)))
+            return false;
+        LockMem& lm = LockOf(c);
+        if (!lm.sedHoldMs || c.now - lm.sedHoldMs > 20000)
+            lm.sedHoldMs = c.now;
+        return c.now - lm.sedHoldMs < 3000;
+    }
+
+    // AF_SUCC: the enemy is in our Succubus' Seduction - the circle, then UA (its first tick comes 3 s after it lands),
+    // Corruption and Curse of Agony; the first tick ends the Seduction. false = nothing to cast (the layer's cc window
+    // makes distance / bandages).
+    bool AffSeduceWindow(Ctx& c)
+    {
+        if (!AffV(c, AF_SUCC))
+            return false;
+        Player* bot = c.bot;
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive())
+            return false;
+        Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+        Player* st = nullptr;
+        for (Player* e : c.enemies)
+            if ((c.enemies.size() == 1 || e == kill) && e->HasAura(L_SEDUCTION, pet->GetGUID()))
+                st = e;
+        if (!st || Dist(bot, st) > 34.0f || !Los(bot, st))
+            return false;
+        LockMem& lm = LockOf(c);
+        // the layer's "target in our cc" cancel keeps these casts (LockKeepCcCast)
+        lm.winTgt = st->GetGUID().GetRawValue();
+        lm.winCastMs = c.now;
+        if (CastingNow(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            return true;
+        if (AffV(c, AF_CIRCLE) && Rank(c, L_DCSUM) && !bot->HasAura(LA_DCIRCLE) &&
+            Cast(c, bot, L_DCSUM, "demonic circle: summon (seduction)"))
+            return true;
+        uint32 const ua = Rank(c, L_UA);
+        if (ua && !st->HasAura(ua, bot->GetGUID()) && LockCast(c, st, L_UA, "unstable affliction (seduction)"))
+            return true;
+        if (Rank(c, L_CORR) && !st->HasAura(Rank(c, L_CORR), bot->GetGUID()) && Cast(c, st, L_CORR, "corruption (seduction)"))
+            return true;
+        uint32 const coa = Rank(c, L_COA);
+        if (coa && !st->HasAura(coa, bot->GetGUID()) && Cast(c, st, L_COA, "curse of agony (seduction)"))
+            return true;
+        return false;
+    }
+
+    // warlock.fable_variant rotation (any bit set; each rule checks its own bit)
+    bool AffRotationV(Ctx& c, Unit* t, float mana, bool moving)
+    {
+        Player* bot = c.bot;
+        LockMem& lm = LockOf(c);
+        ObjectGuid const me = bot->GetGUID();
+        Player* tp = t->ToPlayer();
+        Player* m = MeleeOn(c, bot, 13.0f);
+        // the layer wants to run (Kite) but running wins nothing: stand, cast, hold the position between casts
+        bool const stand = moving && AffStandNow(c, m);
+        bool const mayCast = !moving || stand;
+        bool const sustain = AffV(c, AF_SUSTAIN);
+        float const hp = Hp(bot);
+        auto hold = [&]()
+        {
+            if (!stand)
+                return false;
+            if (MovingNow(bot) && c.s->moving)
+                StopMove(c);
+            return true;
+        };
+
+        // AF_REFLECT: Spell Reflection - Curse of Weakness takes the charge (on us it costs nothing); Anti-Magic Shell -
+        // nothing lands. The layer may run meanwhile.
+        if (AffV(c, AF_REFLECT) && AffNoTarget(t))
+        {
+            if (t->HasAura(A_SPELLREFLECT) && Cast(c, t, L_COW, "curse of weakness (into spell reflection)"))
+                return true;
+            if (mana < 70.0f && hp > 60.0f && Cast(c, bot, L_LIFETAP, "life tap (enemy immune)"))
+                return true;
+            return false;
+        }
+        // AF_SUCC: the Seduction first, then the DoTs (a DoT on the target and she never casts it)
+        if (tp && AffSeduceComing(c, tp))
+        {
+            if (!HasOurCurse(c, t) && Rank(c, L_COEX) && !t->HasAura(A_HOF) &&
+                Cast(c, t, L_COEX, "curse of exhaustion (seduction first)"))
+                return true;
+            return false;
+        }
+
+        // instants ---------------------------------------------------------------------------------
+        if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))
+            return true;
+        if (sustain && tp && hp < 95.0f && (tp->getClass() == CLASS_DEATH_KNIGHT || tp->getClass() == CLASS_WARLOCK) &&
+            Cast(c, bot, L_SWARD, "shadow ward"))
+            return true;
+        if (AffV(c, AF_STAND))
+        {
+            // we do not kite: Curse of Agony, not Curse of Exhaustion
+            if (Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), me) && Cast(c, t, L_CORR, "corruption"))
+                return true;
+            if (!HasOurCurse(c, t) && Cast(c, t, L_COA, "curse of agony"))
+                return true;
+        }
+        else if (LockDots(c, t, true, L_COA, "curse of agony"))
+            return true;
+
+        // casts --------------------------------------------------------------------------------------
+        if (mayCast)
+        {
+            uint32 const ua = Rank(c, L_UA);
+            if (ua && !t->HasAura(ua, me) && AffCast(c, t, L_UA, "unstable affliction", false))
+                return true;
+            if (AffCast(c, t, L_HAUNT, "haunt", false))
+                return true;
+            for (Player* e : c.enemies)
+                if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
+                    !(c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500) && LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
+                    return true;
+            bool const corrOn = !Rank(c, L_CORR) || t->HasAura(Rank(c, L_CORR), me);
+            bool const tMana = tp && tp->getPowerType() == POWER_MANA && tp->GetMaxPower(POWER_MANA) > 0;
+            // the dry end: Life Tap further down when the enemy is dry too (it cannot burst us), then Drain Life again
+            if (sustain && mana < 12.0f && hp > (tMana && ManaPct(tp) < 10.0f ? 25.0f : 45.0f) &&
+                Cast(c, bot, L_LIFETAP, "life tap (dry)"))
+                return true;
+            // a kick ready in reach: the fake cast before the casts it is kept for
+            if (AffV(c, AF_STAND) && KickThreat(c, 1800) && AffBait(c, t))
+                return true;
+            // Drain Life: the filler under a melee (guides: preferred filler), else when hurt
+            bool const wantDrain = hp < (sustain && m ? 90.0f : 70.0f) && (hp < 30.0f || corrOn);
+            if (wantDrain && AffCast(c, t, L_DRAINLIFE, "drain life", true))
+                return true;
+            // AF_MANA: a lone healer with mana left - Drain Mana is the filler (its bar is what keeps it alive)
+            if (AffV(c, AF_MANA) && tMana && c.enemies.size() == 1 && IsHealerP(tp) && ManaPct(tp) > 8.0f && corrOn &&
+                (!ua || t->HasAura(ua, me)) && hp >= 45.0f && AffCast(c, t, L_DRAINMANA, "drain mana", true))
+                return true;
+            if (AffCast(c, t, L_SB, "shadow bolt", true))
+                return true;
+            if (!AffV(c, AF_STAND) && !MageCastOk(c, CastMsOf(c, L_SB)) && LockBait(c, t, FLAVOR_AFF.baitSpell))
+                return true;
+            // out of mana and no health to tap: the wand
+            if (sustain && mana < 8.0f && !MovingNow(bot) && bot->HasSpell(L_SHOOT) &&
+                !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && bot->CastSpell(t, L_SHOOT, false) == SPELL_CAST_OK)
+            {
+                Act(c, "wand (dry)");
+                return true;
+            }
+        }
+        // nothing to do on the move: dot the other enemies
+        for (Player* e : c.enemies)
+            if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
+                LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
+                return true;
+        if (mana < 60.0f && hp > 70.0f && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
+            return true;
+        return hold();
+    }
+
     bool AffRotation(Ctx& c, Unit* t, float mana, bool moving)
     {
         Player* bot = c.bot;
         if (!t || LockNoHit(c, t) || DamageImmune(t))
             return false;
+        if (AffV(c, AF_ANY))
+            return AffRotationV(c, t, mana, moving);
         // Nightfall: instant Shadow Bolt
         if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))
             return true;
@@ -704,6 +1100,8 @@ namespace BrainImpl
     bool AffMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_AFF))
+            return true;
+        if (AffSeduceWindow(c))
             return true;
         FearWin w;
         return LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_AFF);

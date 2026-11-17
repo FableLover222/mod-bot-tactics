@@ -114,6 +114,7 @@
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
     X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
+    X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 511)   /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
     /* our own CC window, every role (CcWindow.h) */ \
     X(CC_WINDOW,                "cc.window",                    1,   0, 1)     /* bandage / heal / rebuff / position */ \
     X(CC_FINISH_HP,             "cc.finish_hp",                20,   0, 100)   /* kill through our CC below this */ \

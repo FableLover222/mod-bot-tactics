@@ -1239,6 +1239,13 @@ namespace BrainImpl
         Pet* pet = c.bot->GetPet();
         if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
             return;
+        // warlock.fable_variant AF_SUCC (256, Affliction): a Succubus casting / channelling Seduction is left alone - an
+        // attack or follow order moved it and ended the channel (17 of 30 Seductions were broken by the demon itself)
+        if (c.bot->getClass() == CLASS_WARLOCK && c.s->tab == 0 && (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 256u))
+            for (CurrentSpellTypes st : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* ps = pet->GetCurrentSpell(st))
+                    if (ps->GetSpellInfo()->Id == 6358)
+                        return;
         if (!t)
         {
             if (pet->GetVictim())
