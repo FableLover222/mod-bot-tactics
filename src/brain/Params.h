@@ -98,7 +98,7 @@
     /* unused-abilities audit 2026-11-17 (UNUSED_ABILITIES.md): 1 = cast it, 0 = the behaviour before (off until A/B) */ \
     X(ARCANE_POM,               "arcane.pom",                   0,   0, 1)     /* Presence of Mind -> instant Arcane Blast */ \
     X(ENH_FIRE_ELE,             "enh.fire_elemental",           0,   0, 1)     /* Fire Elemental Totem as burst */ \
-    X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 15)    /* MM bits (SpecHunterMM.h HF_*), 0 = off */ \
+    X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 2047)  /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
     X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \

@@ -62,6 +62,75 @@ namespace BrainImpl
         return false;
     }
 
+    // hunter.fable_variant, round 2 bits (MM only; bits 1-8 are in SpecHunterMM.h). 0 = the rules before. Found in the
+    // lost duels vs Arms / Ret / Feral (E:\WoW\build\fable_mm_round2.md):
+    //   HF_NOWASTE no Wing Clip / Concussive Shot / Frost Trap into Hand of Freedom, Bladestorm or another snare
+    //              immunity (2.4-3.1 such casts per duel), Disengage from such a melee anyway; Hunter's Mark and a
+    //              Tranquilizing Shot on a melee's enrage only when no damage shot is ready; Master's Call for a root, or
+    //              for a snare only while the melee is free and Disengage is down (it was spent on the first Hamstring).
+    //   HF_RAPID   Rapid Fire (it only speeds up Auto Shot / Steady Shot) only standing with room: no free melee within
+    //              30 yd (a slowed one at 12+, a rooted one at 8+), and never while its aura is still up (Readiness).
+    //   HF_STAND   kite cycle with hysteresis: run from a slowed melee until the gap is 18 yd (11 from a rooted one),
+    //              then stand and shoot (Auto Shot, Steady Shot) until it is back at 10; before, the hunter hovered at
+    //              8-14 yd, stopping for a tick at a time. During Deterrence it runs on to 28 yd instead of standing.
+    //   HF_BUBBLE  a melee in Divine Shield / Hand of Protection next to us: Disengage / Deterrence / run, not stand.
+    //   HF_TRAP    Scatter Shot -> Freezing Arrow on the lone melee on us (never used before), then out to max range
+    //              first, bandage second (CcWindow).
+    //   HF_STEALTH the enemy opened from stealth: Flare, then Frost Trap at our feet.
+    //   HF_DETER   Deterrence into Bladestorm, and into Berserk / Recklessness / Avenging Wrath below 70% health.
+    enum : uint32 { HF_NOWASTE = 16, HF_RAPID = 32, HF_STAND = 64, HF_BUBBLE = 128, HF_TRAP = 256, HF_STEALTH = 512,
+                    HF_DETER = 1024 };
+    inline bool HunterV2(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_HUNTER && c.s->tab == 1 && (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
+    }
+
+    // a snare cannot land on u now
+    bool SnareImmune(Unit* u)
+    {
+        if (u->HasAura(A_HOF) || u->HasAura(A_BLADESTORM) || u->HasAura(A_DIVINE_SHIELD))
+            return true;
+        for (AuraEffect const* eff : u->GetAuraEffectsByType(SPELL_AURA_MECHANIC_IMMUNITY))
+            if (eff->GetMiscValue() == MECHANIC_SNARE)
+                return true;
+        return false;
+    }
+
+    // our own damage over time on u (it would break a Scatter Shot / Freezing Trap at once)
+    bool OwnDotOn(Ctx& c, Unit* u)
+    {
+        for (AuraType at : {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_LEECH})
+            for (AuraEffect const* eff : u->GetAuraEffectsByType(at))
+                if (CcOurs(c, eff->GetCasterGUID()))
+                    return true;
+        return false;
+    }
+
+    // HF_RAPID: Rapid Fire pays only for shots fired standing
+    bool HunterRapidOk(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->HasAura(Rank(c, H_RAPID)) || MovingNow(bot))
+            return false;
+        Player* m = MeleeOn(c, bot, 30.0f);
+        if (!m)
+            return true;
+        float d = Dist(bot, m);
+        return (Rooted(m) && d >= 8.0f) || (Slowed(m) && d >= 12.0f);
+    }
+
+    // room for a cast-time shot: no melee within 15 yd; HF_STAND: or that melee is rooted / slowed far enough away
+    bool HunterCastRoom(Ctx& c)
+    {
+        Player* m = MeleeOn(c, c.bot, 15.0f);
+        if (!m)
+            return true;
+        if (!HunterV2(c, HF_STAND))
+            return false;
+        float d = Dist(c.bot, m);
+        return (Rooted(m) && d >= 7.0f) || (Slowed(m) && d >= 12.0f);
+    }
+
     void RangedTick(Ctx& c, RangedSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -171,14 +240,25 @@ namespace BrainImpl
                 s.kiteUntil = c.now + 5000;
                 return;
             }
+            // HF_DETER: Deterrence into the melee's burst, not at 35% after it
+            if (!immuneUp && k.immune && d <= 8.0f && HunterV2(c, HF_DETER) &&
+                (onMe->HasAura(A_BLADESTORM) ||
+                 (Hp(bot) < 70.0f && (onMe->HasAura(50334) || onMe->HasAura(1719) || onMe->HasAura(31884)))) &&
+                Cast(c, bot, k.immune, "deterrence (melee burst)"))
+            {
+                s.kiteUntil = c.now + 5000;
+                return;
+            }
+            // HF_NOWASTE: no snare into Hand of Freedom / Bladestorm
+            bool const noSnare = HunterV2(c, HF_NOWASTE) && SnareImmune(onMe);
             if (!immuneUp)
             {
                 // contact only to land the melee snare, then escape and kite
-                if (k.slowMelee && d <= 5.0f && !slowed && Cast(c, onMe, k.slowMelee, "wing clip"))
+                if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && Cast(c, onMe, k.slowMelee, "wing clip"))
                     return;
-                if (k.slowRanged && !slowed && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
+                if (k.slowRanged && !slowed && !noSnare && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
                     return;
-                if (k.slowAoe && d <= 5.0f && Cast(c, bot, k.slowAoe, "frost trap"))
+                if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap"))
                     return;
                 // two melee: take the second one out (short CC, then the long ground CC) and kite the first
                 if (nMelee >= 2)
@@ -192,7 +272,7 @@ namespace BrainImpl
                             return;
                     }
                 float leapFacing = 0.0f;
-                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
+                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2 || noSnare) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
                     LeapFacing(c, onMe, leapFacing))
                 {
                     if (MovingNow(bot))
@@ -207,7 +287,10 @@ namespace BrainImpl
                     }
                 }
                 // snared / chained ourselves: freedom
-                if (k.freedomSelf && Slowed(bot) && d <= 6.0f && Cast(c, bot, k.freedomSelf, "master's call self"))
+                // (HF_NOWASTE: kept for a root, or a snare while the melee is free and the escape is down)
+                if (k.freedomSelf && Slowed(bot) && d <= 6.0f &&
+                    (!HunterV2(c, HF_NOWASTE) || Rooted(bot) || (!slowed && OnCd(bot, Rank(c, k.escape)))) &&
+                    Cast(c, bot, k.freedomSelf, "master's call self"))
                     return;
             }
             // Core model (owner): always mobile. Kite and shoot on the move; melee contact is a tool (melee snare
@@ -228,6 +311,22 @@ namespace BrainImpl
         // Movement and attack mode by state -----------------------------------------------------------
         // Kite / MeleeContact need the melee; a state kept from an earlier tick (peel / immune branches) without it
         // falls back to ranged (v68 crash: onMe null in Kite).
+        // HF_STAND: the kite goes on beyond the 8 yd of "on me" - from a slowed melee until the gap is open, and for the
+        // whole Deterrence
+        bool const v2stand = HunterV2(c, HF_STAND);
+        if (v2stand && !onMe && !onHealer && !Rooted(bot))
+        {
+            bool const det = k.immune && bot->HasAura(Rank(c, k.immune));
+            if (s.kiteRun || det)
+                if (Player* ch = MeleeOn(c, bot, det ? 28.0f : 19.0f))
+                    if (!PhysImmune(ch) && (det || Slowed(ch)))
+                    {
+                        onMe = ch;
+                        SetState(c, St::Kite);
+                    }
+        }
+        if (!onMe)
+            s.kiteRun = false;
         if (!onMe && (s.st == St::Kite || s.st == St::MeleeContact))
             SetState(c, tgt ? St::Ranged : St::Approach);
         switch (s.st)
@@ -250,7 +349,17 @@ namespace BrainImpl
             {
                 float d = Dist(bot, onMe);
                 bool meleeFree = !Slowed(onMe) && !Controlled(onMe);
-                if (d < 10.0f || c.now < s.kiteUntil || (meleeFree && d < 14.0f))
+                bool run = d < 10.0f || c.now < s.kiteUntil || (meleeFree && d < 14.0f);
+                if (v2stand)
+                {
+                    // run phase until the gap is open, then stand and shoot until the melee is back at 10 yd
+                    if (run)
+                        s.kiteRun = true;
+                    else if (meleeFree || d >= (Rooted(onMe) ? 11.0f : 18.0f))
+                        s.kiteRun = false;
+                    run = run || s.kiteRun || (immuneUp && d < 28.0f);
+                }
+                if (run)
                 {
                     float x, y, z;
                     Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
@@ -289,6 +398,67 @@ namespace BrainImpl
 
         if (!tgt)
         {
+            // HF_STEALTH: the enemy went into stealth for its opener - Flare, then Frost Trap at our feet
+            if (c.enemies.empty() && !casting && HunterV2(c, HF_STEALTH))
+                for (Ctx::Ghost const& g : c.hidden)
+                {
+                    if (!g.p->IsAlive() || g.age > 12000 || !g.p->HasStealthAura())
+                        continue;
+                    uint32 const flare = Rank(c, 1543);
+                    if (flare && Ready(c, flare) &&
+                        bot->CastSpell(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), flare, false) == SPELL_CAST_OK)
+                    {
+                        Act(c, "flare (stealth opener)");
+                        return;
+                    }
+                    if (k.slowAoe && Cast(c, bot, k.slowAoe, "frost trap (stealth opener)"))
+                        return;
+                    break;
+                }
+            // HF_BUBBLE: a melee in Divine Shield / Hand of Protection near us - get away from it instead of standing
+            if (HunterV2(c, HF_BUBBLE))
+                for (Player* e : c.enemies)
+                {
+                    float const de = Dist(bot, e);
+                    if (!IsMeleeP(e) || !PhysImmune(e) || Controlled(e) || de > 24.0f)
+                        continue;
+                    if (sp.ArmAttack)
+                        sp.ArmAttack(c, nullptr);
+                    PetAttack(c, nullptr);
+                    float lf = 0.0f, x, y, z;
+                    if (k.escape && de <= 7.0f && !Rooted(bot) && !casting && Ready(c, Rank(c, k.escape)) && LeapFacing(c, e, lf))
+                    {
+                        if (MovingNow(bot))
+                            StopMove(c);
+                        bot->SetOrientation(lf);
+                        bot->SetFacingTo(lf);
+                        if (Cast(c, bot, k.escape, "disengage (enemy immune)"))
+                            return;
+                    }
+                    if (k.immune && de <= 8.0f && Hp(bot) < 60.0f && !bot->HasAura(Rank(c, k.immune)) &&
+                        Cast(c, bot, k.immune, "deterrence (enemy immune)"))
+                        return;
+                    if (k.freedomSelf && Slowed(bot) && de <= 10.0f && Cast(c, bot, k.freedomSelf, "master's call (enemy immune)"))
+                        return;
+                    if (AwayPoint(c, e, 8.0f, nullptr, x, y, z))
+                    {
+                        MoveTo(c, x, y, z, "kite (enemy immune)");
+                        return;
+                    }
+                }
+            // HF_TRAP: our Scatter Shot / Freezing Trap on a melee - out to max range first
+            if (HunterV2(c, HF_TRAP) && !casting && !Rooted(bot))
+            {
+                CcWin w;
+                float x, y, z;
+                if (OurCcWindow(c, w) && IsMeleeP(w.t) && w.endMs > 1200 && Dist(bot, w.t) < 26.0f &&
+                    AwayPoint(c, w.t, 9.0f, nullptr, x, y, z))
+                {
+                    PetAttack(c, nullptr);
+                    MoveTo(c, x, y, z, "cc window: to max range");
+                    return;
+                }
+            }
             // our own CC on the enemy: bandage / heal / rebuff / distance instead of standing (CcWindow.h)
             if (CcWindowTick(c, false))
             {
@@ -358,7 +528,7 @@ namespace BrainImpl
         // Offensive rotation (GCD) ------------------------------------------------------------------
         bool pressured = onMe != nullptr;
         // guide: burst early (it makes a warrior burn Shield Block / Wall), whenever we have space
-        if (!pressured && !Rooted(bot))
+        if (!pressured && !Rooted(bot) && (!HunterV2(c, HF_RAPID) || HunterRapidOk(c)))
             for (uint32 b : k.burst)
                 if (b && Cast(c, bot, b, "rapid fire"))
                     return;

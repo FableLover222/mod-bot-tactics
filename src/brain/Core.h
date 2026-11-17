@@ -171,6 +171,7 @@ namespace BrainImpl
         uint32 deadZoneSince = 0;  // melee: first ms snared out of reach of a kiting ranged target (0 = not)
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
+        bool kiteRun = false;    // hunter.fable_variant HF_STAND: run phase of the kite cycle (gap not open yet)
         // melee
         ObjectGuid swapTo;       // local target override (unreachable kill target / healer CC swap)
         uint32 swapUntil = 0;

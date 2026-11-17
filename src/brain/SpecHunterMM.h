@@ -78,13 +78,17 @@ namespace BrainImpl
         if (Pet* pet = bot->GetPet())
             if (pet->IsAlive() && pet->GetDistance(t) < 8.0f && Cast(c, bot, H_KILLCMD, "kill command"))
                 return true;
+        // round 2 (HF_NOWASTE): Hunter's Mark, and a Tranquilizing Shot on a melee (its enrage), only once no damage
+        // shot is ready - the first GCD of every duel went to the Mark, 2.3 per duel to a warrior's enrages
+        bool const late = HunterV2(c, HF_NOWASTE);
         // v133: Hunter's Mark on the target (+ranged AP; old AI 1.9 per world round vs Frost mage, brain 0.2)
         if (uint32 hm = Rank(c, 1130))
-            if (!t->HasAura(hm) && Cast(c, t, 1130, "hunter's mark"))
+            if (!late && !t->HasAura(hm) && Cast(c, t, 1130, "hunter's mark"))
                 return true;
         // v115: Tranquilizing Shot - Ice Barrier / Icy Veins / PI / HoF / BoP ... and enrages
         for (Player* e : c.enemies)
-            if (!InBreakableCc(e) && Dist(bot, e) < 35.0f && TranqUseful(e) && Cast(c, e, H_TRANQ, "tranquilizing shot"))
+            if (!(late && IsMeleeP(e)) && !InBreakableCc(e) && Dist(bot, e) < 35.0f && TranqUseful(e) &&
+                Cast(c, e, H_TRANQ, "tranquilizing shot"))
                 return true;
         // Scatter the enemy healer while the kill target is low (healer CC), never our kill target
         for (Player* e : c.enemies)
@@ -111,10 +115,20 @@ namespace BrainImpl
             return true;
         if (Cast(c, t, H_ARCANE, kiting ? "arcane shot (moving)" : "arcane shot"))
             return true;
+        if (late)
+        {
+            if (uint32 hm = Rank(c, 1130))
+                if (!t->HasAura(hm) && Cast(c, t, 1130, "hunter's mark"))
+                    return true;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !InBreakableCc(e) && Dist(bot, e) < 35.0f && TranqUseful(e) &&
+                    Cast(c, e, H_TRANQ, "tranquilizing shot"))
+                    return true;
+        }
         // variant: no instant left for this GCD
         if (kiting)
             return HunterFv(c, HF_TSA) && HunterTrueshot(c);
-        if (HunterFv(c, HF_STEADY) && !Casting(bot) && !MovingNow(bot) && !MeleeOn(c, bot, 15.0f))
+        if (HunterFv(c, HF_STEADY) && !Casting(bot) && !MovingNow(bot) && HunterCastRoom(c))
         {
             // a big instant back within a moment: wait for it instead of locking it out behind a cast
             for (uint32 first : {uint32(H_CHIMERA), uint32(H_AIMED)})
@@ -183,6 +197,22 @@ namespace BrainImpl
              Hp(bot) < 25.0f) &&
             Cast(c, bot, H_DETER, "deterrence (spells)", true))
             return true;
+        // round 2 (HF_TRAP): Scatter Shot -> Freezing Arrow on the lone melee on us. Not with our bleed on it (Piercing
+        // Shots would break both at once), not into Bladestorm, and only with the trap ready to follow.
+        if (HunterV2(c, HF_TRAP) && c.enemies.size() == 1 && IsMeleeP(c.enemies[0]))
+        {
+            Player* e = c.enemies[0];
+            if (Aura* sc = e->GetAura(Rank(c, H_SCATTER), bot->GetGUID()))
+            {
+                if (sc->GetDuration() > 500 && !OwnDotOn(c, e) &&
+                    CastAt(c, e, H_FREEZEARROW, "freezing arrow (melee, after scatter)"))
+                    return true;
+            }
+            else if (onMe == e && Dist(bot, e) <= 10.0f && !Casting(bot) && !InBreakableCc(e) && !OwnDotOn(c, e) &&
+                     !e->HasAura(A_BLADESTORM) && !DamageImmune(e) && Rank(c, H_FREEZEARROW) &&
+                     !OnCd(bot, Rank(c, H_FREEZEARROW)) && Cast(c, e, H_SCATTER, "scatter (melee on us, trap next)"))
+                return true;
+        }
         // Frost Nova / root: free ourselves when it keeps us in the dead zone or out of range / LOS of the target
         if (Rooted(bot) && !onMe && tgt && (Dist(bot, tgt) < 8.0f || Dist(bot, tgt) > 35.0f || !Los(bot, tgt)) &&
             Cast(c, bot, H_MASTERSCALL, "master's call (root)", true))
