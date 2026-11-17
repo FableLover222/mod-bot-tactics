@@ -35,6 +35,7 @@
     X(CORE_POTION_HP_ANY,       "core.potion_hp_any",          25,   0, 100)   /* heal item always */ \
     X(CORE_NAARU_HP,            "core.naaru_hp",               65,   0, 100) \
     X(CORE_STONEFORM_HP,        "core.stoneform_hp",           60,   0, 100) \
+    X(CORE_STEALTH_BLIND,       "core.stealth_blind",           0,   0, 1)     /* bench handicap: a stealthed duel opponent is never detected (it gets its opener) */ \
     /* melee role layer (RoleMelee.h) */ \
     X(MELEE_UNATTACKED_HP,      "melee.unattacked_hp",         30,   0, 100)   /* survival also when not attacked */ \
     X(MELEE_IMMUNE_HP,          "melee.immune_hp",             35,   0, 100) \
@@ -101,7 +102,7 @@
     /* unused-abilities audit 2026-11-17 (UNUSED_ABILITIES.md): 1 = cast it, 0 = the behaviour before (off until A/B) */ \
     X(ARCANE_POM,               "arcane.pom",                   0,   0, 1)     /* Presence of Mind -> instant Arcane Blast */ \
     X(ENH_FIRE_ELE,             "enh.fire_elemental",           0,   0, 1)     /* Fire Elemental Totem as burst */ \
-    X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 2047)  /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
+    X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 65535) /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
     X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \
@@ -116,8 +117,9 @@
     /* mage layer (SpecMageFrost.h MageReflexes) */ \
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
     X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \
+    X(MAGE_FABLE_VARIANT,       "mage.fable_variant",           0,   0, 65535) /* mage bits (SpecMageFrost.h MF_*), 0 = off */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
-    X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 511)   /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
+    X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 65535) /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
     /* our own CC window, every role (CcWindow.h) */ \
     X(CC_WINDOW,                "cc.window",                    1,   0, 1)     /* bandage / heal / rebuff / position */ \
     X(CC_FINISH_HP,             "cc.finish_hp",                20,   0, 100)   /* kill through our CC below this */ \

@@ -73,6 +73,7 @@ namespace PvpLoadout
         bool triggerBg = true;       // BotTactics.PvpLoadout.Trigger.BG
         bool triggerArena = true;    // BotTactics.PvpLoadout.Trigger.Arena
         bool triggerWarband = true;  // BotTactics.PvpLoadout.Trigger.Warband
+        bool triggerGate = false;    // BotTactics.PvpLoadout.Trigger.Gate: gate-duel crowd bots (GateDuels.cpp)
         bool bench = true;           // BotTactics.PvpLoadout.Bench: bench lanes get the PvP premade of their tree
         uint32 worldPct = 0;         // BotTactics.PvpLoadout.WorldPvpPct
         bool altBots = false;        // BotTactics.PvpLoadout.ApplyToAltBots
@@ -103,6 +104,7 @@ namespace PvpLoadout
         c.triggerBg = sConfigMgr->GetOption<bool>(p + "Trigger.BG", true);
         c.triggerArena = sConfigMgr->GetOption<bool>(p + "Trigger.Arena", true);
         c.triggerWarband = sConfigMgr->GetOption<bool>(p + "Trigger.Warband", true);
+        c.triggerGate = sConfigMgr->GetOption<bool>(p + "Trigger.Gate", false);
         c.bench = sConfigMgr->GetOption<bool>(p + "Bench", true);
         c.worldPct = std::min<uint32>(sConfigMgr->GetOption<uint32>(p + "WorldPvpPct", 0), 100);
         c.altBots = sConfigMgr->GetOption<bool>(p + "ApplyToAltBots", false);
@@ -147,6 +149,15 @@ namespace PvpLoadout
 
     // War-band membership (set by WarBands.cpp; world thread).
     inline std::function<bool(ObjectGuid)>& WarbandMember()
+    {
+        static std::function<bool(ObjectGuid)> f;
+        return f;
+    }
+
+    // Gate-duel crowd membership (set by GateDuels.cpp; thread-safe there). Night 2026-11-18: gate bots dueled with their
+    // PvE talents and glyphs (bench, same brain: Frost mage vs Assassination rogue 15-1 with the PvP premade, 4-12 with
+    // the PvE one; a PvE Affliction build has no Soul Link at all).
+    inline std::function<bool(ObjectGuid)>& GateMember()
     {
         static std::function<bool(ObjectGuid)> f;
         return f;
@@ -305,6 +316,8 @@ namespace PvpLoadout
         }
         if (c.triggerWarband && WarbandMember() && WarbandMember()(bot->GetGUID()))
             return "warband";
+        if (c.triggerGate && GateMember() && GateMember()(bot->GetGUID()))
+            return "gate duel";
         if (Designated(bot))
             return "world pvp";
         return nullptr;

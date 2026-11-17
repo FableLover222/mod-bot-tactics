@@ -86,12 +86,29 @@ namespace BrainImpl
     {
         AF_STAND = 1, AF_FEAR = 2, AF_WINDOW = 4, AF_REFLECT = 8, AF_SUSTAIN = 16, AF_CIRCLE = 32, AF_MANA = 64,
         AF_PETHP = 128, AF_SUCC = 256, AF_ANY = 511,
+        // night round 2026-11-18 (E:\WoW\build\fable_ranged_rogue.md):
+        //   AF_DOTS  our own CC window (Howl / Fear / Death Coil) is used for the DoTs first: Corruption, the curse (Agony
+        //            on a stealth class), Unstable Affliction, Haunt - then distance / bandage. Curse of Agony instead of
+        //            Curse of Exhaustion on a rogue / cat (a ticking DoT breaks Vanish / Prowl).
+        //   AF_HOLD  snared ourselves with a melee on us: the run wins nothing - stand, DoTs and Drain Life through it.
+        AF_DOTS = 512, AF_HOLD = 1024,
         L_DRAINMANA = 5138, L_COW = 702, L_SWARD = 6229, L_SHOOT = 5019, A_SPELLREFLECT = 23920, A_AMS = 48707
     };
 
+    // AF_DOTS: a class that restealths (Vanish, Prowl) unless something ticks on it
+    inline bool AffStealthClass(Unit* u) { return u->getClass() == CLASS_ROGUE || u->getClass() == CLASS_DRUID; }
+
     inline bool AffV(Ctx& c, uint32 bit)
     {
-        return c.bot->getClass() == CLASS_WARLOCK && c.s->tab == 0 && (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & bit) != 0;
+        if (c.bot->getClass() != CLASS_WARLOCK || c.s->tab != 0)
+            return false;
+        uint32 const v = uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT));
+        if ((v & bit) != 0)
+            return true;
+        // AF_HOLD = AF_STAND, but only against a rogue or a death knight (the stand lost to warriors: 0-32 vs 5-27)
+        if (bit == AF_STAND && (v & AF_HOLD) && c.enemies.size() == 1)
+            return c.enemies[0]->getClass() == CLASS_ROGUE || c.enemies[0]->getClass() == CLASS_DEATH_KNIGHT;
+        return false;
     }
 
     // AF_REFLECT: a targeted spell on u comes back (Spell Reflection) or does not land (Anti-Magic Shell)
@@ -212,7 +229,8 @@ namespace BrainImpl
         if (!HasOurCurse(c, t))
         {
             Player* tp = t->ToPlayer();
-            if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && Cast(c, t, L_COEX, "curse of exhaustion"))
+            if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(AffV(c, AF_DOTS) && AffStealthClass(t)) &&
+                Cast(c, t, L_COEX, "curse of exhaustion"))
                 return true;
             if (Cast(c, t, curse, tag))
                 return true;
@@ -475,7 +493,15 @@ namespace BrainImpl
         // AF_CIRCLE: placed whenever nobody is in melee reach (a DK's Death Grip is "near" from the first tick: 0.2 circles
         // per DK duel); the teleport only to a circle that is 12+ yd from the melee, and also when its gap closer is down
         bool const vcircle = AffV(c, AF_CIRCLE);
-        if (dcs && !bot->HasAura(LA_DCIRCLE) && (vcircle ? (!MeleeOn(c, bot, 6.0f) && (!tgt || !Rank(c, L_CORR) || tgt->HasAura(Rank(c, L_CORR), bot->GetGUID())))
+        // (AF_DOTS: the circle costs a GCD - not while an enemy in reach has no Corruption of ours: in a 4 s Howl of Terror the
+        // circle went first and the first DoT came 2.8 s into the window)
+        bool dotsFirst = false;
+        if (AffV(c, AF_DOTS) && Rank(c, L_CORR))
+            for (Player* e : c.enemies)
+                if (!DamageImmune(e) && !e->HasAura(A_CLOAK) && !AffNoTarget(e) && Dist(bot, e) < 34.0f && Los(bot, e) &&
+                    !e->HasAura(Rank(c, L_CORR), bot->GetGUID()))
+                    dotsFirst = true;
+        if (dcs && !dotsFirst && !bot->HasAura(LA_DCIRCLE) && (vcircle ? (!MeleeOn(c, bot, 6.0f) && (!tgt || !Rank(c, L_CORR) || tgt->HasAura(Rank(c, L_CORR), bot->GetGUID())))
                      : (!onMe && MeleeEta(c) > 3.0f)) &&
             Cast(c, bot, L_DCSUM, "demonic circle: summon"))
             return true;
@@ -492,12 +518,19 @@ namespace BrainImpl
             return true;
         }
         bool const vrefl = AffV(c, AF_REFLECT);
+        // AF_DOTS: nothing into Cloak of Shadows (Corruption + Curse of Agony went into it right after a Death Coil), and on a
+        // rogue / cat without our Corruption the DoT goes on before the control - Howl of Terror was trinketed and the clean
+        // rogue Vanished into the next Cheap Shot
+        bool const vdots = AffV(c, AF_DOTS);
+        if (vdots && onMe && AffStealthClass(onMe) && hp > 30.0f && !onMe->HasAura(A_CLOAK) && !InBreakableCc(onMe) && !Controlled(onMe) &&
+            Rank(c, L_CORR) && !onMe->HasAura(Rank(c, L_CORR), bot->GetGUID()) && Cast(c, onMe, L_CORR, "corruption (before the control)"))
+            return true;
 
         // Howl of Terror: free melee next to us (fear DR, not fear-immune); instant with the talent, else castable rooted
         int howlN = 0;
         for (Player* e : c.enemies)
             if (IsMeleeP(e) && !Controlled(e) && !FearImmune(e) && !InBreakableCc(e) && Dist(bot, e) <= 9.0f &&
-                BtPvp::DrAllows(e, Rank(c, L_HOWL)) && !(vrefl && e->HasAura(A_AMS)))
+                BtPvp::DrAllows(e, Rank(c, L_HOWL)) && !(vrefl && e->HasAura(A_AMS)) && !(vdots && e->HasAura(A_CLOAK)))
                 ++howlN;
         // (Demo / Destro have no instant Howl: the 1.5 s cast goes out next to the melee unless a kick can stop it - the
         // gate "melee arrives after the cast" never held with the melee already on us: 0.01 Howls per fight vs old 0.75)
@@ -523,7 +556,7 @@ namespace BrainImpl
             return true;
         // Death Coil: melee on us and we are hurt (horror + heal), or our healer's melee
         if (onMe && hp < (AffV(c, AF_SUSTAIN) ? 80.0f : 70.0f) && !Controlled(onMe) && !InBreakableCc(onMe) &&
-            !(vrefl && AffNoTarget(onMe)) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
+            !(vrefl && AffNoTarget(onMe)) && !(vdots && onMe->HasAura(A_CLOAK)) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
             Cast(c, onMe, L_COIL, "death coil (self-peel)"))
             return true;
         // Fear the melee on us (cast: only when it lands) - it is the reset of the kite
@@ -538,6 +571,7 @@ namespace BrainImpl
                     if (onMe->HasSpell(id) && onMe->GetSpellCooldownDelay(id) == 0)
                         freeBreak = true;
             if (onMe && !freeBreak && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && !AffNoTarget(onMe) &&
+                !(vdots && onMe->HasAura(A_CLOAK)) &&
                 c.now - lm.fearMs > 2000 && BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) && Hp(onMe) > 20.0f && Rank(c, L_FEAR) &&
                 Ready(c, Rank(c, L_FEAR)))
             {
@@ -782,6 +816,43 @@ namespace BrainImpl
             }
         }
         bool melee = IsMeleeP(t);
+        // AF_DOTS: the window is for the DoTs first - Corruption, the curse, Unstable Affliction, Haunt - and only then for
+        // distance / a bandage. Before: Howl of Terror on a rogue at 98% -> "make distance" -> bandage, first Corruption
+        // 4.4 s later after the fear had ended, 0.2 UA per duel; the un-dotted rogue Vanished into a second Cheap Shot.
+        if (AffV(c, AF_DOTS) && !AffNoTarget(t) && !t->HasAura(A_CLOAK))
+        {
+            if (Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()) && Cast(c, t, L_CORR, "corruption (cc window, dots first)"))
+            {
+                mark();
+                return true;
+            }
+            if (!HasOurCurse(c, t) && Cast(c, t, AffStealthClass(t) || !Rank(c, L_COEX) ? L_COA : L_COEX, "curse (cc window, dots first)"))
+            {
+                mark();
+                return true;
+            }
+            uint32 const ua = Rank(c, L_UA);
+            if (ua && !t->HasAura(ua, bot->GetGUID()) && w.leftMs > int32(CastMsOf(c, L_UA)) + 300 && Ready(c, ua))
+            {
+                if (MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                if (Cast(c, t, L_UA, "unstable affliction (cc window, dots first)"))
+                {
+                    mark();
+                    return true;
+                }
+            }
+            if (Rank(c, L_HAUNT) && Ready(c, Rank(c, L_HAUNT)) && w.leftMs > int32(CastMsOf(c, L_HAUNT)) + 300)
+            {
+                if (MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                if (Cast(c, t, L_HAUNT, "haunt (cc window, dots first)"))
+                {
+                    mark();
+                    return true;
+                }
+            }
+        }
         // AF_WINDOW: the instants and the circle first and on the way (they came only after the run to 14 yd); a control
         // that damage does not break (Death Coil) takes the whole rotation; no run into Intercept / Death Grip range
         bool const vwin = AffV(c, AF_WINDOW);
@@ -916,7 +987,7 @@ namespace BrainImpl
         lm.winCastMs = c.now;
         if (CastingNow(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             return true;
-        if (AffV(c, AF_CIRCLE) && Rank(c, L_DCSUM) && !bot->HasAura(LA_DCIRCLE) &&
+        if (AffV(c, AF_CIRCLE) && !AffV(c, AF_DOTS) && Rank(c, L_DCSUM) && !bot->HasAura(LA_DCIRCLE) &&
             Cast(c, bot, L_DCSUM, "demonic circle: summon (seduction)"))
             return true;
         uint32 const ua = Rank(c, L_UA);
@@ -1045,7 +1116,10 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!t || LockNoHit(c, t) || DamageImmune(t))
             return false;
-        if (AffV(c, AF_ANY))
+        // AF_DOTS: Cloak of Shadows - nothing lands for 5 s (the layer keeps moving / the cc window bandages)
+        if (AffV(c, AF_DOTS) && t->HasAura(A_CLOAK))
+            return mana < 70.0f && Hp(bot) > 60.0f && Cast(c, bot, L_LIFETAP, "life tap (enemy cloaked)");
+        if (AffV(c, AF_ANY) || AffV(c, AF_STAND))
             return AffRotationV(c, t, mana, moving);
         // Nightfall: instant Shadow Bolt
         if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))

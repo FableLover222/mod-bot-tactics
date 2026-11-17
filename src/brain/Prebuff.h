@@ -50,7 +50,10 @@ namespace BrainImpl
                 }
                 if (PreAura(c, M_BARRIER, "prebuff ice barrier"))
                     return true;
-                if (tab == 2 && !WaterElemental(bot) && Cast(c, bot, M_ELEMENTAL, "prebuff water elemental"))
+                // (mage.fable_variant MF_PET: the glyphed permanent elemental counts; the countdown Ctx has no param row)
+                bool const permPet = (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_MAGE, tab)[PRM_MAGE_FABLE_VARIANT].load(
+                                         std::memory_order_relaxed)) & 1u) != 0;
+                if (tab == 2 && !WaterElemental(bot, permPet) && Cast(c, bot, M_ELEMENTAL, "prebuff water elemental"))
                     return true;
                 if (!bot->HasAuraType(SPELL_AURA_SCHOOL_ABSORB) && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD) &&
                     Cast(c, bot, 1463, "prebuff mana shield"))

@@ -48,6 +48,11 @@ namespace BrainImpl
         uint32 evocMs = 0;
         uint32 stealMs = 0;
         uint32 summonMs = 0;
+        // mage.fable_variant MF_STEALTH: Arcane Explosion pulses of this stealth episode
+        uint32 aeMs = 0;
+        uint32 aeN = 0;
+        uint32 stealthMs = 0;  // when this stealth episode began
+        uint32 petMs = 0;  // MF_PET: last attack order to the elemental
     };
     std::mutex g_mageLock;
     std::unordered_map<uint64, MageMem> g_mage;
@@ -63,16 +68,49 @@ namespace BrainImpl
 
     // Our Water Elemental (entry 510): a minion, not the Player::GetPet() pet - GetPet() is null for it, so the old check
     // re-summoned over a living one and burned Cold Snap at 10 s (casters18 mirror: 18 Waterbolts per duel vs 37)
-    Creature* WaterElemental(Player* bot)
+    // perm (mage.fable_variant MF_PET): also the permanent elemental of Glyph of Eternal Water (entry 37994, a real pet
+    // without Freeze). The PvE frost premade carries that glyph; the brain did not know the entry, cast Summon Water
+    // Elemental over the living pet at the start of every fight and Cold Snap 10 s later to do it again.
+    Creature* WaterElemental(Player* bot, bool perm = false)
     {
         if (Pet* p = bot->GetPet())
-            if (p->IsAlive() && p->GetEntry() == 510)
+            if (p->IsAlive() && (p->GetEntry() == 510 || (perm && p->GetEntry() == 37994)))
                 return p;
         for (Unit* u : bot->m_Controlled)
-            if (u && u->IsAlive() && u->GetEntry() == 510 && u->ToCreature())
+            if (u && u->IsAlive() && (u->GetEntry() == 510 || (perm && u->GetEntry() == 37994)) && u->ToCreature())
                 return u->ToCreature();
         return nullptr;
     }
+
+    // ------------------------------------------------------------------------------------------------
+    // mage.fable_variant (bits; 0 = the rules before). Night round 2026-11-18, E:\WoW\build\fable_ranged_rogue.md:
+    //   MF_PET     Water Elemental: the glyphed permanent one counts as ours; it is sent at the damage target every
+    //              tick (a guardian only follows its own aggro); Freeze is used on the damage target at range (8 s of
+    //              shatter casts), not only as a peel after Frost Nova; the summon also goes out under a melee.
+    //   MF_BLOCK   Ice Block in time: below 30% when attacked (was 22%), below 40% with a free melee on us and Frost
+    //              Nova and Blink both down; left once Frost Nova is ready again instead of sitting it out.
+    //   MF_IMMUNE  nothing targeted into Cloak of Shadows / Anti-Magic Shell (the casts were resisted), no Frost Nova /
+    //              Deep Freeze into them; one Ice Lance takes a Spell Reflection off.
+    //   MF_STEALTH the enemy is in stealth (duel start, Vanish): Ice Barrier up, Frost Nova at once when it vanished
+    //              next to us, then Arcane Explosion pulses while it can be within 10 yd (AoE breaks stealth).
+    // ------------------------------------------------------------------------------------------------
+    //   MF_WINDOW  our own control is a cast window: a stunned target next to us (Deep Freeze) gets Frostbolts at once
+    //              instead of a walk "out of the dead zone" (RoleRanged.h); snared next to a melee we rooted, Blink out of
+    //              its reach instead of crawling.
+    //   MF_CAST    Frostbolts instead of a kite that only has Ice Lance (vs Ret: 71 kite moves, 1.75 Frostbolts, 7 wand
+    //              shots per duel - out of mana). A cast with <= 1.2 s left is not dropped because "the melee arrives"
+    //              (only a ready kick cancels it); and with a free melee on us that we cannot leave - it has Hand of
+    //              Freedom, we are snared, or Frost Nova and Blink are both down - and no kick ready in its reach, the mage
+    //              stands and casts (Ice Barrier takes the pushback).
+    enum : uint32 { MF_PET = 1, MF_BLOCK = 2, MF_IMMUNE = 4, MF_STEALTH = 8, MF_WINDOW = 16, MF_CAST = 32, M_AEXPLOSION = 1449 };
+    inline bool MageFv(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & bit) != 0;
+    }
+
+    // MF_IMMUNE: a targeted spell does not land on u now (Cloak of Shadows, Anti-Magic Shell) or comes back (Spell
+    // Reflection)
+    inline bool MageSpellWall(Unit* u) { return u->HasAura(31224) || u->HasAura(48707) || u->HasAura(23920); }
 
     MageMem& MageOf(Ctx& c)
     {
@@ -201,6 +239,20 @@ namespace BrainImpl
             return 1;
         }
         return 0;
+    }
+
+    // MF_CAST: stand and cast under the melee on us (see the enum)
+    bool MageTurret(Ctx& c)
+    {
+        if (!MageFv(c, MF_CAST))
+            return false;
+        Player* bot = c.bot;
+        Player* on = MeleeOn(c, bot, 8.0f);
+        if (!on || Rooted(on) || Hp(bot) < 30.0f || PhysImmune(on))
+            return false;
+        if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200))
+            return false;
+        return on->HasAura(A_HOF) || Slowed(bot) || (OnCd(bot, Rank(c, M_NOVA)) && OnCd(bot, Rank(c, M_BLINK)));
     }
 
     bool MageFrozen(Ctx& c, Unit* t)
@@ -471,6 +523,14 @@ namespace BrainImpl
                 bot->RemoveAura(M_ICEBLOCK);
                 Act(c, "cancel ice block (safe)");
             }
+            // MF_BLOCK: Frost Nova is back - out and root the melee that waits on us, not 10 s of its cooldowns ticking
+            else if (ib && left < 7000 && closeBy && MageFv(c, MF_BLOCK) && Rank(c, M_NOVA) && !OnCd(bot, Rank(c, M_NOVA)) &&
+                     !closeBy->HasAura(A_HOF) && !closeBy->HasAura(A_BLADESTORM) && !MageSpellWall(closeBy) &&
+                     BtPvp::DrAllows(closeBy, Rank(c, M_NOVA)))
+            {
+                bot->RemoveAura(M_ICEBLOCK);
+                Act(c, "cancel ice block (nova ready)");
+            }
             else
                 return true;
         }
@@ -485,10 +545,11 @@ namespace BrainImpl
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
-            else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
+            else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
+                     (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))))
             {
                 // emergencies stay possible (Ice Block interrupts our own cast)
-                if (hp < 20.0f && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
+                if (hp < (MageFv(c, MF_BLOCK) ? 28.0f : 20.0f) && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
                     return true;
                 return true;  // it lands before the melee: keep standing
             }
@@ -514,7 +575,18 @@ namespace BrainImpl
         }
 
         // emergencies (off the GCD / instant) ---------------------------------------------------------------
-        if (hp < 22.0f && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)"))
+        float blockHp = 22.0f;
+        if (MageFv(c, MF_BLOCK))
+        {
+            // MF_BLOCK: 22% is one global from dead under a melee (Ice Block 0.03-0.16 per duel on the bench, never on
+            // live): 30%, and 40% with a free melee on us while Frost Nova and Blink are both down
+            blockHp = 30.0f;
+            Player* on = MeleeOn(c, bot, 6.0f);
+            if (on && !Rooted(on) && OnCd(bot, Rank(c, M_NOVA)) && OnCd(bot, Rank(c, M_BLINK)))
+                blockHp = 40.0f;
+        }
+        if (hp < blockHp && attacked && !bot->HasAura(MA_HYPOTHERMIA) &&
+            Cast(c, bot, M_ICEBLOCK, blockHp > 22.0f ? "ice block (pressed)" : "ice block (low)"))
             return true;
         // Cold Snap: the frost cooldowns are spent and we are pressed (Nova + Barrier down), or Ice Block is needed
         // again after Hypothermia ended
@@ -551,12 +623,37 @@ namespace BrainImpl
             if (!Controlled(e) && !Rooted(e) && !InBreakableCc(e) && Dist(bot, e) <= 9.0f &&
                 (!closeMelee || Dist(bot, e) < Dist(bot, closeMelee)))
                 closeMelee = e;
+        bool const vImmune = MageFv(c, MF_IMMUNE);
         if (closeMelee && !closeMelee->HasAura(A_HOF) && !closeMelee->HasAura(A_BLADESTORM) && !PhysImmune(closeMelee) && BtPvp::DrAllows(closeMelee, nova) &&
-            Cast(c, bot, M_NOVA, "frost nova"))
+            !(vImmune && MageSpellWall(closeMelee)) && Cast(c, bot, M_NOVA, "frost nova"))
         {
             c.s->kiteUntil = c.now + 1500;
             return true;
         }
+        // MF_PET: the elemental fights the damage target (as a guardian it only follows its own aggro; the glyphed pet
+        // is ordered by the layer's PetAttack), and Freezes it at range: 8 s of shatter casts, the melee never arrives.
+        // Not on a target in Frost Nova reach while Nova is ready (Nova first), not into a root / control already on it.
+        if (MageFv(c, MF_PET) && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt))
+            if (Creature* pet = WaterElemental(bot, true))
+            {
+                if (pet->GetEntry() == 510 && pet->GetVictim() != tgt && pet->AI() && c.now - m.petMs > 1000 &&
+                    !pet->HasUnitState(UNIT_STATE_CASTING) && pet->IsWithinDistInMap(tgt, 60.0f))
+                {
+                    m.petMs = c.now;
+                    pet->AI()->AttackStart(tgt);
+                }
+                if (c.now - m.freezeMs > 1500 && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
+                    !Controlled(tgt) && !Rooted(tgt) && !TargetFrozen(tgt) && !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) &&
+                    !PhysImmune(tgt) && !MageSpellWall(tgt) && BtPvp::DrAllows(tgt, nova) &&
+                    (Dist(bot, tgt) > 9.0f || OnCd(bot, nova)) && Dist(bot, tgt) < 36.0f && pet->GetDistance(tgt) < 29.0f &&
+                    pet->IsWithinLOSInMap(tgt))
+                {
+                    m.freezeMs = c.now;
+                    if (pet->CastSpell(tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), M_PET_FREEZE, false) ==
+                        SPELL_CAST_OK)
+                        Act(c, "elemental freeze (target)");
+                }
+            }
         // water elemental Freeze on a free melee near us when Nova is down
         if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500)
             if (Creature* pet = WaterElemental(bot))
@@ -589,6 +686,13 @@ namespace BrainImpl
                 return true;
             }
         }
+        // MF_WINDOW: snared (Crippling Poison, Hamstring, Chains) next to a melee held by our root - it still hits us and
+        // the walk out of its reach takes most of the root: Blink
+        if (MageFv(c, MF_WINDOW) && !Rooted(bot) && Slowed(bot) && c.now - m.blinkMs > 3000)
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && Rooted(e) && RootLeft(e) > 2500 && Dist(bot, e) <= 6.0f &&
+                    MageBlinkAway(c, e, "blink (out of a rooted melee's reach)"))
+                    return true;
         // Blink away from a free melee on us when Nova is down (not right after a Nova / another Blink)
         if (onMe && !Rooted(bot) && Dist(bot, onMe) <= 6.0f && !Controlled(onMe) && !Rooted(onMe) && OnCd(bot, nova) &&
             c.now - m.blinkMs > 3000 && (hp < 85.0f || Slowed(bot)) && MageBlinkAway(c, onMe, "blink (melee on us)"))
@@ -598,7 +702,7 @@ namespace BrainImpl
         if (Rank(c, M_DEEPFREEZE))
             for (Player* e : c.enemies)
             {
-                if (!TargetFrozen(e) || InBreakableCc(e) || DamageImmune(e))
+                if (!TargetFrozen(e) || InBreakableCc(e) || DamageImmune(e) || (vImmune && MageSpellWall(e)))
                     continue;
                 bool meleeNear = IsMeleeP(e) && Dist(bot, e) <= 12.0f && RootLeft(e) < 3000;
                 bool killWin = e == tgt && Hp(e) < 45.0f;
@@ -675,7 +779,9 @@ namespace BrainImpl
 
         // Burst when the target is in reach and nobody can steal / purge it right now (off the GCD)
         if (!onMe && !Rooted(bot) && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) && Dist(bot, tgt) <= 30.0f &&
-            Los(bot, tgt) && !BuffStealerUp(c))
+            Los(bot, tgt) && !BuffStealerUp(c) &&
+            // (MF_STEALTH: not at a rogue / cat that has not fought yet - it stealths the next moment and the 20 s are gone)
+            !(MageFv(c, MF_STEALTH) && (tgt->getClass() == CLASS_ROGUE || tgt->getClass() == CLASS_DRUID) && !tgt->IsInCombat()))
             for (uint32 b : {M_VEINS, M_COMBUST, M_APOWER})
                 if (Rank(c, b) && !bot->HasAura(Rank(c, b)) &&
                     Cast(c, bot, b, b == M_VEINS ? "icy veins" : (b == M_COMBUST ? "combustion" : "arcane power"), true))
@@ -758,14 +864,74 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     MageFlavor const FLAVOR_FROST = {SPELL_SCHOOL_MASK_FROST, M_FIREBALL, M_ICEARMOR, M_MOLTEN};
 
+    bool FrostRotation(Ctx& c, Unit* t, float mana, bool moving);
+
+    // MF_STEALTH: no enemy in sight and one of them is in stealth (a duel opponent before its opener, anyone after a
+    // Vanish). Before: the mage stood and waited for the Cheap Shot (replays: "state Approach" until the stun). Now Ice
+    // Barrier, Frost Nova when it vanished right next to us, then Arcane Explosion pulses (10 yd, instant) while it can be
+    // in reach - area damage breaks stealth. At most 6 pulses per stealth episode, none below 30% mana.
+    bool MageStealthGuard(Ctx& c)
+    {
+        Player* bot = c.bot;
+        MageMem& m = MageOf(c);
+        if (Casting(bot))
+            return false;
+        bool known = false, any = false, inReach = false, adjacent = false;
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (!g.p || !g.p->IsAlive() || !g.p->HasStealthAura() || g.age > 12000)
+                continue;
+            any = known = true;
+            float const d = bot->GetDistance(g.x, g.y, g.z);
+            // it can have walked since (stealth speed, Sprint)
+            if (d <= 10.0f + 9.0f * float(g.age) / 1000.0f)
+                inReach = true;
+            if (d <= 8.0f && g.age < 1200)
+                adjacent = true;
+        }
+        if (!known && bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() &&
+            bot->duel->Opponent->HasStealthAura())
+            any = inReach = true;  // never seen in this fight: it comes for its opener
+        if (!any)
+        {
+            m.aeN = 0;
+            m.stealthMs = 0;
+            return false;
+        }
+        if (!m.stealthMs)
+            m.stealthMs = c.now | 1;
+        // (an opponent we never saw starts 25 yd out: the first pulses would hit nothing)
+        if (!known && c.now - m.stealthMs < 1800)
+            inReach = false;
+        uint32 const barrier = Rank(c, M_BARRIER);
+        if (adjacent && Cast(c, bot, M_NOVA, "frost nova (vanished next to us)"))
+            return true;
+        if (barrier && !bot->HasAura(barrier) && Cast(c, bot, M_BARRIER, "ice barrier (enemy in stealth)"))
+            return true;
+        if (inReach && m.aeN < 6 && ManaPct(bot) > 30.0f && c.now - m.aeMs > 1400 && Cast(c, bot, M_AEXPLOSION, "arcane explosion (enemy in stealth)"))
+        {
+            m.aeMs = c.now;
+            ++m.aeN;
+            return true;
+        }
+        return false;
+    }
+
     bool FrostMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         Player* bot = c.bot;
         // water elemental first thing in the fight (not with a melee on us, not mid-cast); Cold Snap brings a second one
         // once the first expired (casters11 mirror: our elemental came at 8 s and was gone at 56 s, the old mage's at 3 s
         // and again at 76 s through Cold Snap - half our pet damage)
-        bool petUp = WaterElemental(bot) != nullptr;
-        if (!petUp && !onMe && tgt && Dist(bot, tgt) < 40.0f && !Casting(bot) && Hp(bot) > 40.0f && Rank(c, M_ELEMENTAL))
+        bool const vPet = MageFv(c, MF_PET);
+        bool petUp = WaterElemental(bot, vPet) != nullptr;
+        // MF_STEALTH: nobody in sight
+        if (!c.enemies.empty())
+            MageOf(c).aeN = MageOf(c).stealthMs = 0;
+        else if (MageFv(c, MF_STEALTH) && MageStealthGuard(c))
+            return true;
+        // (MF_PET: the summon is an instant - under a melee too)
+        if (!petUp && (!onMe || vPet) && tgt && Dist(bot, tgt) < 40.0f && !Casting(bot) && Hp(bot) > 40.0f && Rank(c, M_ELEMENTAL))
         {
             if (Cast(c, bot, M_ELEMENTAL, "summon water elemental"))
             {
@@ -774,12 +940,21 @@ namespace BrainImpl
             }
             uint32 block = Rank(c, M_ICEBLOCK);
             // (not right after a summon: the new pet shows up a tick later - casters16 burned Cold Snap at 0.1 s)
-            if (c.now - MageOf(c).summonMs > 10000 && OnCd(bot, Rank(c, M_ELEMENTAL)) && Hp(tgt) > 25.0f && (!block || !OnCd(bot, block) || Hp(bot) > 60.0f) &&
+            if (!onMe && c.now - MageOf(c).summonMs > 10000 && OnCd(bot, Rank(c, M_ELEMENTAL)) && Hp(tgt) > 25.0f && (!block || !OnCd(bot, block) || Hp(bot) > 60.0f) &&
                 Cast(c, bot, M_COLDSNAP, "cold snap (elemental)"))
                 return true;
         }
         if (MageReflexes(c, tgt, onMe, mana, FLAVOR_FROST))
             return true;
+        // MF_CAST: the melee is on us and running wins nothing - hold the position and cast (the layer would kite)
+        if (tgt && onMe && !InBreakableCc(tgt) && !DamageImmune(tgt) && MageTurret(c))
+        {
+            if (MovingNow(bot) && c.s->moving)
+                StopMove(c);
+            if (!Casting(bot))
+                FrostRotation(c, tgt, mana, false);
+            return true;
+        }
         return false;
     }
 
@@ -819,6 +994,11 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;
+        // MF_IMMUNE: Cloak of Shadows / Anti-Magic Shell - nothing lands (the layer keeps kiting); Spell Reflection - one
+        // Ice Lance takes the charge
+        if (MageFv(c, MF_IMMUNE) && MageSpellWall(t))
+            return t->HasAura(23920) && !t->HasAura(31224) && !t->HasAura(48707) &&
+                   Cast(c, t, M_ICELANCE, "ice lance (into spell reflection)");
         bool frozen = MageFrozen(c, t);
         float th = Hp(t);
         // Brain Freeze: instant Frostfire Bolt (Fireball without it)
@@ -833,7 +1013,7 @@ namespace BrainImpl
             return true;
         // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
         uint32 fbMs = CastMsOf(c, M_FROSTBOLT);
-        bool fbOk = !moving && MageCastOk(c, fbMs);
+        bool fbOk = !moving && (MageCastOk(c, fbMs) || MageTurret(c));
         if (frozen && (moving || !fbOk || th < 15.0f) && Cast(c, t, M_ICELANCE, moving ? "ice lance shatter (moving)" : "ice lance shatter"))
             return true;
         if (th < 12.0f && Cast(c, t, M_FIREBLAST, "fire blast (execute)"))

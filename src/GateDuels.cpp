@@ -40,6 +40,7 @@
 
 #include "BotTactics.h"
 #include "DuelPrep.h"
+#include "PvpLoadout.h"
 
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -760,6 +761,10 @@ namespace
         std::string name = m.name;
         g.crowd.erase(it);
         CrowdSetRemove(guid);
+        if (PvpLoadout::Cfg().triggerGate)
+            if (Player* lp = ObjectAccessor::FindPlayer(guid))
+                if (PvpLoadout::Eligible(lp))
+                    PvpLoadout::Track(lp, "gate release");  // PvE talents back once nothing else needs PvP
         if (cooldown)
             g.cool[guid.GetRawValue()] = g.now + cfg.cooldownMs;
         ++g.stats.drops[reason];
@@ -940,6 +945,8 @@ namespace
         m.teleT = tele ? g.now : 0;
         g.crowd[m.guid.GetRawValue()] = m;
         CrowdSetAdd(m.guid);
+        if (PvpLoadout::Cfg().triggerGate && PvpLoadout::Eligible(p))
+            PvpLoadout::Track(p, "gate duel");  // PvP talents + glyphs while in the crowd (BotTactics.PvpLoadout.Trigger.Gate)
         ++g.stats.joined;
         BLog("join {} (lvl {}, {}, was {:.0f} yd away)", m.name, uint32(m.level),
              tele ? "teleported" : "already here", d);
@@ -2687,6 +2694,11 @@ public:
 
 void AddSC_bot_tactics_gate_duels()
 {
+    // PvpLoadout: crowd members want their PvP talent group (tick, world thread; the set is mutex-guarded)
+    PvpLoadout::GateMember() = [](ObjectGuid guid) {
+        std::lock_guard<std::mutex> lock(g_mx);
+        return g_crowdRaw.count(guid.GetRawValue()) > 0;
+    };
     new BotTacticsGateWorld();
     new BotTacticsGatePlayer();
     new BotTacticsGateCommand();

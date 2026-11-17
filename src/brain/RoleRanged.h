@@ -78,8 +78,12 @@ namespace BrainImpl
     //              first, bandage second (CcWindow).
     //   HF_STEALTH the enemy opened from stealth: Flare, then Frost Trap at our feet.
     //   HF_DETER   Deterrence into Bladestorm, and into Berserk / Recklessness / Avenging Wrath below 70% health.
+    // night round 2026-11-18 (E:/WoW/build/fable_ranged_rogue.md):
+    //   HF_STUCK   disarmed (Dismantle) with a melee on us: Disengage and Master's Call at once - Wing Clip is impossible,
+    //              and both waited for "the melee is slowed" / "Disengage is down" (10 s at 0 yd, 100% -> 45%).
+    //   HF_STEALTH2 a duel opponent that starts in stealth (never seen, so no ghost): Flare and Frost Trap at our feet.
     enum : uint32 { HF_NOWASTE = 16, HF_RAPID = 32, HF_STAND = 64, HF_BUBBLE = 128, HF_TRAP = 256, HF_STEALTH = 512,
-                    HF_DETER = 1024 };
+                    HF_DETER = 1024, HF_STUCK = 2048, HF_STEALTH2 = 4096 };
     inline bool HunterV2(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_HUNTER && c.s->tab == 1 && (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
@@ -254,6 +258,8 @@ namespace BrainImpl
             }
             // HF_NOWASTE: no snare into Hand of Freedom / Bladestorm
             bool const noSnare = HunterV2(c, HF_NOWASTE) && SnareImmune(onMe);
+            // HF_STUCK: disarmed - no Wing Clip, no shot
+            bool const stuck = HunterV2(c, HF_STUCK) && bot->HasAuraType(SPELL_AURA_MOD_DISARM);
             if (!immuneUp)
             {
                 // contact only to land the melee snare, then escape and kite
@@ -261,7 +267,11 @@ namespace BrainImpl
                     return;
                 // (warlock.fable_variant AF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
                 bool const affStand = bot->getClass() == CLASS_WARLOCK && s.tab == 0 &&
-                                      (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1u) != 0;
+                                      ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1u) != 0 ||
+                                       ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1024u) != 0 &&
+                                        (onMe->getClass() == CLASS_ROGUE || onMe->getClass() == CLASS_DEATH_KNIGHT)) ||
+                                       ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 512u) != 0 &&
+                                        (onMe->getClass() == CLASS_ROGUE || onMe->getClass() == CLASS_DRUID)));
                 if (k.slowRanged && !slowed && !noSnare && !affStand && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
                     return;
                 if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap"))
@@ -278,7 +288,7 @@ namespace BrainImpl
                             return;
                     }
                 float leapFacing = 0.0f;
-                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2 || noSnare) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
+                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2 || noSnare || stuck) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
                     LeapFacing(c, onMe, leapFacing))
                 {
                     if (MovingNow(bot))
@@ -294,8 +304,8 @@ namespace BrainImpl
                 }
                 // snared / chained ourselves: freedom
                 // (HF_NOWASTE: kept for a root, or a snare while the melee is free and the escape is down)
-                if (k.freedomSelf && Slowed(bot) && d <= 6.0f &&
-                    (!HunterV2(c, HF_NOWASTE) || Rooted(bot) || (!slowed && OnCd(bot, Rank(c, k.escape)))) &&
+                if (k.freedomSelf && Slowed(bot) && d <= (stuck ? 12.0f : 6.0f) &&
+                    (!HunterV2(c, HF_NOWASTE) || Rooted(bot) || stuck || (!slowed && OnCd(bot, Rank(c, k.escape)))) &&
                     Cast(c, bot, k.freedomSelf, "master's call self"))
                     return;
             }
@@ -404,6 +414,20 @@ namespace BrainImpl
 
         if (!tgt)
         {
+            // HF_STEALTH2: the duel opponent is in stealth and we never saw it (no ghost) - it comes for its opener
+            if (c.enemies.empty() && c.hidden.empty() && !casting && HunterV2(c, HF_STEALTH2) && bot->duel && bot->duel->Opponent &&
+                bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura())
+            {
+                uint32 const flare = Rank(c, 1543);
+                if (flare && Ready(c, flare) &&
+                    bot->CastSpell(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), flare, false) == SPELL_CAST_OK)
+                {
+                    Act(c, "flare (stealth opener, unseen)");
+                    return;
+                }
+                if (k.slowAoe && Cast(c, bot, k.slowAoe, "frost trap (stealth opener, unseen)"))
+                    return;
+            }
             // HF_STEALTH: the enemy went into stealth for its opener - Flare, then Frost Trap at our feet
             if (c.enemies.empty() && !casting && HunterV2(c, HF_STEALTH))
                 for (Ctx::Ghost const& g : c.hidden)
@@ -508,7 +532,11 @@ namespace BrainImpl
             MoveTo(c, tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), "to range/los");
             return;
         }
-        if (dt < 6.0f && !onMe && s.st != St::MeleeContact)
+        // mage.fable_variant MF_WINDOW (16): a stunned target next to us (Deep Freeze) is a cast window, not a dead zone -
+        // a mage has none. Snared by Crippling Poison the step-out took 4 of the 5 stun seconds (one Ice Lance came of it).
+        bool const mageStunWin = bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & 16u) != 0 &&
+                                 tgt->HasAuraType(SPELL_AURA_MOD_STUN) && HardCcLeft(tgt) > 1500;
+        if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin)
         {
             // target is a non-melee too close for the ranged attack: step out
             float x, y, z;

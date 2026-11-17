@@ -362,6 +362,11 @@ BotTactics.PvpLoadout.Trigger.BG = 1
 BotTactics.PvpLoadout.Trigger.Arena = 1
 BotTactics.PvpLoadout.Trigger.Warband = 1
 
+#    BotTactics.PvpLoadout.Trigger.Gate
+#        1 = gate-duel crowd bots (BotTactics.Gate.*) switch to their PvP talents and glyphs while they are in the
+#        crowd (before: they dueled with their PvE build). Default 0.
+BotTactics.PvpLoadout.Trigger.Gate = 0
+
 #    BotTactics.PvpLoadout.Bench
 #        1 = .bench arena / .bench duel lanes get the PvP premade of their tree (and its glyphs) unless the
 #        spec has the "e" suffix (mage:2e = PvE premade); "p" still forces PvP. Both sides are treated the

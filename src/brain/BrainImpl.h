@@ -556,7 +556,13 @@ namespace BrainImpl
             if (!op->IsInWorld() || op->GetMap() != bot->GetMap() || !op->IsAlive())
                 return Off(bot);
             allies.push_back(bot);
-            (bot->CanSeeOrDetect(op) ? enemies : unseen).push_back(op);
+            bool sees = bot->CanSeeOrDetect(op);
+            // core.stealth_blind (bench handicap, default 0): a stealthed opponent is never detected, so it always gets
+            // its opener - a bot rogue walks up frontally and was detected at ~5 yd (Frost Nova before every Cheap Shot)
+            if (sees && op->HasStealthAura() && !op->HasAura(1543) /* Flare */ &&
+                PrmRow(raw, bot->getClass(), AiFactory::GetPlayerSpecTab(bot))[PRM_CORE_STEALTH_BLIND].load(std::memory_order_relaxed) >= 0.5f)
+                sees = false;
+            (sees ? enemies : unseen).push_back(op);
             coachKey = (uint64(3) << 62) | bot->GetGUID().GetCounter();
             duelFlag = bot->GetMap()->GetGameObject(bot->GetGuidValue(PLAYER_DUEL_ARBITER));
         }
