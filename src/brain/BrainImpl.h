@@ -783,6 +783,9 @@ namespace Brain
         BrainImpl::g_lockMatchPet = sConfigMgr->GetOption<bool>("BotTactics.Brain.WarlockMatchupPet", true);
         // arena team coordinator bits (brain/Team.h): 1 burst sync, 2 CC chain / discipline, 4 healer peel, 8 LOS
         BrainImpl::g_teamCfg = sConfigMgr->GetOption<uint32>("BotTactics.Brain.Team", 160);
+        // a real player's group in world PvP / battlegrounds plays as a team (brain/Team.h group mode)
+        BrainImpl::g_groupTeamOn = sConfigMgr->GetOption<bool>("BotTactics.Group.Team.Enable", false);
+        BrainImpl::g_groupTeamBits = sConfigMgr->GetOption<uint32>("BotTactics.Group.Team.Bits", 3589);
         // outside arenas (each default 0): duels, open-world PvP, battlegrounds - only while the bot itself fights an
         // enemy player; PvE / dungeons / no enemy player = playerbots as always
         BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);

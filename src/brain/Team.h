@@ -48,6 +48,22 @@ namespace BrainImpl
         TB_DRY = 256
     };
 
+    // Group team mode (world PvP / battlegrounds): a group (BG: the side) with a real player in it plays as a team
+    // like a war-band - BotTactics.Group.Team.Enable (default 0) switches it, BotTactics.Group.Team.Bits selects the
+    // pieces (default TB_BURST | TB_PEEL | TB_WFOCUS | TB_WBURST | TB_GUARD = 3589). Random-bot groups without a real
+    // player stay as before. Live 2026-11-17: band #2 (5, lvl 74-78) killed Red + 3 companions for 0 losses - it
+    // focused healers / executes and burst when the focus was locked down; the companions had no team layer at all.
+    enum WorldTeamBit : uint32
+    {
+        TB_WFOCUS = 512,   // kill target like the band: healer first (reachable), execute < 30%, defensives up worse
+        TB_WBURST = 1024,  // burst window: the focus is locked down (hard CC >= 1.2 s, or < 35% without a defensive) ->
+                           // every bot in reach fires its offensive cooldowns for 4 s
+        TB_GUARD = 2048    // defensives on the endangered ally (the owner / our healer first): Intervene, Hand of
+                           // Protection / Sacrifice; TB_PEEL also protects the owner
+    };
+    std::atomic<bool> g_groupTeamOn{false};
+    std::atomic<uint32> g_groupTeamBits{3589};
+
     std::atomic<uint32> g_teamCfg{0};
     std::mutex g_teamOvLock;
     std::unordered_map<uint64, uint32> g_teamOv;
@@ -65,6 +81,14 @@ namespace BrainImpl
         std::unordered_map<uint64, uint32> wantMs;  // bot -> first held burst (0 = none)
         std::unordered_map<uint64, uint32> peelMs;  // bot -> last peel action
         std::unordered_map<uint64, uint32> losMs;   // bot -> out of healer LOS since
+        std::unordered_map<uint64, uint32> guardMs; // bot -> last guard action (group mode)
+        // group mode: the real player of this coach (checked every 2 s), the burst window, the logged focus
+        uint64 human = 0;
+        uint32 humanMs = 0;
+        bool humanChecked = false;
+        uint32 windowUntil = 0;
+        uint64 windowOn = 0;
+        uint64 loggedKill = 0;
     };
     std::unordered_map<uint64, TeamPlan> g_plans;
 
@@ -74,9 +98,58 @@ namespace BrainImpl
         return g_plans[c.s->coachKey];
     }
 
+    // Group mode: the real player in the bot's group (alive or dead, any distance), refreshed every 2 s per coach.
+    uint64 TeamHumanRaw(Ctx& c)
+    {
+        TeamPlan& pl = PlanOf(c);
+        if (pl.humanChecked && c.now - pl.humanMs < 2000)
+            return pl.human;
+        pl.humanChecked = true;
+        pl.humanMs = c.now;
+        pl.human = 0;
+        if (Group* g = c.bot->GetGroup())
+            for (GroupReference* ref = g->GetFirstMember(); ref; ref = ref->next())
+            {
+                Player* p = ref->GetSource();
+                if (p && p != c.bot && p->IsInWorld() && p->GetMap() == c.bot->GetMap() && IsRealPlayer(p))
+                {
+                    pl.human = p->GetGUID().GetRawValue();
+                    break;
+                }
+            }
+        return pl.human;
+    }
+
+    // The real player of the group when he is alive and with us (in c.allies), else nullptr.
+    Player* TeamHuman(Ctx& c)
+    {
+        uint64 raw = TeamHumanRaw(c);
+        if (!raw)
+            return nullptr;
+        for (Player* a : c.allies)
+            if (a->GetGUID().GetRawValue() == raw)
+                return a;
+        return nullptr;
+    }
+
     uint32 TeamBits(Ctx& c)
     {
-        if (c.world || !c.bg)
+        if (c.world)
+        {
+            // group mode: world PvP / battleground (not a duel), a real player in the group, at least one teammate
+            if (!g_groupTeamOn.load(std::memory_order_relaxed) || c.bot->duel || c.bounded || c.allies.size() < 2 ||
+                !TeamHumanRaw(c))
+                return 0;
+            if (g_anyTeamOv.load(std::memory_order_relaxed))
+            {
+                std::lock_guard<std::mutex> lock(g_teamOvLock);
+                auto it = g_teamOv.find(c.bot->GetGUID().GetRawValue());
+                if (it != g_teamOv.end())
+                    return it->second;
+            }
+            return g_groupTeamBits.load(std::memory_order_relaxed);
+        }
+        if (!c.bg)
             return 0;
         if (g_anyTeamOv.load(std::memory_order_relaxed))
         {
@@ -358,10 +431,11 @@ namespace BrainImpl
         }
     }
 
-    bool TeamPeel(Ctx& c, Kit const& k, bool cheap)
+    bool TeamPeel(Ctx& c, Kit const& k, bool cheap, Player* h)
     {
         Player* bot = c.bot;
-        Player* h = c.healer && c.healer != bot ? c.healer : nullptr;
+        if (h == bot)
+            h = nullptr;
         if (!h || IsHealerP(bot))
             return false;
         if (cheap && TeamCheapPeelCc(bot).empty())
@@ -454,11 +528,194 @@ namespace BrainImpl
     // when it is low or cannot heal (hard CC) - then it is the kill.
     float TeamCoachAdjust(Ctx& c, Player* e)
     {
+        // group mode; in an arena only with the bench's team override (".bench arena ... team=3589/0": the group
+        // coordinator measured in 5v5)
+        uint32 tb = TeamBits(c);
+        if (c.world || (tb & (TB_WFOCUS | TB_WBURST | TB_GUARD)))
+        {
+            if (!(tb & TB_WFOCUS))
+                return 0.0f;
+            // group mode, like the war-band kill order (WarBands.cpp KillScore) on top of the coach score
+            // (100 - HP%, +30 non-healer, +80 target of a teammate the brain does not drive, +35 / +20 sticky, our CC
+            // -100, immune -200, master's order +1000):
+            float adj = 0.0f;
+            // a reachable enemy healer first (+30 cancels the coach's non-healer term, +60 the band's healer bonus)
+            if (IsHealerP(e))
+                for (Player* a : c.allies)
+                    if (Dist(a, e) <= 40.0f && Los(a, e))
+                    {
+                        adj += 90.0f;
+                        break;
+                    }
+            // execute range far ahead (band: 30%, +150)
+            if (Hp(e) <= 30.0f)
+                adj += 150.0f;
+            // a big defensive running (Pain Suppression, Shield Wall, IBF, Evasion vs our melee ...): a worse target
+            if (TeamBigDefensive(c.bot, e))
+                adj -= 35.0f;
+            // a tank (Defensive Stance / Righteous Fury / Frost Presence) last
+            if (e->HasAura(71) || e->HasAura(25780) || e->HasAura(48263))
+                adj -= 15.0f;
+            // the target of the owner (or an old-AI teammate) only helps (+30 of the coach's +80): no order = the
+            // kill order above, an order ("attack" / skull) wins anyway (+1000)
+            for (Player* a : c.allies)
+            {
+                if (a == c.bot || IsHealerP(a) || BrainDriven(a))
+                    continue;
+                Unit* v = a->GetVictim();
+                if (!v)
+                    v = ObjectAccessor::GetUnit(*a, a->GetTarget());
+                if (v == e)
+                {
+                    adj -= 50.0f;
+                    break;
+                }
+            }
+            return adj;
+        }
         if (!(TeamBits(c) & TB_FOCUS) || !IsHealerP(e))
             return 0.0f;
         if (Hp(e) < 35.0f || HardCcLeft(e) >= 1500)
             return 0.0f;
         return -25.0f;
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // group mode (world PvP / battlegrounds with a real player in the group)
+    // ------------------------------------------------------------------------------------------------
+    // Self-cast offensive cooldowns per class (rank-1 ids; Cast skips the ones the bot does not know / has on cooldown).
+    std::vector<uint32> const& TeamClassBurst(Player* bot)
+    {
+        static std::vector<uint32> const none;
+        static std::vector<uint32> const rogue = {13750, 51713, 14177};         // Adrenaline Rush, Shadow Dance, Cold Blood
+        static std::vector<uint32> const warrior = {1719, 12292};              // Recklessness, Death Wish
+        static std::vector<uint32> const mage = {12472, 12042, 11129};         // Icy Veins, Arcane Power, Combustion
+        static std::vector<uint32> const dk = {47568};                         // Empower Rune Weapon
+        static std::vector<uint32> const hunter = {3045};                      // Rapid Fire
+        static std::vector<uint32> const lock = {47241};                       // Metamorphosis
+        static std::vector<uint32> const pal = {31884};                        // Avenging Wrath
+        static std::vector<uint32> const druid = {50334};                      // Berserk
+        static std::vector<uint32> const shaman = {16166, 2825, 32182};        // Elemental Mastery, Bloodlust, Heroism
+        switch (bot->getClass())
+        {
+            case CLASS_ROGUE: return rogue;
+            case CLASS_WARRIOR: return warrior;
+            case CLASS_MAGE: return mage;
+            case CLASS_DEATH_KNIGHT: return dk;
+            case CLASS_HUNTER: return hunter;
+            case CLASS_WARLOCK: return lock;
+            case CLASS_PALADIN: return pal;
+            case CLASS_DRUID: return druid;
+            case CLASS_SHAMAN: return shaman;
+            default: return none;
+        }
+    }
+
+    // One log line per focus change of a group-mode coach (live diagnosis: "[Brain] group of Red focus -> X").
+    void TeamLogFocus(Ctx& c, TeamPlan& pl)
+    {
+        uint64 k = c.co->kill ? c.co->kill.GetRawValue() : 0;
+        if (k == pl.loggedKill)
+            return;
+        pl.loggedKill = k;
+        Player* kp = k ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+        Player* hu = pl.human ? ObjectAccessor::FindPlayer(ObjectGuid(pl.human)) : nullptr;
+        if (!kp)
+            return;
+        LOG_INFO("module", "[Brain] group of {} focus -> {} ({:.0f}%{}{}{})", hu ? hu->GetName() : "?", kp->GetName(),
+                 Hp(kp), IsHealerP(kp) ? ", healer" : "", c.order == kp ? ", ordered" : "",
+                 Hp(kp) <= 30.0f ? ", execute" : "");
+    }
+
+    // TB_WBURST: the kill target is locked down (hard CC >= 1.2 s, or below 35% without a big defensive): a 4 s window in
+    // which every bot of the group in reach fires its offensive cooldowns (the band's "burst on X (locked down)").
+    bool TeamBurstWindow(Ctx& c, TeamPlan& pl)
+    {
+        Player* bot = c.bot;
+        Player* kill = TeamKill(c);
+        if (!kill || DamageImmune(kill))
+            return false;
+        bool open = c.now < pl.windowUntil && pl.windowOn == kill->GetGUID().GetRawValue();
+        if (!open)
+        {
+            int32 cc = HardCcLeft(kill);
+            bool locked = cc >= 1200 || (Hp(kill) < 35.0f && !TeamBigDefensive(bot, kill));
+            if (!locked || (pl.windowOn == kill->GetGUID().GetRawValue() && c.now - pl.windowUntil < 8000))
+                return false;  // one window per target per 12 s
+            pl.windowUntil = c.now + 4000;
+            pl.windowOn = kill->GetGUID().GetRawValue();
+            Player* hu = pl.human ? ObjectAccessor::FindPlayer(ObjectGuid(pl.human)) : nullptr;
+            LOG_INFO("module", "[Brain] group of {} burst on {} ({}, {:.0f}%)", hu ? hu->GetName() : "?", kill->GetName(),
+                     cc >= 1200 ? "locked down" : "low", Hp(kill));
+        }
+        if (IsHealerP(bot) || Dist(bot, kill) > (IsMeleeP(bot) ? 10.0f : 36.0f))
+            return false;
+        for (uint32 id : TeamClassBurst(bot))
+            if (Cast(c, bot, id, "team: burst window"))
+                return true;
+        return false;
+    }
+
+    // TB_GUARD: the most endangered teammate (the owner / our healer count double) gets a defensive from us.
+    bool TeamGuard(Ctx& c, TeamPlan& pl, Player* human)
+    {
+        Player* bot = c.bot;
+        uint8 cls = bot->getClass();
+        if (cls != CLASS_WARRIOR && cls != CLASS_PALADIN)
+            return false;
+        uint32& last = pl.guardMs[bot->GetGUID().GetRawValue()];
+        if (c.now - last < 1000)
+            return false;
+        Player* best = nullptr;
+        float bestDanger = 0.0f;
+        bool bestPhys = false;
+        for (Player* a : c.allies)
+        {
+            if (a == bot || DamageImmune(a))
+                continue;
+            int n = 0, phys = 0;
+            for (Player* e : c.enemies)
+            {
+                bool on = e->GetVictim() == a || e->GetTarget() == a->GetGUID();
+                if (!on || Controlled(e))
+                    continue;
+                ++n;
+                if ((IsMeleeP(e) || e->getClass() == CLASS_HUNTER) && Dist(e, a) <= 8.0f)
+                    ++phys;
+            }
+            if (!n)
+                continue;
+            float danger = (100.0f - Hp(a)) + 15.0f * float(n - 1);
+            if (a == human || a == c.healer)
+                danger *= 1.5f;
+            if (danger > bestDanger)
+            {
+                bestDanger = danger;
+                best = a;
+                bestPhys = phys > 0;
+            }
+        }
+        if (!best)
+            return false;
+        float hp = Hp(best);
+        bool acted = false;
+        if (cls == CLASS_WARRIOR)
+        {
+            // Intervene (8-25 yd, defensive stance): the next melee / ranged attack on him hits us
+            if (hp < 60.0f && Dist(bot, best) >= 8.0f && Cast(c, best, 3411, "team: intervene"))
+                acted = true;
+        }
+        else
+        {
+            // Hand of Protection vs physical damage at <= 30% (no Forbearance); Hand of Sacrifice at < 50%
+            if (hp < 30.0f && bestPhys && !best->HasAura(25771) && !PhysImmune(best) && Cast(c, best, 1022, "team: hand of protection"))
+                acted = true;
+            else if (hp < 50.0f && !best->HasAura(6940) && Cast(c, best, 6940, "team: hand of sacrifice"))
+                acted = true;
+        }
+        if (acted)
+            last = c.now;
+        return acted;
     }
 
     // One call per role tick (after survival / interrupts).
@@ -467,7 +724,28 @@ namespace BrainImpl
         uint32 bits = TeamBits(c);
         if (!bits)
             return false;
-        if ((bits & (TB_PEEL | TB_PEEL_CHEAP)) && TeamPeel(c, k, !(bits & TB_PEEL)))
+        if (c.world || (bits & (TB_WFOCUS | TB_WBURST | TB_GUARD)))
+        {
+            TeamPlan& pl = PlanOf(c);
+            Player* human = TeamHuman(c);
+            TeamLogFocus(c, pl);
+            if ((bits & TB_GUARD) && TeamGuard(c, pl, human))
+                return true;
+            // peel for our healer first, then for the owner
+            if (bits & (TB_PEEL | TB_PEEL_CHEAP))
+            {
+                if (TeamPeel(c, k, !(bits & TB_PEEL), c.healer))
+                    return true;
+                if (human && human != c.healer && TeamPeel(c, k, !(bits & TB_PEEL), human))
+                    return true;
+            }
+            if ((bits & TB_WBURST) && TeamBurstWindow(c, pl))
+                return true;
+            if ((bits & (TB_CC | TB_BURST)) && TeamChain(c, k, bits))
+                return true;
+            return false;
+        }
+        if ((bits & (TB_PEEL | TB_PEEL_CHEAP)) && TeamPeel(c, k, !(bits & TB_PEEL), c.healer))
             return true;
         if ((bits & (TB_CC | TB_BURST)) && TeamChain(c, k, bits))
             return true;

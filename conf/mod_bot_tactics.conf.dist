@@ -155,6 +155,23 @@ BotTactics.Brain.Bg = 0
 #    Default: 1 - on
 BotTactics.Brain.ObeyMaster = 1
 
+#    BotTactics.Group.Team.Enable
+#    BotTactics.Group.Team.Bits
+#        A real player's bot group plays as a team in world PvP and battlegrounds (needs Brain.WorldPvp / Brain.Bg;
+#        groups without a real player are unchanged). Bits (src/brain/Team.h):
+#          512  focus like a war-band: the master's order / skull first, else a reachable enemy healer, an enemy below
+#               30%, a low one; big defensives up and tanks later (the master's own target only helps)
+#          1024 burst window: the focus is locked down (hard CC >= 1.2 s, or < 35% without a defensive) - every bot in
+#               reach fires its offensive cooldowns for 4 s
+#          2048 guard: Intervene / Hand of Protection / Hand of Sacrifice on the most endangered teammate (the
+#               master and our healer count more)
+#          4    peel: stun / CC / snare the enemy on our healer, then the one on the master
+#          1    no burst into a big defensive; a teammate's burst makes the others CC the enemy healer
+#        Log lines "[Brain] group of <name> focus -> ..." / "... burst on ...".
+#    Default: Enable 0 - off, Bits 3589
+BotTactics.Group.Team.Enable = 0
+BotTactics.Group.Team.Bits = 3589
+
 #    BotTactics.Brain.Params
 #        Description: Overrides of the brain's tunable numbers (src/brain/Params.h: keys, defaults, ranges), e.g.
 #                     "arms.hs_rage=50, warrior:1/melee.defminor_hp_warrior=55". An item without "class:tab/" applies
