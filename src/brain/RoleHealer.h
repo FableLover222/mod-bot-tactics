@@ -239,6 +239,9 @@ namespace BrainImpl
         // emergencies (instant, usable while moving) -------------------------------------------------------
         if (sp.Emergency && sp.Emergency(c, low, onMe, partner))
             return;
+        // core.anti_restealth (AntiRestealth.h): team healthy, a rogue runs or is feared: DoT it
+        if (lh >= 70.0f && !onMe && AntiRestealth(c))
+            return;
 
         // v141: 2v1 on a lone healer - stun it while our partner hits it (no heals, free damage), and damage it ahead
         // of the top-up heals while the team is above 60% (the spec's damage gates assume an enemy DPS alive)

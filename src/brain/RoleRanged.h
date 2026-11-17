@@ -218,6 +218,9 @@ namespace BrainImpl
         }
         if (!casting && TeamTick(c, k))
             return;
+        // core.anti_restealth (AntiRestealth.h): keep a DoT on a rogue that runs or is feared
+        if (!casting && AntiRestealth(c))
+            return;
 
         // Enemy melee on me ------------------------------------------------------------------------
         if (onMe && !PhysImmune(onMe))

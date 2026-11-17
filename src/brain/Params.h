@@ -79,6 +79,9 @@
     X(ARMS_BATTLE_BACK_RAGE,    "arms.battle_back_rage",       25,   0, 100) \
     X(ARMS_THROW_MIN_YD,        "arms.throw_min_yd",            8,   5, 30) \
     X(ARMS_EXECUTE_HP,          "arms.execute_hp",             20,   0, 20) \
+    /* anti-restealth (AntiRestealth.h): bit 1 = DoT / instant hit on an escaping rogue or cat druid, bit 2 = AoE on a vanish */ \
+    X(CORE_ANTI_RESTEALTH,      "core.anti_restealth",          0,   0, 3) \
+    X(PROT_STUNS,               "warrior.prot_stuns",           0,   0, 255)   /* Prot stun use (SpecWarriorProt.h PS_*) */ \
     /* Unholy death knight (SpecDkUnholy.h) */ \
     X(UDK_RAISEDEAD_YD,         "udk.raisedead_yd",            10,   0, 40)    /* re-raise the ghoul with the target beyond */ \
     X(UDK_DEATHPACT_HP,         "udk.deathpact_hp",            30,   0, 100) \

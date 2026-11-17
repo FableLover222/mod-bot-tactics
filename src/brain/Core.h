@@ -784,6 +784,7 @@ namespace BrainImpl
     bool TeamHold(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
     void TeamOnCast(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
     bool TeamTick(Ctx& c, Kit const& k);
+    bool AntiRestealth(Ctx& c);  // AntiRestealth.h (core.anti_restealth)
 
     uint32 TeamBits(Ctx& c);
     float TeamCoachAdjust(Ctx& c, Player* e);  // kill-target score term (TB_FOCUS)

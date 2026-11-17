@@ -52,6 +52,7 @@
 #include "brain/SpecHunterSurv.h"
 #include "brain/Prebuff.h"
 #include "brain/Team.h"
+#include "brain/AntiRestealth.h"
 
 namespace BrainImpl
 {

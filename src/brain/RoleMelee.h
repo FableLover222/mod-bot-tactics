@@ -567,6 +567,9 @@ namespace BrainImpl
         // an enemy just vanished / stealthed next to us: AoE it out (warrior)
         if (WarriorAntiStealth(c))
             return;
+        // core.anti_restealth: DoT / ranged hit on a rogue that runs or is feared, AoE on a vanish (AntiRestealth.h)
+        if (AntiRestealth(c))
+            return;
 
         if (sp.Maintain && sp.Maintain(c, tgt))
             return;
