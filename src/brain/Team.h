@@ -639,7 +639,8 @@ namespace BrainImpl
         if (!open)
         {
             int32 cc = HardCcLeft(kill);
-            bool locked = cc >= 1200 || (Hp(kill) < 35.0f && !TeamBigDefensive(bot, kill));
+            // our breakable CC (Polymorph, Blind, Fear ...) is no window: DamageTarget does not hit it
+            bool locked = (cc >= 1200 && !InBreakableCc(kill)) || (Hp(kill) < 35.0f && !TeamBigDefensive(bot, kill));
             if (!locked || (pl.windowOn == kill->GetGUID().GetRawValue() && c.now - pl.windowUntil < 8000))
                 return false;  // one window per target per 12 s
             pl.windowUntil = c.now + 4000;
