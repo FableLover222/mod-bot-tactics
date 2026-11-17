@@ -336,9 +336,14 @@ namespace BrainImpl
         return best;
     }
 
+    // brain/CcWindow.h: the unit our own CC is on that the current role tick may hit anyway (kill it low / the window ends)
+    thread_local Unit* g_ccHitThrough = nullptr;
+
     // Breakable CC (fear / disorient / incapacitate that ends on damage) on u: nobody on our team damages it.
     bool InBreakableCc(Unit* u)
     {
+        if (u && u == g_ccHitThrough)
+            return false;
         for (auto const& kv : u->GetAppliedAuras())
         {
             if (kv.second->IsPositive())

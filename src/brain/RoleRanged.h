@@ -8,6 +8,8 @@
  * standing), its cast-time filler, its upkeep (aspects) and its attack mode (Auto Shot).
  */
 
+#include "brain/CcWindow.h"
+
 namespace BrainImpl
 {
     struct RangedSpec
@@ -23,6 +25,9 @@ namespace BrainImpl
         void (*ArmAttack)(Ctx& c, Unit* t);
         // v115: spec reflexes run right after the interrupt reflex (defensives / purges / CC chains vs casters); optional
         bool (*Reflex)(Ctx& c, Player* tgt, Player* onMe, float mana) = nullptr;
+        // optional: true = keep our cast on t although t is in our breakable CC (a warlock's hit timed to land as its
+        // own Fear ends)
+        bool (*KeepCcCast)(Ctx& c, Unit* t) = nullptr;
     };
 
     float ManaPct(Player* bot)
@@ -62,6 +67,8 @@ namespace BrainImpl
         Kit const& k = *sp.kit;
         Player* bot = c.bot;
         BotState& s = *c.s;
+        // our CC on the target: hit through it when it is low / about to end (warlocks time their own hits)
+        CcHitThrough ccHit(c, bot->getClass() == CLASS_WARLOCK ? 0 : int32(Pm(c, PRM_CC_CAST_LEAD_MS)));
         Player* tgt = DamageTarget(c);
         Player* onMe = MeleeOn(c, bot, 8.0f);
         // a free melee running at us is handled like one on us (slow at range, keep kiting) until it is slowed
@@ -73,7 +80,7 @@ namespace BrainImpl
         // Our team just put the shot target into a breakable CC: stop shooting it (cast and auto attack).
         if (Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
             if (Unit* st = cs->m_targets.GetUnitTarget())
-                if (st != bot && InBreakableCc(st))
+                if (st != bot && InBreakableCc(st) && !(sp.KeepCcCast && sp.KeepCcCast(c, st)))
                 {
                     bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                     Act(c, "cancel shot (target in our cc)");
@@ -282,6 +289,12 @@ namespace BrainImpl
 
         if (!tgt)
         {
+            // our own CC on the enemy: bandage / heal / rebuff / distance instead of standing (CcWindow.h)
+            if (CcWindowTick(c, false))
+            {
+                PetAttack(c, nullptr);
+                return;
+            }
             // only an immune enemy left (Divine Shield / Ice Block): stay armed on it so the first shot goes out
             // the moment it drops (our priest Mass Dispels it); no pet, no damage spells
             Player* imm = nullptr;

@@ -112,6 +112,12 @@
     /* mage layer (SpecMageFrost.h MageReflexes) */ \
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
     X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \
+    X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
+    /* our own CC window, every role (CcWindow.h) */ \
+    X(CC_WINDOW,                "cc.window",                    1,   0, 1)     /* bandage / heal / rebuff / position */ \
+    X(CC_FINISH_HP,             "cc.finish_hp",                20,   0, 100)   /* kill through our CC below this */ \
+    X(CC_CAST_LEAD_MS,          "cc.cast_lead_ms",           1200,   0, 4000)  /* casters: rotation before the end */ \
+    X(CC_MELEE_LEAD_MS,         "cc.melee_lead_ms",           300,   0, 3000)  /* melee: attack before the end */ \
     /* rogue, all three trees (SpecRogue.h; per tree: rogue:0/ assa, rogue:1/ combat, rogue:2/ sub) */ \
     X(ROGUE_PREMED_MAX_CP,      "rogue.premed_max_cp",          3,   0, 5)     /* Premeditation at <= this many points */ \
     X(ROGUE_SAP_POOL_ENERGY,    "rogue.sap_pool_energy",       70,   0, 100)   /* Sap own target to pool below this */ \

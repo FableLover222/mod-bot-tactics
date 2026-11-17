@@ -15,7 +15,7 @@ namespace BrainImpl
         L_FEAR = 5782, L_HOWL = 5484, L_COIL = 6789, L_SFURY = 30283, L_LIFETAP = 1454, L_DRAINLIFE = 689,
         L_SBURN = 17877, L_FELARMOR = 28176, L_DEMONARMOR = 706, L_DCSUM = 48018, L_DCTP = 48020, L_META = 47241,
         L_IMMOAURA = 50589, L_DCHARGE = 54785, L_HSCREATE = 6201, L_SPELLLOCK = 19244, L_DEVOUR = 19505,
-        L_SEARING = 5676, L_DEMEMP = 47193, L_SHADOWCLEAVE = 50581,
+        L_SEARING = 5676, L_DEMEMP = 47193, L_SHADOWCLEAVE = 50581, L_SOULLINK = 19028, LA_SOULLINK = 25228,
         // auras
         LA_NIGHTFALL = 17941, LA_BACKLASH = 34936, LA_DECIMATION = 63167, LA_MOLTENCORE = 71165,
         LA_BACKDRAFT = 54277, LA_DCIRCLE = 62388
@@ -41,6 +41,11 @@ namespace BrainImpl
         uint32 corrMs = 0;
         uint64 corrTgt = 0;
         uint32 corrDispelMs = 0;
+        // fear window (LockFearWindow): the cast we started on our feared target (kept through the layer's "target in our
+        // cc" cancel) and the rotation call that may hit through our own Fear (kill through it)
+        uint64 winTgt = 0;
+        uint32 winCastMs = 0;
+        bool hitThrough = false;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -49,6 +54,17 @@ namespace BrainImpl
     {
         std::lock_guard<std::mutex> lock(g_lockLock);
         return g_lockMem[c.bot->GetGUID().GetRawValue()];
+    }
+
+    // Soul Link (talent 19028, 20% of our damage taken goes to the demon): needs a live demon, drops with it. true = it
+    // went out. (owner 2026-11-17: the brain never cast it - the old AI's in-combat trigger is not run under the brain)
+    bool LockSoulLink(Ctx& c, char const* what)
+    {
+        Player* bot = c.bot;
+        Pet* pet = bot->GetPet();
+        if (!bot->HasSpell(L_SOULLINK) || !pet || !pet->IsAlive() || bot->HasAura(L_SOULLINK) || bot->HasAura(LA_SOULLINK))
+            return false;
+        return Cast(c, bot, L_SOULLINK, what);
     }
 
     // our curse on t (one curse per warlock and target)
@@ -143,6 +159,35 @@ namespace BrainImpl
         if (bot->HasSpell(L_FELDOM) && !bot->HasSpellCooldown(L_FELDOM) && !bot->HasAura(L_FELDOM))
             bot->CastSpell(bot, L_FELDOM, false);
         return bot->CastSpell(bot, summon, false) == SPELL_CAST_OK;
+    }
+
+    // Demon dead in a fight (old AI: "pvp warlock pet dead" -> Fel Domination + summon; the brain never resummoned:
+    // Fel Domination 0.01 per fight vs old 0.10-0.20, UNUSED_ABILITIES.md). Fel Domination first, then the demon of the
+    // spec / matchup (Felguard for Demonology, Succubus vs a melee, else Felhunter); without Fel Domination ready only
+    // when nothing can reach or kick us for the whole cast. A soul shard is needed (not for the Imp, never used here).
+    bool LockResummon(Ctx& c)
+    {
+        Player* bot = c.bot;
+        Pet* pet = bot->GetPet();
+        if ((pet && pet->IsAlive()) || bot->IsMounted() || Casting(bot) || !bot->HasItemCount(6265, 1))
+            return false;
+        bool melee = false;
+        for (Player* e : c.enemies)
+            if (IsMeleeP(e))
+                melee = true;
+        uint32 summon = AiFactory::GetPlayerSpecTab(bot) == 1 && bot->HasSpell(30146)
+                            ? 30146u
+                            : (melee && bot->HasSpell(L_SUM_SUCCUBUS) ? uint32(L_SUM_SUCCUBUS) : uint32(L_SUM_FELHUNTER));
+        if (!bot->HasSpell(summon))
+            return false;
+        bool felDom = bot->HasAura(L_FELDOM);
+        bool felDomReady = !felDom && bot->HasSpell(L_FELDOM) && !bot->HasSpellCooldown(L_FELDOM);
+        uint32 castMs = (felDom || felDomReady) ? 1000 : CastMsOf(c, summon);
+        if (!MageCastOk(c, castMs) || InterruptThreat(c, castMs + 200))
+            return false;
+        if (felDomReady && bot->CastSpell(bot, L_FELDOM, false) == SPELL_CAST_OK)
+            Act(c, "fel domination");
+        return Cast(c, bot, summon, "summon demon (pet died)");
     }
 
     // Felhunter: Spell Lock a heal / CC / long cast in its reach, Devour Magic a CC off a teammate or a buff off an enemy
@@ -305,7 +350,10 @@ namespace BrainImpl
             if (IsMeleeP(e) && !Controlled(e) && !FearImmune(e) && !InBreakableCc(e) && Dist(bot, e) <= 9.0f &&
                 BtPvp::DrAllows(e, Rank(c, L_HOWL)))
                 ++howlN;
-        if (howlN && (InstantNow(c, L_HOWL) || MageCastOk(c, CastMsOf(c, L_HOWL))) && Cast(c, bot, L_HOWL, "howl of terror"))
+        // (Demo / Destro have no instant Howl: the 1.5 s cast goes out next to the melee unless a kick can stop it - the
+        // gate "melee arrives after the cast" never held with the melee already on us: 0.01 Howls per fight vs old 0.75)
+        if (howlN && (InstantNow(c, L_HOWL) || MageCastOk(c, CastMsOf(c, L_HOWL)) || !KickThreat(c, CastMsOf(c, L_HOWL) + 200)) &&
+            Cast(c, bot, L_HOWL, "howl of terror"))
         {
             lm.fearMs = c.now;
             return true;
@@ -346,6 +394,12 @@ namespace BrainImpl
                     return true;
                 }
 
+        // demon dead: Fel Domination (no GCD) + the fast summon, when no melee reaches us during the short cast
+        if (LockResummon(c))
+            return true;
+        // Soul Link back up (a new demon after the old one died / the duel prep): before Life Tap, under a melee too
+        if (LockSoulLink(c, "soul link"))
+            return true;
         // Life Tap: mana low and health to spare (not right under a melee unless very low on mana)
         if (mana < 30.0f && hp > 55.0f && (!onMe || mana < 10.0f) && Cast(c, bot, L_LIFETAP, "life tap"))
             return true;
@@ -394,17 +448,207 @@ namespace BrainImpl
     }
 
     // ------------------------------------------------------------------------------------------------
+    // Fear window (owner, live12: an Affliction bot feared Red and then did nothing until the fear ended). The ranged
+    // layer drops a target in our breakable CC (DamageTarget), so a feared lone enemy left the warlock with no target:
+    // no damage, no setup, no movement for the whole fear. A real warlock uses its Fear: DoTs and setup casts whose damage
+    // the fear can take, distance from a melee, a long cast timed to land as the fear ends, and a low target is killed
+    // through it. Fear in 3.3.5 breaks after a damage pool (AuraEffect amount of the fear, ~1/4.75 of a level-80
+    // warrior's base health); our DoT ticks drain it, so the window's real end is min(duration, pool / our DoT dps).
+    // ------------------------------------------------------------------------------------------------
+    struct FearWin
+    {
+        Player* t = nullptr;
+        int32 leftMs = 0;   // fear duration left
+        int32 budget = 0;   // damage the fear still takes
+        int32 endMs = 0;    // expected end: duration or our DoTs breaking it
+    };
+
+    // damage per second of our periodic effects on t (before mitigation)
+    float LockDotDps(Ctx& c, Unit* t)
+    {
+        float dps = 0.0f;
+        for (AuraType at : {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_LEECH})
+            for (AuraEffect const* eff : t->GetAuraEffectsByType(at))
+                if (eff->GetCasterGUID() == c.bot->GetGUID() && eff->GetAmplitude() > 0)
+                    dps += float(std::max<int32>(0, eff->GetAmount())) * 1000.0f / float(eff->GetAmplitude());
+        return dps;
+    }
+
+    // direct damage of one cast of `first` on t (spell power included, before resilience / crit)
+    float LockEstHit(Ctx& c, Unit* t, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si)
+            return 0.0f;
+        float sum = 0.0f;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (si->Effects[i].Effect == SPELL_EFFECT_SCHOOL_DAMAGE)
+                sum += float(c.bot->SpellDamageBonusDone(t, si, uint32(std::max<int32>(0, si->Effects[i].CalcValue(c.bot))),
+                                                         SPELL_DIRECT_DAMAGE, i));
+        return sum;
+    }
+
+    // ms from the cast start until `first` hits t (cast time + flight)
+    uint32 LockLandMs(Ctx& c, Unit* t, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        uint32 ms = CastMsOf(c, first);
+        if (si && si->Speed > 0.0f)
+            ms += uint32(Dist(c.bot, t) / si->Speed * 1000.0f);
+        return ms;
+    }
+
+    // Our Fear / Howl of Terror on the enemy while the layer has no damage target (tgt null: every enemy is in CC or
+    // immune). 1v1, or the kill target in a team fight; not when someone else's breakable CC is on it too.
+    bool LockFearWindowOf(Ctx& c, Player* tgt, FearWin& w)
+    {
+        if (tgt || Pm(c, PRM_LOCK_FEAR_WINDOW) < 0.5f)
+            return false;
+        Player* bot = c.bot;
+        Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+        for (Player* e : c.enemies)
+        {
+            if ((c.enemies.size() > 1 && e != kill) || !e->IsAlive() || DamageImmune(e))
+                continue;
+            AuraEffect const* fear = nullptr;
+            for (AuraEffect const* eff : e->GetAuraEffectsByType(SPELL_AURA_MOD_FEAR))
+                if (eff->GetCasterGUID() == bot->GetGUID())
+                {
+                    fear = eff;
+                    break;
+                }
+            if (!fear)
+                continue;
+            bool other = false;
+            for (auto const& kv : e->GetAppliedAuras())
+            {
+                Aura const* a = kv.second->GetBase();
+                if (kv.second->IsPositive() || a->GetCasterGUID() == bot->GetGUID())
+                    continue;
+                SpellInfo const* si = a->GetSpellInfo();
+                if (BtPvp::BreaksOnDamage(si) && (BtPvp::IsCcSpell(si) || si->HasAura(SPELL_AURA_MOD_CONFUSE)))
+                    other = true;
+            }
+            if (other)
+                continue;
+            SpellInfo const* fsi = fear->GetSpellInfo();
+            w.t = e;
+            w.leftMs = fear->GetBase()->GetDuration();
+            if (fsi->AuraInterruptFlags & AURA_INTERRUPT_FLAG_TAKE_DAMAGE)
+                w.budget = 0;
+            else if (!fsi->ProcFlags)
+                w.budget = 1000000;  // no damage pool: damage does not break it
+            else
+                w.budget = std::max<int32>(0, fear->GetAmount());
+            float dps = LockDotDps(c, e) * 1.2f;  // ticks land in steps, crits
+            int32 breakMs = dps > 1.0f ? int32(float(w.budget) * 1000.0f / dps) : w.leftMs;
+            w.endMs = std::min(w.leftMs, breakMs);
+            return true;
+        }
+        return false;
+    }
+
+    struct LockFearPlan
+    {
+        bool (*Setup)(Ctx& c, Unit* t, FearWin const& w);           // DoTs / setup casts for the window
+        uint32 nukes[2];                                            // timed hit: the first one ready
+        bool (*Rotation)(Ctx& c, Unit* t, float mana, bool moving);  // kill through the fear
+    };
+
+    // the layer's "target in our cc" cancel keeps a cast the fear window started on its target
+    bool LockKeepCcCast(Ctx& c, Unit* t)
+    {
+        LockMem& lm = LockOf(c);
+        return lm.winTgt == t->GetGUID().GetRawValue() && c.now - lm.winCastMs < 5000;
+    }
+
+    // a hostile spell may go at t: not in our breakable CC, unless the fear window kills through it
+    bool LockNoHit(Ctx& c, Unit* t) { return InBreakableCc(t) && !LockOf(c).hitThrough; }
+
+    bool LockFearWindow(Ctx& c, FearWin const& w, float mana, LockFearPlan const& pl)
+    {
+        Player* bot = c.bot;
+        Player* t = w.t;
+        LockMem& lm = LockOf(c);
+        if (CastingNow(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            return true;
+        auto mark = [&]() {
+            lm.winTgt = t->GetGUID().GetRawValue();
+            lm.winCastMs = c.now;
+        };
+        float d = Dist(bot, t);
+        if (d > 34.0f || !Los(bot, t))
+        {
+            MoveTo(c, t->GetPositionX(), t->GetPositionY(), t->GetPositionZ(), "fear window: to range");
+            return true;
+        }
+        // a low target dies through the fear (the hit breaks it anyway at the end)
+        uint32 nuke = 0;
+        for (uint32 n : pl.nukes)
+            if (n && Rank(c, n) && Ready(c, Rank(c, n)))
+            {
+                nuke = n;
+                break;
+            }
+        float hitDmg = nuke ? LockEstHit(c, t, nuke) : 0.0f;
+        if (Hp(t) < Pm(c, PRM_CC_FINISH_HP) || (hitDmg > 0.0f && float(t->GetHealth()) < hitDmg * 0.9f))
+        {
+            lm.hitThrough = true;
+            bool r = pl.Rotation(c, t, mana, false);
+            lm.hitThrough = false;
+            if (r)
+            {
+                mark();
+                Act(c, "fear window: kill through");
+                return true;
+            }
+        }
+        bool melee = IsMeleeP(t);
+        // a melee: the snare curse first (no damage), then distance while the fear lasts
+        if (melee && !HasOurCurse(c, t) && Rank(c, L_COEX) && !t->HasAura(A_HOF) &&
+            Cast(c, t, L_COEX, "curse of exhaustion (fear window)"))
+            return true;
+        if (melee && d < 14.0f && w.endMs > 1000 && !Rooted(bot))
+        {
+            float x, y, z;
+            if (AwayPoint(c, t, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
+            {
+                MoveTo(c, x, y, z, "fear window: make distance");
+                return true;
+            }
+        }
+        if (MovingNow(bot) && c.s->moving)
+            StopMove(c);
+        // DoTs / setup the fear can take (hurt with a melee feared: keep the fear clean, the hit at its end only)
+        if (!(melee && Hp(bot) < 40.0f) && pl.Setup(c, t, w))
+        {
+            mark();
+            return true;
+        }
+        // the big hit timed to land as the fear ends
+        if (nuke && w.endMs <= int32(LockLandMs(c, t, nuke)) + 300 && LockCast(c, t, nuke, "fear window: timed hit"))
+        {
+            mark();
+            return true;
+        }
+        // free time: mana for later
+        if (mana < 70.0f && Hp(bot) > 60.0f && w.endMs > 1600 && Cast(c, bot, L_LIFETAP, "life tap (fear window)"))
+            return true;
+        return false;
+    }
+
+    // ------------------------------------------------------------------------------------------------
     // Affliction
     // ------------------------------------------------------------------------------------------------
     Kit const KIT_WARLOCK_AFF = MakeWarlockKit();
     LockFlavor const FLAVOR_AFF = {SPELL_SCHOOL_MASK_SHADOW, L_IMMO};
 
-    bool AffMaintain(Ctx& c, Player* tgt, Player* onMe, float mana) { return LockReflexes(c, tgt, onMe, mana, FLAVOR_AFF); }
-
     bool AffRotation(Ctx& c, Unit* t, float mana, bool moving)
     {
         Player* bot = c.bot;
-        if (!t || InBreakableCc(t) || DamageImmune(t))
+        if (!t || LockNoHit(c, t) || DamageImmune(t))
             return false;
         // Nightfall: instant Shadow Bolt
         if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))
@@ -441,5 +685,29 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_WARLOCK_AFF = {&KIT_WARLOCK_AFF, &AffRotation, nullptr, &AffMaintain, nullptr};
+    // fear window: Unstable Affliction (no hit at all, punishes the dispel), Corruption and the curse; hurt: Drain Life
+    // into the end of the fear
+    bool AffFearSetup(Ctx& c, Unit* t, FearWin const& w)
+    {
+        Player* bot = c.bot;
+        if (Hp(bot) < 50.0f && w.endMs < 1500 && LockCast(c, t, L_DRAINLIFE, "drain life (fear window end)"))
+            return true;
+        uint32 ua = Rank(c, L_UA);
+        if (ua && !t->HasAura(ua, bot->GetGUID()) && w.endMs > int32(CastMsOf(c, L_UA)) + 300 &&
+            LockCast(c, t, L_UA, "unstable affliction (fear window)"))
+            return true;
+        return LockDots(c, t, true, L_COA, "curse of agony (fear window)");
+    }
+
+    LockFearPlan const PLAN_AFF = {&AffFearSetup, {L_HAUNT, L_SB}, &AffRotation};
+
+    bool AffMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
+    {
+        if (LockReflexes(c, tgt, onMe, mana, FLAVOR_AFF))
+            return true;
+        FearWin w;
+        return LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_AFF);
+    }
+
+    RangedSpec const SPEC_WARLOCK_AFF = {&KIT_WARLOCK_AFF, &AffRotation, nullptr, &AffMaintain, nullptr, nullptr, &LockKeepCcCast};
 }  // namespace BrainImpl

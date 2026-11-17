@@ -540,6 +540,8 @@ namespace BrainImpl
         BotState& s = *c.s;
         if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             return;
+        // our CC on the target: hit through it when it is low / about to end (CcWindow.h)
+        CcHitThrough ccHit(c, int32(Pm(c, PRM_CC_MELEE_LEAD_MS)));
         Player* tgt = MeleeTarget(c);
 
         // reflexes (off-GCD first) -------------------------------------------------------------------
@@ -574,6 +576,12 @@ namespace BrainImpl
             PetAttack(c, nullptr);
             if (bot->GetVictim())
                 bot->AttackStop();
+            // our own CC on the enemy: bandage / heal / rebuff / stay on it instead of standing (CcWindow.h)
+            if (CcWindowTick(c, true))
+            {
+                SetState(c, St::Approach);
+                return;
+            }
             Player* closest = nullptr;
             for (Player* e : c.enemies)
                 if (!closest || Dist(bot, e) < Dist(bot, closest))

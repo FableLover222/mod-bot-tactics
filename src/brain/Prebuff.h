@@ -94,6 +94,8 @@ namespace BrainImpl
                 if (!(fa && bot->HasAura(fa)) && !(da && bot->HasAura(da)) &&
                     (Cast(c, bot, L_FELARMOR, "prebuff fel armor") || Cast(c, bot, L_DEMONARMOR, "prebuff demon armor")))
                     return true;
+                if (LockSoulLink(c, "prebuff soul link"))
+                    return true;
                 float mana = ManaPct(bot);
                 if (mana < 90.0f && Hp(bot) > 80.0f && Cast(c, bot, L_LIFETAP, "prebuff life tap"))
                     return true;

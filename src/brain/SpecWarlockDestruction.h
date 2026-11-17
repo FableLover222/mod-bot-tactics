@@ -72,6 +72,27 @@ namespace BrainImpl
         return false;
     }
 
+    bool DestroRotation(Ctx& c, Unit* t, float mana, bool moving);
+
+    // fear window: Corruption and the curse; Immolate when its hit leaves the fear standing and there is still time for
+    // the Chaos Bolt after it (Conflagrate follows once the fear is over)
+    bool LockImmolateInFear(Ctx& c, Unit* t, FearWin const& w)
+    {
+        uint32 immo = Rank(c, L_IMMO);
+        return immo && !t->HasAura(immo, c.bot->GetGUID()) && LockEstHit(c, t, L_IMMO) < float(w.budget) * 0.6f &&
+               w.endMs > int32(CastMsOf(c, L_IMMO) + CastMsOf(c, L_CHAOS)) + 500 &&
+               LockCast(c, t, L_IMMO, "immolate (fear window)");
+    }
+
+    bool DestroFearSetup(Ctx& c, Unit* t, FearWin const& w)
+    {
+        if (LockDots(c, t, true, L_COE, "curse of the elements (fear window)"))
+            return true;
+        return LockImmolateInFear(c, t, w);
+    }
+
+    LockFearPlan const PLAN_DESTRO = {&DestroFearSetup, {L_CHAOS, L_INCIN}, &DestroRotation};
+
     bool DestroMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_DESTRO))
@@ -80,13 +101,14 @@ namespace BrainImpl
             LockManaPotion(c);  // off-GCD
         if (mana < 25.0f && Hp(c.bot) > 45.0f && !onMe && Cast(c, c.bot, L_LIFETAP, "life tap (low mana)"))
             return true;
-        return false;
+        FearWin w;
+        return LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_DESTRO);
     }
 
     bool DestroRotation(Ctx& c, Unit* t, float mana, bool moving)
     {
         Player* bot = c.bot;
-        if (!t || InBreakableCc(t) || DamageImmune(t))
+        if (!t || LockNoHit(c, t) || DamageImmune(t))
             return false;
         float th = Hp(t);
         if (th < 20.0f && Cast(c, t, L_SBURN, "shadowburn (execute)"))
@@ -128,5 +150,6 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_WARLOCK_DESTRO = {&KIT_WARLOCK_DESTRO, &DestroRotation, nullptr, &DestroMaintain, nullptr};
+    RangedSpec const SPEC_WARLOCK_DESTRO = {&KIT_WARLOCK_DESTRO, &DestroRotation, nullptr, &DestroMaintain, nullptr, nullptr,
+                                            &LockKeepCcCast};
 }  // namespace BrainImpl

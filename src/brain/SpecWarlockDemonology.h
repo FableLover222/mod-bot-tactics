@@ -71,10 +71,28 @@ namespace BrainImpl
         return false;
     }
 
+    bool DemoRotation(Ctx& c, Unit* t, float mana, bool moving);
+
+    bool DemoFearSetup(Ctx& c, Unit* t, FearWin const& w)
+    {
+        if (LockDots(c, t, true, L_COA, "curse of agony (fear window)"))
+            return true;
+        uint32 immo = Rank(c, L_IMMO);
+        return immo && !t->HasAura(immo, c.bot->GetGUID()) && LockEstHit(c, t, L_IMMO) < float(w.budget) * 0.6f &&
+               w.endMs > int32(CastMsOf(c, L_IMMO) + CastMsOf(c, L_SB)) + 500 && LockCast(c, t, L_IMMO, "immolate (fear window)");
+    }
+
+    LockFearPlan const PLAN_DEMO = {&DemoFearSetup, {L_SB, 0}, &DemoRotation};
+
     bool DemoMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_DEMO))
             return true;
+        {
+            FearWin w;
+            if (LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_DEMO))
+                return true;
+        }
         Player* bot = c.bot;
         uint32 meta = Rank(c, L_META);
         bool inMeta = meta && bot->HasAura(meta);
@@ -112,7 +130,7 @@ namespace BrainImpl
     bool DemoRotation(Ctx& c, Unit* t, float mana, bool moving)
     {
         Player* bot = c.bot;
-        if (!t || InBreakableCc(t) || DamageImmune(t))
+        if (!t || LockNoHit(c, t) || DamageImmune(t))
             return false;
         if (LockDots(c, t, true, L_COA, "curse of agony"))
             return true;
@@ -139,5 +157,5 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_WARLOCK_DEMO = {&KIT_WARLOCK_DEMO, &DemoRotation, nullptr, &DemoMaintain, nullptr};
+    RangedSpec const SPEC_WARLOCK_DEMO = {&KIT_WARLOCK_DEMO, &DemoRotation, nullptr, &DemoMaintain, nullptr, nullptr, &LockKeepCcCast};
 }  // namespace BrainImpl
