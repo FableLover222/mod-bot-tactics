@@ -2615,7 +2615,7 @@ namespace
             //   prey dead, his side killed >= BandDeadPct of the band            -> no change (an even trade)
             //   prey dead, >= GroupDeadPct of his fighting companions dead (or solo) -> DeathTierLoss
             //   prey dead, his companions held                                    -> no change
-            //   prey alive, >= SurviveGroupDeadPct of his companions dead, band below BandDeadPct -> no change
+            //   prey alive, >= SurviveGroupDeadPct of his companions dead, band below BandDeadPct -> DeathTierLoss
             //   prey alive otherwise (band wiped / fled / dissolved / timed out)  -> +1
             // Target offline / dead of something else -> no change (judge = false).
             FightTally const tally = TallyFight(b, deathMs);
@@ -2668,13 +2668,18 @@ namespace
                         if (tally.groupN && PctAtLeast(tally.groupDead, tally.groupN, cfg.surviveGroupDeadPct) &&
                             !bandBroken)
                         {
+                            // owner 2026-11-17: a prey who escapes alive (a rogue can always vanish) while
+                            // the band kills most of his fighting group was still defeated -> tier loss
                             verdict = "fell";
-                            NotorietyUnchanged(
+                            g_deathTierTaken[preyRaw] = g_now;
+                            NotorietyKilled(
                                 b.targetPlayer, b.id,
-                                Acore::StringFormat("You survived, but your group fell ({}) and the band lost only {}",
+                                Acore::StringFormat("You escaped, but your group fell to the war-band ({}; the band "
+                                                    "lost only {}).",
                                                     groupStr, bandStr),
                                 Acore::StringFormat("{}: prey alive, but {}; band lost only {}", reason, groupStr,
-                                                    bandStr));
+                                                    bandStr),
+                                &tierOld, &tierNew);
                         }
                         else
                         {
