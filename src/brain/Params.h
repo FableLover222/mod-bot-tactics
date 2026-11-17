@@ -205,7 +205,10 @@ namespace BrainImpl
     S(WARRIOR, 0, MELEE_BURST_TGT_HP,    80) \
     /* tuning 2026-11-16: Enraged Regeneration below 50% (was 60%). Fresh mirror vs 60: 112-80 (58.3%, CI 51.3-65.1%); \
        vs old-AI Ret 32-32 vs 23-41, vs brain Arms 16-48 vs 16-48 */ \
-    S(WARRIOR, 1, MELEE_DEFMINOR_HP_WAR, 50)
+    S(WARRIOR, 1, MELEE_DEFMINOR_HP_WAR, 50) \
+    /* tuning 2026-11-17: Shadowfiend below 65% mana (was 55%). Disc mirror 106-22, vs brain Frost mage 32-32 vs 26-38; \
+       validation 32 duels per cell, 55 vs 65: Ret 7 vs 9, Blood DK 1 vs 0, Feral 5 vs 5, Assassination 32 vs 32 */ \
+    S(PRIEST, 0, DISC_FIEND_MANA, 65)
     // clang-format on
 
     struct PrmSpecDef
