@@ -6,6 +6,23 @@ namespace BrainImpl
 {
     bool DispelUseful(Unit* u, bool friendly);
 
+    // TEMP arena A/B team bits for Disc team play (outside Team.h's range); removed / folded in before a commit
+    enum : uint32
+    {
+        TX_PSBURST = 1024,  // Pain Suppression on an ally under enemy burst below 65%
+        TX_PI = 2048,       // Power Infusion on the partner's burst window
+        TX_PEEL = 4096,     // Psychic Scream an enemy melee off the partner
+        TX_FEARWARD = 8192, // Fear Ward on an ally vs warrior / priest / warlock
+        TX_TRIAGE = 16384,     // (RoleHealer) heal target = the lowest ally in range and line of sight
+        TX_ALLDISPEL = 32768,  // dispel hard CC off any ally, not only the first one
+        TX_PRESHIELD = 65536,  // PW:Shield the ally the enemies are hitting before the damage lands
+        TX_FOCUS = 131072,     // Inner Focus before a needed Penance
+        TX_STUNPS = 262144,    // (BrainImpl) Pain Suppression on ourselves inside a stun, if the core allows it
+        TX_THREAT = 524288,    // (BrainImpl) out of combat: shield up when an enemy player is within 30 yd
+    };
+    // arena: the team bits (".bench arena ... team="), plus disc.team everywhere (world groups, battlegrounds, duels)
+    uint32 DiscTeamX(Ctx& c) { return (c.world ? 0u : TeamBits(c)) | uint32(Pm(c, PRM_DISC_TEAM)); }
+
     // an enemy shoots / casts at us or hits us (any range)
     bool AttackedByAny(Ctx& c)
     {
@@ -171,6 +188,92 @@ namespace BrainImpl
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
+        // TEMP Disc teammate arms (DiscTeamX: arena team bits, disc.team elsewhere); folded in once measured
+        uint32 tb = DiscTeamX(c);
+        if (tb & (TX_PSBURST | TX_PI | TX_PEEL | TX_FEARWARD | TX_ALLDISPEL | TX_PRESHIELD | TX_FOCUS))
+        {
+            auto reach = [&](Player* a) { return a == bot || (Dist(bot, a) < 40.0f && Los(bot, a)); };
+            // TX_PSBURST: Pain Suppression on the ally an enemy bursts on (Recklessness, Avenging Wrath, Shadow Dance ...)
+            // below 65% - before the damage lands (arena 2v2 baseline: PS 0.9 per match at 34% HP)
+            if (tb & TX_PSBURST)
+                for (Player* a : c.allies)
+                    if (Hp(a) < 65.0f && reach(a))
+                        for (Player* e : c.enemies)
+                            if (e->GetVictim() == a && EnemyBursting(e) && Cast(c, a, P_PAINSUP, "pain suppression (enemy burst)"))
+                                return true;
+            // TX_ALLDISPEL: hard CC (Polymorph, Fear, HoJ, Freeze, roots on a melee) off ANY ally, not only the first one
+            if ((tb & TX_ALLDISPEL) && lh > 25.0f)
+                for (Player* a : c.allies)
+                    if (a != bot && reach(a) && DispelUseful(a, true) && PartnerDispelWorth(c, a) &&
+                        Cast(c, a, P_DISPEL, "dispel ally cc"))
+                        return true;
+            // TX_PRESHIELD: shield the ally the enemies are hitting (most attackers first) whenever Weakened Soul allows
+            if ((tb & TX_PRESHIELD) && ManaPct(bot) > 20.0f)
+            {
+                Player* best = nullptr;
+                int bestOn = 0;
+                for (Player* a : c.allies)
+                {
+                    if (!reach(a) || a->HasAura(P_WEAKSOUL) || a->HasAura(Rank(c, P_SHIELD)))
+                        continue;
+                    int on = 0;
+                    for (Player* e : c.enemies)
+                        if (e->GetVictim() == a || (e->GetTarget() == a->GetGUID() && !IsMeleeP(e)))
+                            ++on;
+                    if (on > bestOn || (on == bestOn && on && best && Hp(a) < Hp(best)))
+                    {
+                        best = a;
+                        bestOn = on;
+                    }
+                }
+                if (best && !(stealer && best == bot && Hp(bot) > 92.0f) && Cast(c, best, P_SHIELD, "pw:shield (focused ally)"))
+                    return true;
+            }
+            // TX_PI: Power Infusion on an ally's burst window (its burst cooldown up or its target below 50%); baseline 0
+            if ((tb & TX_PI) && lh > 40.0f)
+                for (Player* a : c.allies)
+                {
+                    if (a == bot || !reach(a) || a->HasAura(10060) || IsHealerP(a))
+                        continue;
+                    Unit* v = a->GetVictim();
+                    bool window = EnemyBursting(a) || (v && v->GetTypeId() == TYPEID_PLAYER && Hp(v) < 50.0f && !DamageImmune(v));
+                    if (window && Cast(c, a, 10060, "power infusion (ally burst)"))
+                        return true;
+                }
+            // (TX_PI alone: Power Infusion on ourselves - faster, cheaper heals when we are the one dropping, or the
+            // damage race in a 1v1 with the target below 60%; audit: Disc PI 0.08 per fight vs old AI 0.85)
+            if ((tb & TX_PI) && !bot->HasAura(10060) &&
+                (Hp(bot) < 50.0f || (c.allies.size() == 1 && c.enemies.size() == 1 && Hp(c.enemies[0]) < 60.0f)) &&
+                Cast(c, bot, 10060, "power infusion (self)"))
+                return true;
+            // TX_FOCUS: Inner Focus (no GCD) right before a needed big heal (audit: 0.00-0.09 per fight vs old AI 0.4-1.0)
+            if ((tb & TX_FOCUS) && lh < 55.0f && Rank(c, 14751) && Ready(c, Rank(c, 14751)) && Ready(c, Rank(c, P_PENANCE)))
+                Cast(c, bot, 14751, "inner focus (before penance)");
+            // TX_PEEL: an enemy melee on an ally in our Scream reach while the ally drops: fear it off (baseline 0.06
+            // Screams per match - only for a melee on ourselves)
+            if (tb & TX_PEEL)
+                for (Player* e : c.enemies)
+                {
+                    Unit* v = e->GetVictim();
+                    if (!v || v == bot || !IsMeleeP(e) || Dist(bot, e) > 7.5f || v->GetTypeId() != TYPEID_PLAYER || Hp(v) >= 60.0f)
+                        continue;
+                    if (std::find(c.allies.begin(), c.allies.end(), v) != c.allies.end() && !FearImmune(e) && !InBreakableCc(e) &&
+                        !DamageImmune(e) && BtPvp::DrAllows(e, Rank(c, P_SCREAM)) && Cast(c, bot, P_SCREAM, "psychic scream (peel ally)"))
+                        return true;
+                }
+            // TX_FEARWARD: Fear Ward on an ally (most attacked) while an enemy warrior / priest / warlock is in the fight
+            if ((tb & TX_FEARWARD) && Rank(c, P_FEARWARD))
+            {
+                bool fearer = false;
+                for (Player* e : c.enemies)
+                    if (e->getClass() == CLASS_WARRIOR || e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_WARLOCK)
+                        fearer = true;
+                if (fearer)
+                    for (Player* a : c.allies)
+                        if (a != bot && reach(a) && !a->HasAura(Rank(c, P_FEARWARD)) && Cast(c, a, P_FEARWARD, "fear ward ally"))
+                            return true;
+            }
+        }
         // v114: Desperate Prayer (instant self heal) and the racial / potion sustain when we are the low one
         if (Hp(bot) < Pm(c, PRM_DISC_DESPERATE_HP) && Cast(c, bot, P_DESPERATE, "desperate prayer"))
             return true;

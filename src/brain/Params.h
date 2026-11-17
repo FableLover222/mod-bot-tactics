@@ -168,7 +168,8 @@
     X(DISC_TOPUP_PENANCE_HP,    "disc.topup_penance_hp",       80,   0, 100)   /* not healer duel / arena eff */ \
     X(DISC_TOPUP_FLASH_HP,      "disc.topup_flash_hp",         85,   0, 100) \
     X(DISC_OFFENSE_SAFE_HP,     "disc.offense_safe_hp",        75,   0, 101)   /* trained: offense when self + low above */ \
-    X(DISC_FIEND_MANA,          "disc.fiend_mana",             55,   0, 100)   /* Shadowfiend below this mana % */
+    X(DISC_FIEND_MANA,          "disc.fiend_mana",             55,   0, 100)   /* Shadowfiend below this mana % */ \
+    X(DISC_TEAM,                "disc.team",                    0,   0, 1048575) /* TEMP Disc teammate arms (SpecPriestDisc.h TX_*) */
 // clang-format on
 
 namespace BrainImpl

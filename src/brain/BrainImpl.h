@@ -435,6 +435,31 @@ namespace BrainImpl
                     Prebuff(pc, bot->duel->Opponent);
                 }
             }
+            // rogue-priest TEMP arm (disc.team bit 524288): a Disc out of combat in the world with an attackable enemy
+            // player within 30 yd shields itself before the opener lands (Inner Fire, PW:Shield, Fear Ward vs a
+            // warrior - Prebuff.h); owner, live13: rogues opened on unshielded priests
+            if (!duel && !bot->IsInCombat() && !bg && bot->getClass() == CLASS_PRIEST && bot->IsAlive() && !bot->IsMounted() &&
+                g_worldOn.load(std::memory_order_relaxed) && AiFactory::GetPlayerSpecTab(bot) == 0 &&
+                (uint32(PrmRow(bot->GetGUID().GetRawValue(), bot->getClass(), 0)[PRM_DISC_TEAM].load(std::memory_order_relaxed)) & 524288u))
+            {
+                Player* threat = nullptr;
+                for (ObjectGuid const& g : ai->GetAiObjectContext()->GetValue<GuidVector>("nearest enemy players")->Get())
+                    if (Player* e = ObjectAccessor::GetPlayer(*bot, g))
+                        if (e->IsAlive() && bot->IsValidAttackTarget(e) && bot->IsWithinDistInMap(e, 30.0f) &&
+                            (!threat || bot->GetDistance(e) < bot->GetDistance(threat)))
+                            threat = e;
+                if (threat)
+                {
+                    Ctx pc;
+                    pc.bot = bot;
+                    pc.ai = ai;
+                    pc.s = &StateOf(bot);
+                    pc.now = getMSTime();
+                    pc.world = true;
+                    pc.pv = PrmRow(bot->GetGUID().GetRawValue(), bot->getClass(), 0);
+                    Prebuff(pc, threat);
+                }
+            }
             if (!duel && !bot->IsInCombat())
                 return Off(bot);
             if (duel)
@@ -719,6 +744,14 @@ namespace BrainImpl
             // a stunned mage with an enemy on it Blinks out (Blink removes stuns) before spending the trinket
             if (CasterWhileControlled(c))
                 return true;
+            // rogue-priest TEMP arm (disc.team / team bit 262144): Pain Suppression on ourselves inside a stun when the
+            // core marks it usable while stunned (owner, live13: Disc priests "stood and took" a rogue's stun chain)
+            if (bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (DiscTeamX(c) & 262144u) &&
+                Hp(bot) < 70.0f && bot->HasAuraType(SPELL_AURA_MOD_STUN))
+                if (uint32 ps = Rank(c, P_PAINSUP))
+                    if (SpellInfo const* psi = sSpellMgr->GetSpellInfo(ps))
+                        if (psi->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) && Cast(c, bot, P_PAINSUP, "pain suppression (stunned)", true))
+                            return true;
             BreakCc(c);
             return true;
         }

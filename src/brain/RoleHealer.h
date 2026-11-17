@@ -171,6 +171,8 @@ namespace BrainImpl
         return true;
     }
 
+    uint32 DiscTeamX(Ctx& c);  // SpecPriestDisc.h (TEMP Disc teammate arms)
+
     void HealerTick(Ctx& c, HealerSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -211,8 +213,11 @@ namespace BrainImpl
 
         // heal target: lowest ally
         Player* low = bot;
+        // (rogue-priest TEMP arm, Disc TX_TRIAGE 16384: only allies in range and line of sight - a heal at an ally
+        // behind a wall fails and the next-lowest ally in sight got nothing)
+        bool triage = bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (DiscTeamX(c) & 16384u);
         for (Player* a : c.allies)
-            if (Hp(a) < Hp(low))
+            if (Hp(a) < Hp(low) && (!triage || (Dist(bot, a) < 40.0f && Los(bot, a))))
                 low = a;
         float lh = Hp(low);
         Player* lastT = LastHealerLeft(c) ? DamageTarget(c) : nullptr;
