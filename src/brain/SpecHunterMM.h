@@ -35,6 +35,30 @@ namespace BrainImpl
         return worth && worth * 2 >= total;
     }
 
+    // hunter.fable_variant (Params.h; 0 = the rules before; MM only). Bits:
+    //   HF_STEADY  Steady Shot fills every GCD no instant takes. The role layer holds the filler while any enemy has a
+    //              ready interrupt in reach (InterruptThreat), but Steady Shot is a physical shot: no kick, Counterspell
+    //              or Silencing Shot stops it. In a hunter mirror both Silencing Shots stay ready all duel, so the brain
+    //              never cast Steady Shot at all (same vs a mage's Counterspell, a DK's Strangulate ...). Still held
+    //              while a free melee is within 15 yd, as before.
+    //   HF_READY   Readiness as a second burst: right after Chimera + Aimed went out on a non-melee target (both back
+    //              at once, Arcane Shot not spent yet), and for a second Kill Shot on a target in execute range. Before
+    //              it only came after Rapid Fire ran out and a defensive was on cooldown - in a 20 s duel never.
+    //   HF_STING   Serpent Sting before Chimera Shot (Chimera deals 40% of the sting at once and refreshes it).
+    //   HF_TSA     Trueshot Aura (+10% attack power; never cast by the brain) in a free moment: nothing to shoot, on
+    //              the run with no instant ready, or instead of one Steady Shot early in the fight.
+    enum : uint32 { HF_STEADY = 1, HF_READY = 2, HF_STING = 4, HF_TSA = 8 };
+    inline bool HunterFv(Ctx& c, uint32 bit)
+    {
+        return c.s->tab == 1 && (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
+    }
+
+    bool HunterTrueshot(Ctx& c)
+    {
+        uint32 tsa = Rank(c, 19506);
+        return tsa && !c.bot->HasAura(tsa) && Cast(c, c.bot, 19506, "trueshot aura");
+    }
+
     // Hunter instant shots (all usable on the move: Cast() turns to a target behind us for one tick). Shared by the
     // kiting state and the standing rotation. Returns true when one went out.
     bool HunterInstants(Ctx& c, Unit* t, float mana, bool kiting)
@@ -45,6 +69,11 @@ namespace BrainImpl
         float th = Hp(t);
         if (th < 20.0f && Cast(c, t, H_KILL, kiting ? "kill shot (moving)" : "kill shot"))
             return true;
+        // variant: a second Kill Shot now beats everything else (Readiness resets it)
+        if (th < 20.0f && HunterFv(c, HF_READY) && Dist(bot, t) < 40.0f && Los(bot, t))
+            if (uint32 ks = Rank(c, H_KILL))
+                if (bot->GetSpellCooldownDelay(ks) > 2500 && Cast(c, bot, H_READINESS, "readiness (second kill shot)"))
+                    return true;
         // v115: Kill Command whenever the pet is on the target (old AI 1.75 / round, brain 0)
         if (Pet* pet = bot->GetPet())
             if (pet->IsAlive() && pet->GetDistance(t) < 8.0f && Cast(c, bot, H_KILLCMD, "kill command"))
@@ -62,6 +91,11 @@ namespace BrainImpl
             if (e != t && IsHealerP(e) && th < 40.0f && Dist(bot, e) <= 15.0f && !InBreakableCc(e) &&
                 BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter healer (kill window)"))
                 return true;
+        Player* tp = t->ToPlayer();
+        bool stingOk = tp && !IsMeleeP(tp) && !t->HasAura(Rank(c, H_SERPENT), bot->GetGUID());
+        // variant: the sting first, so Chimera Shot has it to work with
+        if (stingOk && HunterFv(c, HF_STING) && Cast(c, t, H_SERPENT, kiting ? "serpent sting (moving)" : "serpent sting"))
+            return true;
         if (Cast(c, t, H_CHIMERA, kiting ? "chimera shot (moving)" : "chimera shot"))
             return true;
         if (Cast(c, t, H_AIMED, kiting ? "aimed shot (moving)" : "aimed shot"))
@@ -73,12 +107,28 @@ namespace BrainImpl
                 Cast(c, e, H_VIPERSTING, "viper sting healer"))
                 return true;
         // Serpent Sting only on a target our healer will not fear (non-melee)
-        Player* tp = t->ToPlayer();
-        if (tp && !IsMeleeP(tp) && !t->HasAura(Rank(c, H_SERPENT), bot->GetGUID()) &&
-            Cast(c, t, H_SERPENT, kiting ? "serpent sting (moving)" : "serpent sting"))
+        if (stingOk && Cast(c, t, H_SERPENT, kiting ? "serpent sting (moving)" : "serpent sting"))
             return true;
         if (Cast(c, t, H_ARCANE, kiting ? "arcane shot (moving)" : "arcane shot"))
             return true;
+        // variant: no instant left for this GCD
+        if (kiting)
+            return HunterFv(c, HF_TSA) && HunterTrueshot(c);
+        if (HunterFv(c, HF_STEADY) && !Casting(bot) && !MovingNow(bot) && !MeleeOn(c, bot, 15.0f))
+        {
+            // a big instant back within a moment: wait for it instead of locking it out behind a cast
+            for (uint32 first : {uint32(H_CHIMERA), uint32(H_AIMED)})
+                if (uint32 id = Rank(c, first))
+                {
+                    uint32 left = bot->GetSpellCooldownDelay(id);
+                    if (left > 0 && left <= 350)
+                        return false;
+                }
+            if (HunterFv(c, HF_TSA) && th > 50.0f && Hp(bot) > 40.0f && HunterTrueshot(c))
+                return true;
+            if (Cast(c, t, H_STEADY, "steady shot (fill)"))
+                return true;
+        }
         return false;
     }
 
@@ -171,6 +221,16 @@ namespace BrainImpl
                 Cast(c, e, H_SCATTER, "scatter (interrupt, silencing shot down)", true))
                 return true;
         }
+        // variant: Readiness as a second burst on a non-melee target - Chimera and Aimed Shot both just went out
+        if (HunterFv(c, HF_READY) && tgt && !onMe && !IsMeleeP(tgt) && !InBreakableCc(tgt) && Dist(bot, tgt) < 35.0f &&
+            Los(bot, tgt))
+        {
+            uint32 ch = Rank(c, H_CHIMERA);
+            uint32 ai = Rank(c, H_AIMED);
+            if (ch && ai && bot->GetSpellCooldownDelay(ch) > 4000 && bot->GetSpellCooldownDelay(ai) > 4000 &&
+                Cast(c, bot, H_READINESS, "readiness (second burst)"))
+                return true;
+        }
         // Readiness: a second Rapid Fire (and Deterrence / Silencing / Scatter back) once the first one ran out
         uint32 rapid = Rank(c, H_RAPID);
         if (tgt && rapid && OnCd(bot, rapid) && !bot->HasAura(rapid) && bot->GetSpellCooldownDelay(rapid) > 30000 &&
@@ -191,7 +251,10 @@ namespace BrainImpl
             if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
                 attacked = true;
         RacialSustain(c, attacked);
-        return HunterAspects(c, tgt, onMe, mana);
+        if (HunterAspects(c, tgt, onMe, mana))
+            return true;
+        // variant: nothing to shoot (enemy immune / in our CC / out of sight) - the free moment for Trueshot Aura
+        return !tgt && HunterFv(c, HF_TSA) && HunterTrueshot(c);
     }
 
     RangedSpec const SPEC_HUNTER_MM = {&KIT_HUNTER, &HunterInstants, &HunterSteady, &HunterMmMaintain, &AutoShot,
