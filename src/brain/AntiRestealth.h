@@ -236,6 +236,9 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!bot->IsAlive() || Casting(bot) || Controlled(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
             return false;
+        // Enhancement shaman: 95/96 -> 84/96 duels won vs the rogue bot with the hook on (bench6 2026-11-18): it stays on its melee rotation
+        if (bot->getClass() == CLASS_SHAMAN && c.s->tab == 1)
+            return false;
         if ((sw & 2) && ar::VanishAoe(c))
             return true;
         if (!(sw & 1))
