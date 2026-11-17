@@ -83,7 +83,7 @@ namespace BrainImpl
     //              and both waited for "the melee is slowed" / "Disengage is down" (10 s at 0 yd, 100% -> 45%).
     //   HF_STEALTH2 a duel opponent that starts in stealth (never seen, so no ghost): Flare and Frost Trap at our feet.
     enum : uint32 { HF_NOWASTE = 16, HF_RAPID = 32, HF_STAND = 64, HF_BUBBLE = 128, HF_TRAP = 256, HF_STEALTH = 512,
-                    HF_DETER = 1024, HF_STUCK = 2048, HF_STEALTH2 = 4096 };
+                    HF_DETER = 1024, HF_STUCK = 2048, HF_STEALTH2 = 4096, HF_MELEE = 8192 };
     inline bool HunterV2(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_HUNTER && c.s->tab == 1 && (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
@@ -374,6 +374,21 @@ namespace BrainImpl
                     else if (meleeFree || d >= (Rooted(onMe) ? 11.0f : 18.0f))
                         s.kiteRun = false;
                     run = run || s.kiteRun || (immuneUp && d < 28.0f);
+                }
+                // HF_MELEE: the melee is in reach and at least as fast as we are (we are snared, it is not): the run gains
+                // nothing and shows it our back (no dodge / parry, no shot: 57 kite moves and ~3 damage shots per rogue duel).
+                // Fight it face to face (auto attack, Raptor Strike) until a tool is back - the peel block above runs first
+                // every tick (Wing Clip, Scatter, Disengage, Master's Call).
+                if (run && HunterV2(c, HF_MELEE) && d <= 5.5f && !Rooted(onMe) && !Controlled(onMe) && !immuneUp && !PhysImmune(onMe) &&
+                    bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f)
+                {
+                    if (MovingNow(bot) && s.moving)
+                        StopMove(c);
+                    MeleeOnTarget(c, onMe);
+                    PetAttack(c, onMe);
+                    if (!casting && k.meleeStrike)
+                        Cast(c, onMe, k.meleeStrike, "raptor strike (cannot outrun)");
+                    return;
                 }
                 if (run)
                 {

@@ -247,6 +247,16 @@ namespace BrainImpl
         return 0;
     }
 
+    // MF_CAST is off against a Feral druid altogether (measured, same bench and lanes: 32/96 with it, 32/64 without -
+    // and 16/32 with bits 1-16 only)
+    bool MageDruidMelee(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if (e->getClass() == CLASS_DRUID && IsMeleeP(e))
+                return true;
+        return false;
+    }
+
     // MF_CAST: stand and cast under the melee on us (see the enum)
     bool MageTurret(Ctx& c)
     {
@@ -255,6 +265,10 @@ namespace BrainImpl
         Player* bot = c.bot;
         Player* on = MeleeOn(c, bot, 8.0f);
         if (!on || Rooted(on) || Hp(bot) < 30.0f || PhysImmune(on))
+            return false;
+        // not against a cat / bear: standing lost (Feral 22/64 with the stand vs 16/32 with the kite, same bench and lanes -
+        // every Frostbolt costs more health than it takes; Ret 29/32 vs 17/32 the other way)
+        if (on->getClass() == CLASS_DRUID)
             return false;
         if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200))
             return false;
@@ -556,7 +570,7 @@ namespace BrainImpl
                 Act(c, "cancel cast (interrupt threat)");
             }
             else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
-                     (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
+                     (MageFv(c, MF_CAST) && !MageDruidMelee(c) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
             {
                 // emergencies stay possible (Ice Block interrupts our own cast)
                 if (hp < (MageFv(c, MF_BLOCK) ? 28.0f : 20.0f) && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
