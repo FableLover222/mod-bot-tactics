@@ -402,8 +402,9 @@ namespace BrainImpl
                 return true;
             }
         }
-        // peel by pressure: our healer is in trouble, hit its attacker for a few seconds
-        if (hh < Pm(c, PRM_MELEE_PEEL_PRESSURE_HP) && att != tgt && Dist(bot, att) < 30.0f && !InBreakableCc(att) && !DamageImmune(att))
+        // peel by pressure: our healer is in trouble, hit its attacker for a few seconds (not while the master's
+        // ordered target is up - the order wins over our own swap)
+        if (!c.order && hh < Pm(c, PRM_MELEE_PEEL_PRESSURE_HP) && att != tgt && Dist(bot, att) < 30.0f && !InBreakableCc(att) && !DamageImmune(att))
         {
             s.swapTo = att->GetGUID();
             s.swapUntil = c.now + 4000;

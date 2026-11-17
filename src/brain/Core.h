@@ -211,8 +211,29 @@ namespace BrainImpl
     };
 
     std::mutex g_stLock;
+    // An explicit command of the bot's master (party chat "attack" / "tank attack" / "pull", the raid-target icon the
+    // bot follows - skull by default - or "follow"): kept apart from BotState, which a new fight resets, so an order
+    // given just before the fight still holds. Written and read on the bot's map thread only.
+    struct Order
+    {
+        ObjectGuid tgt;           // the ordered kill target (an enemy player) or empty
+        uint32 ms = 0;            // when it was given
+        uint32 badSince = 0;      // first ms it was out of reach / immune / not attackable (0 = usable)
+        bool fromRti = false;     // the target came from the raid-target icon (cleared with the icon)
+        ObjectGuid rtiSeen;       // icon target at the last look (a change = a new command)
+        uint32 freeUntil = 0;     // "follow": the brain lets playerbots move the bot until then
+        uint32 pendSince = 0;     // chat commands waiting for the engine since (brain hands the bot back briefly)
+    };
+
     std::unordered_map<uint64, BotState> g_states;
     std::unordered_map<uint64, Coach> g_coaches;  // key = instance id << 1 | team
+    std::unordered_map<uint64, Order> g_orders;
+
+    Order& OrderOf(Player* bot)
+    {
+        std::lock_guard<std::mutex> lock(g_stLock);
+        return g_orders[bot->GetGUID().GetRawValue()];
+    }
 
     BotState& StateOf(Player* bot)
     {
@@ -249,6 +270,7 @@ namespace BrainImpl
         Player* healer = nullptr;      // our healer (alive) or nullptr
         Player* partner = nullptr;     // first other ally
         // enemies we cannot see (stealth): last known position + ms since seen (world model memory, <= 10 s)
+        Player* order = nullptr;       // the master's ordered target (Order), alive and visible, or nullptr
         struct Ghost
         {
             Player* p;
@@ -812,6 +834,11 @@ namespace BrainImpl
             !si->HasEffect(SPELL_EFFECT_PULL_TOWARDS_DEST) && (tgt->IsImmunedToSpell(si, bot) || !BtPvp::DrAllows(tgt, id)))
             return false;
         if (TeamHold(c, tgt, id, si))
+        // the master's ordered target is being killed: no CC on it that damage breaks at once (Polymorph, Blind,
+        // Fear, ...) - unless it is beating us down
+        if (hostile && tgt == c.order && BtPvp::IsCcSpell(si) && BtPvp::BreaksOnDamage(si) &&
+            !(tgt->GetVictim() == bot && Hp(bot) < 50.0f))
+            return false;
             return false;
         if (hostile)
             bot->SetSelection(tgt->GetGUID());
@@ -1377,3 +1404,11 @@ namespace BrainImpl
 
 }  // namespace BrainImpl
 
+            // the master ordered this target ("attack" / skull): it is the kill target (the CC / immunity terms above
+            // still let DamageTarget hit something else while our own CC holds it)
+            if (e == c.order)
+                sc += 1000.0f;
+        // the master's order first (the coach is shared with bots that did not get it, e.g. a battleground raid);
+        // our own breakable CC on it is not broken - the fallbacks below take over meanwhile
+        if (c.order && !InBreakableCc(c.order) && !DamageImmune(c.order) && !pending(c.order))
+            return c.order;

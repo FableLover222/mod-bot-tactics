@@ -152,6 +152,16 @@ BotTactics.Brain.Bg = 0
 #                     Duel bench jobs take per-side overrides as tokens: ".bench duel ... pA=key=v,key=v pB=...".
 #        Default:     "" (built-in defaults)
 
+#    BotTactics.Brain.ObeyMaster
+#        The brain follows its master's commands in a group (world PvP, battlegrounds, arena; not duels): party
+#        "attack" / "tank attack" / "pull" on an enemy player, or the raid-target icon the bot follows (skull by
+#        default), makes that player the bot's kill target until it dies, the master orders something else, or it
+#        stays out of reach / immune for 15 s (at most 2 min). The team's own breakable CC on it is not broken.
+#        "follow" hands the bot to playerbots for 5 s; "stay", "flee" (passive), "runaway", "move from group" and
+#        a passive strategy keep the bot with playerbots while they are set.
+#    Default: 1 - on
+BotTactics.Brain.ObeyMaster = 1
+
 BotTactics.Brain.Params = ""
 
 #    BotTactics.Pvp.Enable

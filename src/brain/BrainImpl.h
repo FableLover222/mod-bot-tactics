@@ -259,6 +259,136 @@ namespace BrainImpl
     bool Hook(Player* bot, PlayerbotAI* ai, uint32 elapsed)
     {
         Battleground* bg = bot->GetBattleground();
+    // ------------------------------------------------------------------------------------------------
+    // the master's commands (owner report 2026-11-17: "attack" on his target was ignored while the brain drove the
+    // bots). Playerbots chat commands reach us through PlayerbotAI::chatCommandHook as the engine handles them; the
+    // hook below hands the bot back for a moment while commands wait, so stay / flee / follow / passive run as always.
+    // ------------------------------------------------------------------------------------------------
+    std::atomic<bool> g_obey{true};          // BotTactics.Brain.ObeyMaster
+    constexpr uint32 ORDER_MAX_MS = 120000;  // an order holds at most this long
+    constexpr uint32 ORDER_BAD_MS = 15000;   // ... and is dropped after this long out of reach / immune / unattackable
+    constexpr uint32 FOLLOW_FREE_MS = 5000;  // "follow": playerbots moves the bot to its master meanwhile
+
+    int8 RtiIndex(std::string const& rti)
+    {
+        static char const* const NAMES[] = {"star", "circle", "diamond", "triangle", "moon", "square", "cross", "skull"};
+        for (int8 i = 0; i < 8; ++i)
+            if (rti == NAMES[i])
+                return i;
+        return -1;
+    }
+
+    // From the bot's master or a real player of its group (the security check of playerbots already ran).
+    bool FromCommander(Player* bot, PlayerbotAI* ai, Player* from)
+    {
+        if (!from || from == bot)
+            return false;
+        if (from == ai->GetMaster())
+            return true;
+        return !GET_PLAYERBOT_AI(from) && bot->GetGroup() && from->GetGroup() == bot->GetGroup();
+    }
+
+    void SetOrder(Order& o, ObjectGuid tgt, bool fromRti, uint32 now)
+    {
+        o.tgt = tgt;
+        o.ms = now;
+        o.badSince = 0;
+        o.fromRti = fromRti;
+        o.freeUntil = 0;
+    }
+
+    // PlayerbotAI::chatCommandHook: the bot's map thread, as playerbots handles the command.
+    void OnChatCommand(Player* bot, Player* from, std::string const& cmd)
+    {
+        if (!g_obey.load(std::memory_order_relaxed))
+            return;
+        PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        if (!ai || !FromCommander(bot, ai, from))
+            return;
+        uint32 now = getMSTime();
+        bool attack = cmd == "attack" || cmd == "pull" || cmd == "pull back" ||
+                      (cmd == "tank attack" && PlayerbotAI::IsTank(bot));
+        bool attackRti = cmd == "pull rti" || cmd == "attack rti target";
+        bool cancel = cmd == "follow" || cmd == "stay" || cmd == "flee" || cmd == "runaway" || cmd == "warning" ||
+                      cmd == "move from group" || cmd == "grind" || cmd == "reset" || cmd == "reset botAI" ||
+                      cmd.find("passive") != std::string::npos;
+        if (!attack && !attackRti && !cancel)
+            return;
+        Order& o = OrderOf(bot);
+        if (attack)
+        {
+            // an enemy player (not a pet / mob: the brain targets players) - anything else replaces the old order
+            ObjectGuid t = from->GetTarget();
+            if (t && t.IsPlayer())
+                SetOrder(o, t, false, now);
+            else
+                o.tgt.Clear();
+        }
+        else if (attackRti)
+        {
+            Group* g = bot->GetGroup();
+            int8 idx = RtiIndex(ai->GetAiObjectContext()->GetValue<std::string>("rti")->Get());
+            ObjectGuid t = g && idx >= 0 ? g->GetTargetIcon(uint8(idx)) : ObjectGuid::Empty;
+            if (t && t.IsPlayer())
+                SetOrder(o, t, true, now);
+            else
+                o.tgt.Clear();
+        }
+        else
+        {
+            o.tgt.Clear();
+            o.freeUntil = cmd == "follow" ? (now + FOLLOW_FREE_MS) | 1 : 0;
+        }
+        LOG_DEBUG("module", "[Brain] {} command '{}' from {}: order {}", bot->GetName(), cmd, from->GetName(),
+                  o.tgt ? o.tgt.ToString() : "none");
+    }
+
+    // Commands that keep the bot out of the fight or in place (flee = passive, "stay", "runaway", "move from
+    // group"): playerbots plays them as without the brain. Only for bots of a real player.
+    bool MasterHolds(Player* bot, PlayerbotAI* ai)
+    {
+        Player* m = ai->GetMaster();
+        if (!m || m == bot || GET_PLAYERBOT_AI(m))
+            return false;
+        return ai->HasStrategy("passive", BOT_STATE_COMBAT) || ai->HasStrategy("stay", BOT_STATE_COMBAT) ||
+               ai->HasStrategy("runaway", BOT_STATE_COMBAT) || ai->HasStrategy("move from group", BOT_STATE_COMBAT);
+    }
+
+    // The ordered target now: the raid-target icon when it changed (a new mark = a new command), else the last
+    // order. Dead / gone = dropped; out of reach, immune or unattackable for ORDER_BAD_MS = dropped; meanwhile nullptr.
+    Player* OrderTarget(Player* bot, PlayerbotAI* ai, Order& o, uint32 now)
+    {
+        Group* g = bot->GetGroup();
+        int8 idx = g ? RtiIndex(ai->GetAiObjectContext()->GetValue<std::string>("rti")->Get()) : -1;
+        ObjectGuid icon = idx >= 0 ? g->GetTargetIcon(uint8(idx)) : ObjectGuid::Empty;
+        if (icon != o.rtiSeen)
+        {
+            o.rtiSeen = icon;
+            if (icon && icon.IsPlayer())
+                SetOrder(o, icon, true, now);
+            else if (o.fromRti)
+                o.tgt.Clear();
+        }
+        if (!o.tgt)
+            return nullptr;
+        Player* t = ObjectAccessor::GetPlayer(*bot, o.tgt);
+        if (!t || !t->IsAlive() || now - o.ms > ORDER_MAX_MS)
+        {
+            o.tgt.Clear();
+            return nullptr;
+        }
+        if (bot->IsValidAttackTarget(t) && bot->IsWithinDistInMap(t, WORLD_RANGE) && !DamageImmune(t))
+        {
+            o.badSince = 0;
+            return t;
+        }
+        if (!o.badSince)
+            o.badSince = now;
+        else if (now - o.badSince > ORDER_BAD_MS)
+            o.tgt.Clear();
+        return nullptr;
+    }
+
         Where where = Where::Arena;
         if (bg && bg->isArena())
         {
@@ -351,6 +481,34 @@ namespace BrainImpl
         uint64 coachKey = 0;
         GameObject* duelFlag = nullptr;
         if (where == Where::Arena)
+        // the master's commands (in a group - a master's bots always are; not in a duel: one opponent, no orders)
+        Player* ordered = nullptr;
+        if (where != Where::Duel && bot->GetGroup() && g_obey.load(std::memory_order_relaxed))
+        {
+            uint32 t0 = getMSTime();
+            Order& o = OrderOf(bot);
+            // chat commands waiting: hand the bot back so the engine runs them now (chatCommandHook records them);
+            // at most 1.5 s in a row (an engine that cannot take them yet must not switch the brain off)
+            if (ai->HasDueChatCommands())
+            {
+                if (!o.pendSince)
+                    o.pendSince = t0 | 1;
+                if (t0 - o.pendSince < 1500)
+                    return where == Where::Arena ? false : Off(bot);
+            }
+            else
+                o.pendSince = 0;
+            if (where != Where::Arena)
+            {
+                // "follow": playerbots brings the bot to its master first; flee / stay / runaway / passive: as ordered
+                if (o.freeUntil && int32(o.freeUntil - t0) > 0)
+                    return Off(bot);
+                o.freeUntil = 0;
+                if (MasterHolds(bot, ai))
+                    return Off(bot);
+            }
+            ordered = OrderTarget(bot, ai, o, t0);
+        }
         {
             coachKey = (uint64(bg->GetInstanceID()) << 1) | uint64(team == TEAM_HORDE ? 1 : 0);
             for (auto const& kv : bg->GetPlayers())
@@ -422,6 +580,10 @@ namespace BrainImpl
                 // the engine sets its current target only after mounting up, the old warrior Charged first anyway)
                 else if (Player* sel = ObjectAccessor::GetPlayer(*bot, bot->GetTarget()))
                     if (sel != bot && sel->IsAlive() && sel->GetTarget() == bot->GetGUID() && bot->IsValidAttackTarget(sel) &&
+            // the master's ordered target (in reach): the brain takes the fight to it, fighting us or not (an enemy
+            // healer standing back is in no victim / attacker relation with us)
+            if (ordered)
+                engaged = true;
                         bot->IsWithinDistInMap(sel, 30.0f) && bot->IsWithinLOSInMap(sel))
                     {
                         intent = sel;
@@ -448,7 +610,7 @@ namespace BrainImpl
                 if (p == bot || p->HasAura(27827) || !bot->IsValidAttackTarget(p) ||
                     std::find(allies.begin(), allies.end(), p) != allies.end())
                     continue;
-                bool fights = p == intent;
+                bool fights = p == intent || p == ordered;
                 Player* o = nullptr;
                 for (Player* a : allies)
                 {
@@ -549,6 +711,8 @@ namespace BrainImpl
         {
             SetState(c, St::Controlled);
             // melee: Berserker Rage breaks a fear it is usable in
+        if (ordered && std::find(c.enemies.begin(), c.enemies.end(), ordered) != c.enemies.end())
+            c.order = ordered;
             if (def->melee && def->melee->kit->antiFear && bot->HasAuraType(SPELL_AURA_MOD_FEAR) &&
                 Cast(c, bot, def->melee->kit->antiFear, "anti-fear (break)", true))
                 return true;
@@ -642,6 +806,9 @@ namespace Brain
     {
         if (side < 0 || side > 1)
             return " bad side";
+        // the master's commands in a group (party "attack" / skull = the brain's kill target; follow / stay / flee /
+        // passive / runaway are played by playerbots as without the brain)
+        BrainImpl::g_obey = sConfigMgr->GetOption<bool>("BotTactics.Brain.ObeyMaster", true);
         uint32 set = uint32(side) + 1;
         std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
         BrainImpl::PrmFill(set, 0);
@@ -691,6 +858,7 @@ namespace Brain
         else
             BrainImpl::g_overrides[guid.GetRawValue()] = state;
         BrainImpl::g_anyOverride = !BrainImpl::g_overrides.empty();
+        PlayerbotAI::chatCommandHook = &BrainImpl::OnChatCommand;
         if (state < 0)
             SetParamSide(guid, -1);  // a released bench fighter is back on the config numbers
     }
