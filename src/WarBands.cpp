@@ -1272,7 +1272,7 @@ namespace
             ai->ChangeStrategy("+boost", BOT_STATE_COMBAT);
         if (cfg.useBtPvp && !b.overridden.count(p->GetGUID()) && BotTactics::GetPvpOverride(p->GetGUID()) < 0)
         {
-            BotTactics::SetPvpOverride(p->GetGUID(), 1);
+            BotTactics::SetPvpOverride(p->GetGUID(), sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false) && sConfigMgr->GetOption<bool>("BotTactics.Warband.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only)
             b.overridden.insert(p->GetGUID());
         }
     }

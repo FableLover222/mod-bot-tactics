@@ -154,6 +154,15 @@ BotTactics.Brain.Enable = 0
 
 BotTactics.Brain.Melee = 0
 
+#    BotTactics.Gate.BrainMelee / BotTactics.Warband.BrainMelee
+#        Gate-duel crowd bots and war-band members get a PvP override from their feature (BotTactics.Gate.UseBtPvp /
+#        Warband.UseBtPvp). Override 1 = brain for stage 1 specs only: melee specs (warriors, rogues, DK, Ret, Feral,
+#        Enh) stayed on the old playerbots AI there even with Brain.Melee = 1 (found 2026-11-18). 1 (default): with
+#        Brain.Melee = 1 these bots get override 2 (every spec). 0 = old behaviour.
+#    Default: 1
+BotTactics.Gate.BrainMelee = 1
+BotTactics.Warband.BrainMelee = 1
+
 #    BotTactics.Brain.Duel
 #    BotTactics.Brain.WorldPvp
 #    BotTactics.Brain.Bg

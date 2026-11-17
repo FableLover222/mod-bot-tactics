@@ -685,7 +685,7 @@ namespace
     {
         if (on && cfg.useBtPvp && !m.pvp)
         {
-            BotTactics::SetPvpOverride(m.guid, 1);
+            BotTactics::SetPvpOverride(m.guid, sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false) && sConfigMgr->GetOption<bool>("BotTactics.Gate.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only, even with Brain.Melee = 1)
             m.pvp = true;
         }
         else if (!on && m.pvp)
