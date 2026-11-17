@@ -256,9 +256,6 @@ namespace BrainImpl
         return false;
     }
 
-    bool Hook(Player* bot, PlayerbotAI* ai, uint32 elapsed)
-    {
-        Battleground* bg = bot->GetBattleground();
     // ------------------------------------------------------------------------------------------------
     // the master's commands (owner report 2026-11-17: "attack" on his target was ignored while the brain drove the
     // bots). Playerbots chat commands reach us through PlayerbotAI::chatCommandHook as the engine handles them; the
@@ -389,6 +386,9 @@ namespace BrainImpl
         return nullptr;
     }
 
+    bool Hook(Player* bot, PlayerbotAI* ai, uint32 elapsed)
+    {
+        Battleground* bg = bot->GetBattleground();
         Where where = Where::Arena;
         if (bg && bg->isArena())
         {
@@ -467,20 +467,6 @@ namespace BrainImpl
         }
         if (!on || ai->IsLegacyPvp())
             return where == Where::Arena ? false : Off(bot);
-        // outside arenas the spec must be ours (stage 2 = melee needs Brain.Melee or bench override 2)
-        auto specOk = [&]() {
-            SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
-            return d0 && (d0->stage < 2 || ov >= 2 || (ov < 0 && g_meleeEnabled.load(std::memory_order_relaxed)));
-        };
-        if (where == Where::Duel && !specOk())
-            return Off(bot);
-
-        // allies / enemies by context ---------------------------------------------------------------
-        std::vector<Player*> allies, enemies, unseen;
-        TeamId team = bot->GetBgTeamId();
-        uint64 coachKey = 0;
-        GameObject* duelFlag = nullptr;
-        if (where == Where::Arena)
         // the master's commands (in a group - a master's bots always are; not in a duel: one opponent, no orders)
         Player* ordered = nullptr;
         if (where != Where::Duel && bot->GetGroup() && g_obey.load(std::memory_order_relaxed))
@@ -509,6 +495,20 @@ namespace BrainImpl
             }
             ordered = OrderTarget(bot, ai, o, t0);
         }
+        // outside arenas the spec must be ours (stage 2 = melee needs Brain.Melee or bench override 2)
+        auto specOk = [&]() {
+            SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+            return d0 && (d0->stage < 2 || ov >= 2 || (ov < 0 && g_meleeEnabled.load(std::memory_order_relaxed)));
+        };
+        if (where == Where::Duel && !specOk())
+            return Off(bot);
+
+        // allies / enemies by context ---------------------------------------------------------------
+        std::vector<Player*> allies, enemies, unseen;
+        TeamId team = bot->GetBgTeamId();
+        uint64 coachKey = 0;
+        GameObject* duelFlag = nullptr;
+        if (where == Where::Arena)
         {
             coachKey = (uint64(bg->GetInstanceID()) << 1) | uint64(team == TEAM_HORDE ? 1 : 0);
             for (auto const& kv : bg->GetPlayers())
@@ -566,6 +566,10 @@ namespace BrainImpl
             // dismount, Charge / ranged opener) instead of waiting for the first hit (v110 world warrior mirror 13-19:
             // the old warrior charged first, the brain Charged 0.28 per fight vs 0.62)
             Player* intent = nullptr;
+            // the master's ordered target (in reach): the brain takes the fight to it, fighting us or not (an enemy
+            // healer standing back is in no victim / attacker relation with us)
+            if (ordered)
+                engaged = true;
             if (!engaged)
             {
                 Player* o = nullptr;
@@ -580,10 +584,6 @@ namespace BrainImpl
                 // the engine sets its current target only after mounting up, the old warrior Charged first anyway)
                 else if (Player* sel = ObjectAccessor::GetPlayer(*bot, bot->GetTarget()))
                     if (sel != bot && sel->IsAlive() && sel->GetTarget() == bot->GetGUID() && bot->IsValidAttackTarget(sel) &&
-            // the master's ordered target (in reach): the brain takes the fight to it, fighting us or not (an enemy
-            // healer standing back is in no victim / attacker relation with us)
-            if (ordered)
-                engaged = true;
                         bot->IsWithinDistInMap(sel, 30.0f) && bot->IsWithinLOSInMap(sel))
                     {
                         intent = sel;
@@ -697,6 +697,8 @@ namespace BrainImpl
             sn.z = p->GetPositionZ();
             sn.ms = c.now;
         }
+        if (ordered && std::find(c.enemies.begin(), c.enemies.end(), ordered) != c.enemies.end())
+            c.order = ordered;
         for (Player* p : unseen)
         {
             auto it = c.co->seen.find(p->GetGUID().GetRawValue());
@@ -711,8 +713,6 @@ namespace BrainImpl
         {
             SetState(c, St::Controlled);
             // melee: Berserker Rage breaks a fear it is usable in
-        if (ordered && std::find(c.enemies.begin(), c.enemies.end(), ordered) != c.enemies.end())
-            c.order = ordered;
             if (def->melee && def->melee->kit->antiFear && bot->HasAuraType(SPELL_AURA_MOD_FEAR) &&
                 Cast(c, bot, def->melee->kit->antiFear, "anti-fear (break)", true))
                 return true;
@@ -788,6 +788,9 @@ namespace Brain
         BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);
         BrainImpl::g_worldOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.WorldPvp", false);
         BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", false);
+        // the master's commands in a group (party "attack" / skull = the brain's kill target; follow / stay / flee /
+        // passive / runaway are played by playerbots as without the brain)
+        BrainImpl::g_obey = sConfigMgr->GetOption<bool>("BotTactics.Brain.ObeyMaster", true);
         // tunable numbers (brain/Params.h): built-in defaults + BotTactics.Brain.Params items
         std::string params = sConfigMgr->GetOption<std::string>("BotTactics.Brain.Params", "", false);
         {
@@ -806,9 +809,6 @@ namespace Brain
     {
         if (side < 0 || side > 1)
             return " bad side";
-        // the master's commands in a group (party "attack" / skull = the brain's kill target; follow / stay / flee /
-        // passive / runaway are played by playerbots as without the brain)
-        BrainImpl::g_obey = sConfigMgr->GetOption<bool>("BotTactics.Brain.ObeyMaster", true);
         uint32 set = uint32(side) + 1;
         std::lock_guard<std::mutex> lock(BrainImpl::g_prmLock);
         BrainImpl::PrmFill(set, 0);
@@ -840,6 +840,7 @@ namespace Brain
     void Install()
     {
         g_btBrainHook = &BrainImpl::Hook;
+        PlayerbotAI::chatCommandHook = &BrainImpl::OnChatCommand;
         if (!BrainImpl::g_seenBuilt.load())
             BrainImpl::BuildSeen();
         LOG_INFO("module", "mod-bot-tactics: PvP brain hook installed (BotTactics.Brain.Enable = {}, Melee = {}, Duel = {}, WorldPvp = {}, Bg = {}).",
@@ -858,7 +859,6 @@ namespace Brain
         else
             BrainImpl::g_overrides[guid.GetRawValue()] = state;
         BrainImpl::g_anyOverride = !BrainImpl::g_overrides.empty();
-        PlayerbotAI::chatCommandHook = &BrainImpl::OnChatCommand;
         if (state < 0)
             SetParamSide(guid, -1);  // a released bench fighter is back on the config numbers
     }
