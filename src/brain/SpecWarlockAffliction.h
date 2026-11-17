@@ -91,7 +91,10 @@ namespace BrainImpl
         //            on a stealth class), Unstable Affliction, Haunt - then distance / bandage. Curse of Agony instead of
         //            Curse of Exhaustion on a rogue / cat (a ticking DoT breaks Vanish / Prowl).
         //   AF_HOLD  snared ourselves with a melee on us: the run wins nothing - stand, DoTs and Drain Life through it.
-        AF_DOTS = 512, AF_HOLD = 1024,
+        //   AF_TURRET a free melee on us that we cannot leave (we are snared, it has Hand of Freedom, or it is simply not
+        //            slower than us) and no kick ready in its reach: stand and cast the rotation instead of running with two
+        //            instants (8 s at 0 yd from a rogue without one cast). The Frost mage's MF_CAST won Ret 24-8 vs 15-17.
+        AF_DOTS = 512, AF_HOLD = 1024, AF_TURRET = 2048,
         L_DRAINMANA = 5138, L_COW = 702, L_SWARD = 6229, L_SHOOT = 5019, A_SPELLREFLECT = 23920, A_AMS = 48707
     };
 
@@ -109,6 +112,20 @@ namespace BrainImpl
         if (bit == AF_STAND && (v & AF_HOLD) && c.enemies.size() == 1)
             return c.enemies[0]->getClass() == CLASS_ROGUE || c.enemies[0]->getClass() == CLASS_DEATH_KNIGHT;
         return false;
+    }
+
+    // AF_TURRET (see the enum)
+    bool LockTurret(Ctx& c)
+    {
+        if (!AffV(c, AF_TURRET))
+            return false;
+        Player* bot = c.bot;
+        Player* on = MeleeOn(c, bot, 8.0f);
+        if (!on || Rooted(on) || PhysImmune(on) || Hp(bot) < 25.0f || on->HasAura(A_BLADESTORM))
+            return false;
+        if (KickThreat(c, 1700))
+            return false;
+        return Slowed(bot) || on->HasAura(A_HOF) || (!Slowed(on) && on->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f);
     }
 
     // AF_REFLECT: a targeted spell on u comes back (Spell Reflection) or does not land (Anti-Magic Shell)
@@ -463,7 +480,7 @@ namespace BrainImpl
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
-            else if (stand || Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f)
+            else if (stand || Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f || LockTurret(c))
                 return true;
             else
             {
@@ -477,7 +494,7 @@ namespace BrainImpl
             // Drain Life / Drain Soul: through a melee only when we are rooted anyway; an interrupt in reach ends it
             // a kick in reach ends it (KickThreat: <= 10 yd, the kicker has the mana; a ranged silence only locks a school)
             // (AF_STAND: Drain Life / Drain Mana are channelled under the melee - Fel Concentration)
-            if (!stand && (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot))))
+            if (!stand && (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot) && !LockTurret(c))))
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (threat)");
@@ -1178,6 +1195,20 @@ namespace BrainImpl
             return true;
         if (AffSeduceWindow(c))
             return true;
+        // AF_TURRET: hold the position and cast under the melee (the layer would kite with the instants only)
+        if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c))
+        {
+            Player* bot = c.bot;
+            if (MovingNow(bot) && c.s->moving)
+                StopMove(c);
+            if (!Casting(bot))
+            {
+                g_castUnderMelee = true;
+                AffRotation(c, tgt, mana, false);
+                g_castUnderMelee = false;
+            }
+            return true;
+        }
         FearWin w;
         return LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_AFF);
     }

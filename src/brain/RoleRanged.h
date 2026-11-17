@@ -446,7 +446,8 @@ namespace BrainImpl
                     break;
                 }
             // HF_BUBBLE: a melee in Divine Shield / Hand of Protection near us - get away from it instead of standing
-            if (HunterV2(c, HF_BUBBLE))
+            // (mage.fable_variant MF_IMMUNE: the same for a mage - it stood 9 s at 0.5 yd from a bubbled Ret, 90% -> 55%)
+            if (HunterV2(c, HF_BUBBLE) || (bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & 4u) != 0))
                 for (Player* e : c.enemies)
                 {
                     float const de = Dist(bot, e);

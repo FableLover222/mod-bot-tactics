@@ -102,7 +102,8 @@ namespace BrainImpl
     //              (only a ready kick cancels it); and with a free melee on us that we cannot leave - it has Hand of
     //              Freedom, we are snared, or Frost Nova and Blink are both down - and no kick ready in its reach, the mage
     //              stands and casts (Ice Barrier takes the pushback).
-    enum : uint32 { MF_PET = 1, MF_BLOCK = 2, MF_IMMUNE = 4, MF_STEALTH = 8, MF_WINDOW = 16, MF_CAST = 32, M_AEXPLOSION = 1449 };
+    enum : uint32 { MF_PET = 1, MF_BLOCK = 2, MF_IMMUNE = 4, MF_STEALTH = 8, MF_WINDOW = 16, MF_CAST = 32, MF_CAST2 = 64, MF_OPEN = 128,
+                    M_AEXPLOSION = 1449 };
     inline bool MageFv(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & bit) != 0;
@@ -198,8 +199,13 @@ namespace BrainImpl
         return thr && Dist(c.bot, thr) <= 10.0f && KickAffordable(thr) ? thr : nullptr;
     }
 
+    // set by a caster that stands and casts under a melee on purpose (warlock AF_TURRET): only a ready kick stops a cast
+    thread_local bool g_castUnderMelee = false;
+
     bool MageCastOk(Ctx& c, uint32 castMs)
     {
+        if (g_castUnderMelee)
+            return !KickThreat(c, castMs + 200);
         if (KickThreat(c, castMs + 200))
             return false;
         return Rooted(c.bot) || MeleeEta(c) > float(castMs) / 1000.0f + 0.3f;
@@ -252,6 +258,10 @@ namespace BrainImpl
             return false;
         if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200))
             return false;
+        // (64 MF_CAST2: also a free melee that is simply not slower than us - Pursuit of Justice, a cleansed snare)
+        if (MageFv(c, MF_CAST2) && !Slowed(on) && on->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f &&
+            OnCd(bot, Rank(c, M_NOVA)))
+            return true;
         return on->HasAura(A_HOF) || Slowed(bot) || (OnCd(bot, Rank(c, M_NOVA)) && OnCd(bot, Rank(c, M_BLINK)));
     }
 
@@ -546,7 +556,7 @@ namespace BrainImpl
                 Act(c, "cancel cast (interrupt threat)");
             }
             else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
-                     (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))))
+                     (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
             {
                 // emergencies stay possible (Ice Block interrupts our own cast)
                 if (hp < (MageFv(c, MF_BLOCK) ? 28.0f : 20.0f) && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
@@ -655,7 +665,7 @@ namespace BrainImpl
                 }
             }
         // water elemental Freeze on a free melee near us when Nova is down
-        if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500)
+        if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500 && !(vImmune && MageSpellWall(closeMelee)))
             if (Creature* pet = WaterElemental(bot))
                 if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
                     pet->GetDistance(closeMelee) < 29.0f && pet->IsWithinLOSInMap(closeMelee) &&
@@ -1014,6 +1024,10 @@ namespace BrainImpl
         // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
         uint32 fbMs = CastMsOf(c, M_FROSTBOLT);
         bool fbOk = !moving && (MageCastOk(c, fbMs) || MageTurret(c));
+        // MF_OPEN (128): a Frostbolt that ends up to 0.6 s after the melee arrives still goes out when no kick can reach us
+        // (the 25 yd of a duel start were spent on one Ice Lance: the gate wanted the melee 0.3 s after the cast)
+        if (!fbOk && !moving && MageFv(c, MF_OPEN) && !KickThreat(c, fbMs + 200) && MeleeEta(c) > float(fbMs) / 1000.0f - 0.6f)
+            fbOk = true;
         if (frozen && (moving || !fbOk || th < 15.0f) && Cast(c, t, M_ICELANCE, moving ? "ice lance shatter (moving)" : "ice lance shatter"))
             return true;
         if (th < 12.0f && Cast(c, t, M_FIREBLAST, "fire blast (execute)"))
