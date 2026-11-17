@@ -116,6 +116,29 @@ BotTactics.Recorder.Enable = 1
 #    Default: 0 - off
 BotTactics.Recorder.Cooldowns = 0
 
+#    BotTactics.Recorder.RealPlayer
+#        Records every PvP fight a REAL player has against bots (live switch; does not need Recorder.Enable):
+#        duels (normal + Stormwind gate), arena matches, battlegrounds and world PvP (war-bands). One file per
+#        fight in <LogsDir>/replays/: pduel_*.jsonl (one duel), parena_*.jsonl (the whole arena match), pbg_* /
+#        pworld_*.jsonl (a fight around the player: his group + the enemies who fight him within 40 yd, ends 12 s
+#        after the last fight activity). Same format as the bench replays plus spell names, all auras, stealth,
+#        combat state. Timeline: scripts/pvp_timeline.pl (build/PVP_RECORDINGS_HOWTO.md). Cost: a 1 s scan of
+#        the real players, nothing else while no real player fights; ~1 MB per 3 minute duel.
+#        0 = off, 1 = on, 2 = test only (every duel incl. bot vs bot).
+#    Default: 0 - off
+BotTactics.Recorder.RealPlayer = 0
+
+#    BotTactics.Recorder.RealPlayer.Duels / .Arena / .Bg / .World
+#        Which fights BotTactics.Recorder.RealPlayer records (default 1 each).
+BotTactics.Recorder.RealPlayer.Duels = 1
+BotTactics.Recorder.RealPlayer.Arena = 1
+BotTactics.Recorder.RealPlayer.Bg = 1
+BotTactics.Recorder.RealPlayer.World = 1
+
+#    BotTactics.Recorder.TestPlayer
+#        Character name that counts as a "real player" for the recorder (bench tests only).
+BotTactics.Recorder.TestPlayer = ""
+
 #    BotTactics.Brain.Enable
 #        Stage 1 PvP brain (src/brain): in a running arena match it drives MM hunters and Disc priests instead of
 #        the playerbots engine (other classes/specs keep playerbots). The arena bench sets it per side with pvp

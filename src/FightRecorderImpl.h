@@ -6,6 +6,7 @@
 #include "FightRecorder.h"
 
 #include "Bag.h"
+#include "Battleground.h"
 #include "Chat.h"
 #include "Config.h"
 #include "GameTime.h"
@@ -25,13 +26,16 @@
 #include "SpellMgr.h"
 #include "Timer.h"
 
+#include "AiFactory.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
 
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <algorithm>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -42,8 +46,9 @@
 
 namespace FrImpl
 {
-    constexpr uint32 frMAXL = 8;   // arena bench lanes
-    constexpr uint32 frMAXU = 20;  // units per lane (10 bots + pets)
+    constexpr uint32 frBENCHL = 8;  // lanes 0-7: arena / duel bench
+    constexpr uint32 frMAXL = 16;  // lanes 8-15: duels with a real player on a live realm (BotTactics.Recorder.PlayerDuels)
+    constexpr uint32 frMAXU = 24;  // units per lane (players + pets)
     constexpr uint32 frSAMPLE_MS = 200;
     constexpr size_t frFLUSH_BYTES = 256 * 1024;
 
@@ -177,6 +182,9 @@ namespace FrImpl
         uint64 lastHitMs = 0;
         uintptr_t lastBrkAura = 0;
         uint64 dmgDone = 0;        // damage dealt to the other side this match (sample field "dmg")
+        uint64 dmgTaken = 0;       // damage taken from the other side (player duel summary)
+        int lastDmgFrom = -1;      // unit index of the last damage source (other side)
+        uint64 lastDmgMs = 0;
     };
 
     struct frLRec
@@ -188,6 +196,12 @@ namespace FrImpl
         std::string path;
         std::string buf;
         frURec u[frMAXU];
+        bool duel = false;         // player-duel lane (extra sample fields, spell names, aura events)
+        ObjectGuid duelA, duelB;   // the two duelists
+        int pkind = 0;             // player lane: 0 duel, 1 arena (whole match), 2 dynamic (world PvP / battleground, around the human)
+        uint32 bgInst = 0;         // arena: battleground instance id
+        uint64 lastActive = 0;     // dynamic: last ms the human was in a PvP fight
+        std::unordered_set<uint32> named; // spell ids already given an "sn" line
         uint32 n = 0;
     };
 
@@ -204,6 +218,25 @@ namespace FrImpl
     uint32 frg_tickAcc = 0;
     std::unordered_set<uint32> frg_def;
     std::map<uint32, std::vector<std::pair<float, float>>> frg_obstacles;
+
+    // ---- duels with a real player (BotTactics.Recorder.PlayerDuels) ----
+    // 0 off, 1 every duel with a real player (or self-bot), 2 every duel (bot vs bot too: bench test). Refreshed by
+    // frTick every 5 s, so the map-thread hooks never read the config.
+    std::atomic<int> frg_pdMode{0};     // BotTactics.Recorder.RealPlayer
+    std::atomic<uint32> frg_rpFlags{15}; // 1 duels, 2 arena, 4 battleground, 8 world PvP
+    std::atomic<uint64> frg_testRaw{0}; // BotTactics.Recorder.TestPlayer (a bot counted as a human, bench tests)
+    uint32 frg_scanAcc = 0;
+    std::atomic<uint32> frg_duelLanes{0}; // active lanes >= frBENCHL
+    struct frDuelEv
+    {
+        bool start = false;
+        ObjectGuid a, b;      // start: the two duelists; end: winner / loser
+        int type = 0;         // DuelCompleteType (end)
+    };
+    std::mutex frg_dqm;
+    std::deque<frDuelEv> frg_dq;
+    uint32 frg_pdAcc = 5000;
+    constexpr uint64 frDUEL_MAX_MS = 15 * 60 * 1000;
 
     // ---- small JSON helpers ----
     void frEsc(std::string& out, std::string const& s)
@@ -310,6 +343,48 @@ namespace FrImpl
         if (r.guid == u->GetGUID())
             return r.id;
         return r.id + "p";
+    }
+
+    // player-duel lanes: the spell's name once per lane, so a replay is readable without the DBC
+    void frNameSp(frLRec& L, uint32 sp)
+    {
+        if (!L.duel || !sp || !L.named.insert(sp).second)
+            return;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(sp);
+        frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
+        L.buf += ",\"e\":\"sn\"";
+        frInt(L.buf, "sp", sp);
+        frStr(L.buf, "n", si && si->SpellName[0] ? std::string(si->SpellName[0]) : std::string("?"));
+        L.buf += "}\n";
+    }
+
+    // player-duel lanes: every visible aura applied / removed on a duelist (buffs, DoTs, stealth, absorbs, trinkets)
+    void frGenericAura(Unit* unit, Aura const* aura, bool apply, int mode)
+    {
+        SpellInfo const* si = aura->GetSpellInfo();
+        if (si->IsPassive() || si->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
+            return;
+        int vi = frIndexOf(unit);
+        if (vi < 0 || vi / int(frMAXU) < int(frBENCHL))
+            return;
+        frLRec& L = frg_lanes[vi / frMAXU];
+        std::lock_guard<std::mutex> lk(L.mx);
+        if (!L.active || !L.duel)
+            return;
+        frNameSp(L, si->Id);
+        frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
+        L.buf += apply ? ",\"e\":\"ba\"" : ",\"e\":\"br\"";
+        frStr(L.buf, "u", frSelfId(L, vi, unit));
+        frInt(L.buf, "sp", si->Id);
+        if (apply)
+        {
+            frStr(L.buf, "by", frIdOfRaw(L, aura->GetCasterGUID().GetRawValue()));
+            frInt(L.buf, "pos", si->IsPositive() ? 1 : 0);
+            frInt(L.buf, "d", aura->GetDuration());
+        }
+        else
+            frInt(L.buf, "rm", mode);
+        L.buf += "}\n";
     }
 
     void frFlushIfBig(frLRec& L)
@@ -421,6 +496,14 @@ namespace FrImpl
         Powers pt = u->getPowerType();
         uint32 maxp = u->GetMaxPower(pt);
         frInt(o, "pw", maxp ? int64(100.0 * u->GetPower(pt) / maxp + 0.5) : 0);
+        if (L.duel)
+        {
+            frInt(o, "hpa", int64(u->GetHealth()));
+            if (u->HasStealthAura())
+                frInt(o, "st", 1);
+            if (u->IsInCombat())
+                frInt(o, "cmb", 1);
+        }
 
         Unit* tgt = nullptr;
         if (ObjectGuid tg = u->GetTarget())
@@ -433,6 +516,8 @@ namespace FrImpl
             frNum(o, "d", u->GetDistance(tgt), 1);
             frInt(o, "los", u->IsWithinLOSInMap(tgt) ? 1 : 0);
             frInt(o, "inf", u->HasInArc(float(M_PI), tgt) ? 1 : 0);
+            if (L.duel && tgt != u && !tgt->CanSeeOrDetect(u))
+                frInt(o, "hid", 1); // the target cannot see us (stealth / vanish)
         }
         if (healer && healer != u && healer->IsAlive())
         {
@@ -578,6 +663,13 @@ namespace FrImpl
                     frStr(o, "trg", ai->lastExecTrigger);
                 }
         o += "}\n";
+        if (L.duel)
+        {
+            for (auto ct : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                if (Spell* cs = u->GetCurrentSpell(ct))
+                    frNameSp(L, cs->GetSpellInfo()->Id);
+            frNameSp(L, hardSpell);
+        }
     }
 
     void frSampleLane(uint32 lane, frLRec& L)
@@ -641,21 +733,55 @@ namespace FrImpl
         frFlushIfBig(L);
     }
 
+    void frProcessDuelEvents(); // defined after the API (needs MatchStart / MatchEnd)
+    void frScanPlayers();
+
     void frTick(uint32 diff)
     {
+        frg_pdAcc += diff;
+        if (frg_pdAcc >= 5000)
+        {
+            frg_pdAcc = 0;
+            frg_pdMode = sConfigMgr->GetOption<int32>("BotTactics.Recorder.RealPlayer", 0);
+            uint32 fl = 0;
+            fl |= sConfigMgr->GetOption<bool>("BotTactics.Recorder.RealPlayer.Duels", true) ? 1 : 0;
+            fl |= sConfigMgr->GetOption<bool>("BotTactics.Recorder.RealPlayer.Arena", true) ? 2 : 0;
+            fl |= sConfigMgr->GetOption<bool>("BotTactics.Recorder.RealPlayer.Bg", true) ? 4 : 0;
+            fl |= sConfigMgr->GetOption<bool>("BotTactics.Recorder.RealPlayer.World", true) ? 8 : 0;
+            frg_rpFlags = fl;
+            std::string tn = sConfigMgr->GetOption<std::string>("BotTactics.Recorder.TestPlayer", "");
+            Player* tp = tn.empty() ? nullptr : ObjectAccessor::FindPlayerByName(tn);
+            frg_testRaw = tp ? tp->GetGUID().GetRawValue() : 0;
+        }
+        frProcessDuelEvents();
+        frg_scanAcc += diff;
+        if (frg_scanAcc >= 1000 && frg_pdMode.load() > 0)
+        {
+            frg_scanAcc = 0;
+            frScanPlayers();
+        }
         if (!frg_activeLanes.load())
             return;
         frg_tickAcc += diff;
         if (frg_tickAcc < frSAMPLE_MS)
             return;
         frg_tickAcc = 0;
+        uint32 stale = 0; // duel lanes to close (bit per lane)
         for (uint32 l = 0; l < frMAXL; ++l)
         {
             frLRec& L = frg_lanes[l];
             std::lock_guard<std::mutex> lk(L.mx);
-            if (L.active)
-                frSampleLane(l, L);
+            if (!L.active)
+                continue;
+            frSampleLane(l, L);
+            if (L.duel && L.pkind == 0 && (frNowMs() - L.startMs > frDUEL_MAX_MS || !ObjectAccessor::FindConnectedPlayer(L.duelA) ||
+                           !ObjectAccessor::FindConnectedPlayer(L.duelB)))
+                stale |= 1u << l;
         }
+        for (uint32 l = frBENCHL; l < frMAXL; ++l)
+            if (stale & (1u << l))
+                FightRecorder::MatchEnd(l, frNowMs() - frg_lanes[l].startMs > frDUEL_MAX_MS ? "timeout" : "left",
+                                        frNowMs() - frg_lanes[l].startMs);
     }
 
     void frRecountActive()
@@ -664,6 +790,10 @@ namespace FrImpl
         for (uint32 l = 0; l < frMAXL; ++l)
             n += frg_lanes[l].active ? 1 : 0; // world thread; hooks only read the atomic
         frg_activeLanes = n;
+        uint32 d = 0;
+        for (uint32 l = frBENCHL; l < frMAXL; ++l)
+            d += frg_lanes[l].active ? 1 : 0;
+        frg_duelLanes = d;
     }
 
     // Loss analyzer: which defensives / racials / on-use items (trinkets, potions, healthstones) a player still had
@@ -789,7 +919,7 @@ std::string FightRecorder::MatchStart(uint32 lane, std::string const& matchId, s
                                       std::string const& extraHeader)
 {
     using namespace FrImpl; // names are fr-prefixed (shares a TU with PvpTelemetry.cpp)
-    if (lane >= frMAXL || !Enabled())
+    if (lane >= frMAXL || (lane < frBENCHL && !Enabled()))
         return std::string();
     frg_cdOn = sConfigMgr->GetOption<bool>("BotTactics.Recorder.Cooldowns", false);
     if (frg_def.empty())
@@ -809,6 +939,9 @@ std::string FightRecorder::MatchStart(uint32 lane, std::string const& matchId, s
     if (L.active)
         frCloseLane(lane, L, "superseded", 0);
     L.buf.clear();
+    L.duel = lane >= frBENCHL;
+    L.named.clear();
+    L.duelA = L.duelB = ObjectGuid::Empty;
     L.n = 0;
     L.path = dir + "/" + matchId + ".jsonl";
     {
@@ -863,7 +996,8 @@ std::string FightRecorder::MatchStart(uint32 lane, std::string const& matchId, s
     o += b;
     o += ",\"obstacles\":[";
     bool first = true;
-    for (auto const& c : Obstacles(map, cx, cy, cz))
+    if (lane < frBENCHL) // player duels: no obstacle grid (cheap, and the timeline does not draw a map)
+        for (auto const& c : Obstacles(map, cx, cy, cz))
     {
         std::snprintf(b, sizeof(b), "%s[%.0f,%.0f]", first ? "" : ",", c.first, c.second);
         o += b;
@@ -923,7 +1057,7 @@ void FightRecorder::MatchEnd(uint32 lane, std::string const& result, uint64 durM
         if (!L.active)
             return;
         frSampleLane(lane, L); // final state
-        if (frg_cdOn && result != "abort")
+        if ((frg_cdOn || L.duel) && result != "abort")
         {
             uint32 t = uint32(frNowMs() - L.startMs);
             for (uint32 i = 0; i < L.n; ++i)
@@ -959,6 +1093,470 @@ bool FightRecorder::HandleCommand(ChatHandler* handler, std::string const& args)
                       " | lanes recording " + std::to_string(frg_activeLanes.load());
     handler->SendSysMessage(msg);
     return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// PvP fights with a real player (BotTactics.Recorder.RealPlayer): duels, arena matches, battlegrounds, world PvP.
+// Duels are hook driven (the PlayerScript only queues start / end); the rest is found by a 1 s scan of the real players
+// on the world thread (frScanPlayers). Lanes 8-15, header "kind": "pduel" / "parena" / "pdyn".
+//   pduel   one duel, 2 players (+ pets)
+//   parena  the whole arena match, every player of the match
+//   pdyn    battleground / world PvP: the human, his group, and the enemy players who fight him within 40 yd
+//           ("join" events when more units come in; ends 12 s after the last fight activity)
+// Extras over the bench format: spell names ("sn"), every aura ("ba" / "br"), a "snap" of every unit at the start,
+// stealth / combat / "hid" (target cannot see us) in the samples, "duelend" (duels), "cd" lines at the end.
+// ---------------------------------------------------------------------------------------------
+
+namespace FrImpl
+{
+    bool frHuman(Player* p)
+    {
+        if (!p)
+            return false;
+        uint64 t = frg_testRaw.load(std::memory_order_relaxed);
+        if (t && p->GetGUID().GetRawValue() == t)
+            return true;
+        return p->GetSession() && (IsRealPlayer(p) || IsSelfBot(p));
+    }
+
+    std::string frSpecOf(Player* p)
+    {
+        static char const* const names[] = {"?",      "warrior", "paladin", "hunter", "rogue", "priest",
+                                            "dk",     "shaman",  "mage",    "warlock", "?",    "druid"};
+        uint8 c = p->getClass();
+        return std::string(c < 12 ? names[c] : "?") + ":" + std::to_string(AiFactory::GetPlayerSpecTab(p));
+    }
+
+    std::string frClean(std::string s)
+    {
+        for (char& c : s)
+            if (!std::isalnum(static_cast<unsigned char>(c)))
+                c = '_';
+        return s;
+    }
+
+    std::string frStamp()
+    {
+        char stamp[32];
+        std::time_t now = std::time(nullptr);
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", std::localtime(&now));
+        return stamp;
+    }
+
+    uint32 frFreeLane()
+    {
+        for (uint32 l = frBENCHL; l < frMAXL; ++l)
+            if (!frg_lanes[l].active)
+                return l;
+        LOG_INFO("module", "[Recorder] PvP fight not recorded: all {} player lanes busy", frMAXL - frBENCHL);
+        return frMAXL;
+    }
+
+    // hp / power and every aura already up, per registered unit (lane locked)
+    void frSnapshot(frLRec& L)
+    {
+        for (uint32 i = 0; i < L.n; ++i)
+        {
+            if (L.u[i].pet)
+                continue;
+            Player* p = ObjectAccessor::FindConnectedPlayer(L.u[i].guid);
+            if (!p || !p->IsInWorld())
+                continue;
+            for (Unit* u : {static_cast<Unit*>(p), static_cast<Unit*>(p->GetPet())})
+            {
+                if (!u)
+                    continue;
+                int ui = -1;
+                for (uint32 k = 0; k < L.n; ++k)
+                    if (L.u[k].guid == u->GetGUID())
+                        ui = int(k);
+                if (ui < 0)
+                    continue;
+                std::vector<uint32> ids;
+                for (auto const& kv : u->GetAppliedAuras())
+                {
+                    SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+                    if (!si->IsPassive() && !si->HasAttribute(SPELL_ATTR0_DO_NOT_DISPLAY))
+                        ids.push_back(si->Id);
+                }
+                for (uint32 sp : ids)
+                    frNameSp(L, sp);
+                std::string& o = L.buf;
+                frBeginLine(o, uint32(frNowMs() - L.startMs));
+                o += ",\"e\":\"snap\"";
+                frStr(o, "u", L.u[ui].id);
+                frInt(o, "hpa", int64(u->GetHealth()));
+                frInt(o, "hpm", int64(u->GetMaxHealth()));
+                Powers pt = u->getPowerType();
+                frInt(o, "pt", int(pt));
+                frInt(o, "pwa", int64(u->GetPower(pt)));
+                frInt(o, "pwm", int64(u->GetMaxPower(pt)));
+                frInt(o, "lvl", u->GetLevel());
+                o += ",\"au\":[";
+                for (size_t k = 0; k < ids.size(); ++k)
+                    o += (k ? "," : "") + std::to_string(ids[k]);
+                o += "]}\n";
+            }
+        }
+    }
+
+    // a unit that joins a running lane (dynamic fights); lane locked
+    void frJoinUnit(frLRec& L, uint32 lane, Player* x, char side)
+    {
+        uint32 cnt = 0;
+        for (uint32 k = 0; k < L.n; ++k)
+            if (!L.u[k].pet && L.u[k].side == side)
+                ++cnt;
+        std::string id = std::string(1, side) + std::to_string(cnt + 1);
+        uint32 before = L.n;
+        frAddUnitToLane(L, lane, x, id, frSpecOf(x), side, frIsHealerSpec(x->getClass(), AiFactory::GetPlayerSpecTab(x)), false);
+        if (L.n == before)
+            return;
+        if (Pet* pet = x->GetPet())
+            frAddUnitToLane(L, lane, pet, id + "p", "pet", side, false, true);
+        std::string& o = L.buf;
+        frBeginLine(o, uint32(frNowMs() - L.startMs));
+        o += ",\"e\":\"join\"";
+        frStr(o, "u", id);
+        frStr(o, "name", x->GetName());
+        frStr(o, "spec", frSpecOf(x));
+        o += ",\"side\":\"";
+        o += side;
+        o += "\"";
+        frInt(o, "lvl", x->GetLevel());
+        frInt(o, "hpa", int64(x->GetHealth()));
+        frInt(o, "hpm", int64(x->GetMaxHealth()));
+        o += "}\n";
+    }
+
+    // ---- duel ----
+    void frDuelBegin(ObjectGuid ga, ObjectGuid gb)
+    {
+        int mode = frg_pdMode.load();
+        if (mode <= 0 || !(frg_rpFlags.load() & 1))
+            return;
+        Player* pa = ObjectAccessor::FindConnectedPlayer(ga);
+        Player* pb = ObjectAccessor::FindConnectedPlayer(gb);
+        if (!pa || !pb || !pa->IsInWorld() || !pb->IsInWorld())
+            return;
+        bool ha = frHuman(pa), hb = frHuman(pb);
+        if (mode < 2 && !ha && !hb)
+            return;
+        if (!ha && hb)
+            std::swap(pa, pb);
+        if (frIndexOf(pa) >= 0 || frIndexOf(pb) >= 0) // a bench lane already records them
+            return;
+        uint32 lane = frFreeLane();
+        if (lane >= frMAXL)
+            return;
+        std::vector<FightRecorder::UnitDesc> units;
+        units.push_back({pa->GetGUID(), "A1", frSpecOf(pa), pa->getClass(), AiFactory::GetPlayerSpecTab(pa), 'A'});
+        units.push_back({pb->GetGUID(), "B1", frSpecOf(pb), pb->getClass(), AiFactory::GetPlayerSpecTab(pb), 'B'});
+        std::string id = "pduel_" + frStamp() + "_" + frClean(pa->GetName()) + "_vs_" + frClean(pb->GetName());
+        std::string extra = "\"kind\":\"pduel\",\"humanA\":" + std::to_string(frHuman(pa) ? 1 : 0) +
+                            ",\"humanB\":" + std::to_string(frHuman(pb) ? 1 : 0) + ",\"lvA\":" +
+                            std::to_string(pa->GetLevel()) + ",\"lvB\":" + std::to_string(pb->GetLevel()) +
+                            ",\"zone\":" + std::to_string(pa->GetZoneId()) + ",\"area\":" + std::to_string(pa->GetAreaId());
+        float cx = (pa->GetPositionX() + pb->GetPositionX()) * 0.5f, cy = (pa->GetPositionY() + pb->GetPositionY()) * 0.5f,
+              cz = (pa->GetPositionZ() + pb->GetPositionZ()) * 0.5f;
+        std::string path = FightRecorder::MatchStart(lane, id, units, pa->GetMap(), "pduel", cx, cy, cz, extra);
+        if (path.empty())
+            return;
+        LOG_INFO("module", "[Recorder] player duel {} vs {} -> {}", pa->GetName(), pb->GetName(), path);
+        frLRec& L = frg_lanes[lane];
+        std::lock_guard<std::mutex> lk(L.mx);
+        L.pkind = 0;
+        L.duelA = pa->GetGUID();
+        L.duelB = pb->GetGUID();
+        frSnapshot(L);
+    }
+
+    void frDuelFinish(ObjectGuid winner, ObjectGuid loser, int type)
+    {
+        for (uint32 l = frBENCHL; l < frMAXL; ++l)
+        {
+            frLRec& L = frg_lanes[l];
+            std::string result;
+            uint64 dur = 0;
+            {
+                std::lock_guard<std::mutex> lk(L.mx);
+                if (!L.active || !L.duel || L.pkind != 0 ||
+                    !((L.duelA == winner && L.duelB == loser) || (L.duelA == loser && L.duelB == winner)))
+                    continue;
+                int wi = -1, li = -1;
+                for (uint32 k = 0; k < L.n; ++k)
+                {
+                    if (L.u[k].guid == winner)
+                        wi = int(k);
+                    if (L.u[k].guid == loser)
+                        li = int(k);
+                }
+                dur = frNowMs() - L.startMs;
+                result = (type == DUEL_INTERRUPTED || wi < 0) ? "interrupted" : std::string(1, L.u[wi].side);
+                std::string& o = L.buf;
+                frBeginLine(o, uint32(dur));
+                o += ",\"e\":\"duelend\"";
+                frInt(o, "type", type); // 0 interrupted, 1 won, 2 fled
+                if (wi >= 0)
+                    frStr(o, "w", L.u[wi].id);
+                if (li >= 0)
+                {
+                    frStr(o, "l", L.u[li].id);
+                    frURec const& lr = L.u[li];
+                    if (lr.lastDmgFrom >= 0 && dur - (lr.lastDmgMs - L.startMs) < 6000)
+                        frStr(o, "by", L.u[lr.lastDmgFrom].id);
+                }
+                o += ",\"dsum\":{";
+                for (uint32 k = 0; k < L.n; ++k)
+                    o += (k ? ",\"" : "\"") + L.u[k].id + "\":[" + std::to_string(L.u[k].dmgDone) + "," +
+                         std::to_string(L.u[k].dmgTaken) + "]";
+                o += "}}\n";
+            }
+            FightRecorder::MatchEnd(l, result, dur);
+            LOG_INFO("module", "[Recorder] player duel lane {} closed: {} after {} ms", l + 1, result, dur);
+            return;
+        }
+    }
+
+    void frProcessDuelEvents()
+    {
+        std::deque<frDuelEv> q;
+        {
+            std::lock_guard<std::mutex> lk(frg_dqm);
+            if (frg_dq.empty())
+                return;
+            q.swap(frg_dq);
+        }
+        for (frDuelEv const& e : q)
+        {
+            if (e.start)
+                frDuelBegin(e.a, e.b);
+            else
+                frDuelFinish(e.a, e.b, e.type);
+        }
+    }
+
+    // ---- arena / battleground / world PvP ----
+    bool frEngagedWith(Player* x, Player* h)
+    {
+        auto mine = [&](Unit* v)
+        {
+            Player* o = v ? v->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+            return o && (o == h || (h->GetGroup() && o->GetGroup() == h->GetGroup()));
+        };
+        if (mine(x->GetVictim()))
+            return true;
+        if (Pet* pet = x->GetPet())
+            if (mine(pet->GetVictim()))
+                return true;
+        if (x->GetTarget() == h->GetGUID())
+            return true;
+        if (Unit* hv = h->GetVictim())
+            if (hv->GetCharmerOrOwnerPlayerOrPlayerItself() == x)
+                return true;
+        return false;
+    }
+
+    bool frHasEngaged(Player* h, std::vector<Player*> const& all)
+    {
+        for (Player* x : all)
+            if (x != h && x->GetMap() == h->GetMap() && x->IsAlive() && x->IsInCombat() && h->GetDistance(x) < 40.0f &&
+                h->IsValidAttackTarget(x) && frEngagedWith(x, h))
+                return true;
+        return false;
+    }
+
+    // adds the enemies fighting the human and his group; true while a hostile member is in combat near him
+    bool frDynCollect(uint32 lane, Player* h, std::vector<Player*> const& all, bool inBg)
+    {
+        frLRec& L = frg_lanes[lane];
+        std::lock_guard<std::mutex> lk(L.mx);
+        if (!L.active)
+            return false;
+        bool active = false;
+        for (Player* x : all)
+        {
+            if (x == h || x->GetMap() != h->GetMap())
+                continue;
+            float d = h->GetDistance(x);
+            if (d > 60.0f)
+                continue;
+            int idx = -1;
+            for (uint32 k = 0; k < L.n; ++k)
+                if (L.u[k].guid == x->GetGUID())
+                    idx = int(k);
+            if (idx >= 0)
+            {
+                if (L.u[idx].side == 'B' && x->IsAlive() && x->IsInCombat())
+                    active = true;
+                continue;
+            }
+            if (d > 40.0f || L.n >= frMAXU - 4)
+                continue;
+            if (h->IsValidAttackTarget(x))
+            {
+                if (x->IsAlive() && x->IsInCombat() && frEngagedWith(x, h))
+                {
+                    frJoinUnit(L, lane, x, 'B');
+                    active = true;
+                }
+            }
+            else if (h->GetGroup() && x->GetGroup() == h->GetGroup())
+                frJoinUnit(L, lane, x, 'A');
+            else if (inBg && x->IsAlive() && x->IsInCombat() && x->GetBgTeamId() == h->GetBgTeamId())
+                frJoinUnit(L, lane, x, 'A');
+        }
+        return active;
+    }
+
+    void frStartArena(Player* h, Battleground* bg)
+    {
+        uint32 lane = frFreeLane();
+        if (lane >= frMAXL)
+            return;
+        std::vector<FightRecorder::UnitDesc> units;
+        units.push_back({h->GetGUID(), "A1", frSpecOf(h), h->getClass(), AiFactory::GetPlayerSpecTab(h), 'A'});
+        uint32 a = 1, b = 0;
+        for (auto const& kv : bg->GetPlayers())
+        {
+            Player* p = kv.second;
+            if (!p || p == h || !p->IsInWorld())
+                continue;
+            bool same = p->GetBgTeamId() == h->GetBgTeamId();
+            units.push_back({p->GetGUID(), std::string(same ? "A" : "B") + std::to_string(same ? ++a : ++b),
+                             frSpecOf(p), p->getClass(), AiFactory::GetPlayerSpecTab(p), same ? 'A' : 'B'});
+        }
+        std::string id = "parena_" + frStamp() + "_" + frClean(h->GetName()) + "_" + std::to_string(bg->GetArenaType()) + "v" +
+                         std::to_string(bg->GetArenaType());
+        std::string extra = "\"kind\":\"parena\",\"arenaType\":" + std::to_string(bg->GetArenaType()) +
+                            ",\"bgInst\":" + std::to_string(bg->GetInstanceID());
+        std::string path = FightRecorder::MatchStart(lane, id, units, h->GetMap(), "parena", h->GetPositionX(),
+                                                     h->GetPositionY(), h->GetPositionZ(), extra);
+        if (path.empty())
+            return;
+        LOG_INFO("module", "[Recorder] arena match of {} -> {}", h->GetName(), path);
+        frLRec& L = frg_lanes[lane];
+        std::lock_guard<std::mutex> lk(L.mx);
+        L.pkind = 1;
+        L.bgInst = bg->GetInstanceID();
+        L.duelA = h->GetGUID();
+        L.duelB = ObjectGuid::Empty;
+        frSnapshot(L);
+    }
+
+    void frStartDyn(Player* h, std::vector<Player*> const& all, bool inBg)
+    {
+        uint32 lane = frFreeLane();
+        if (lane >= frMAXL)
+            return;
+        std::vector<FightRecorder::UnitDesc> units;
+        units.push_back({h->GetGUID(), "A1", frSpecOf(h), h->getClass(), AiFactory::GetPlayerSpecTab(h), 'A'});
+        std::string id = std::string(inBg ? "pbg_" : "pworld_") + frStamp() + "_" + frClean(h->GetName());
+        std::string extra = std::string("\"kind\":\"pdyn\",\"where\":\"") + (inBg ? "bg" : "world") + "\",\"zone\":" +
+                            std::to_string(h->GetZoneId()) + ",\"area\":" + std::to_string(h->GetAreaId());
+        std::string path = FightRecorder::MatchStart(lane, id, units, h->GetMap(), "pdyn", h->GetPositionX(),
+                                                     h->GetPositionY(), h->GetPositionZ(), extra);
+        if (path.empty())
+            return;
+        LOG_INFO("module", "[Recorder] PvP fight of {} ({}) -> {}", h->GetName(), inBg ? "bg" : "world", path);
+        frLRec& L = frg_lanes[lane];
+        {
+            std::lock_guard<std::mutex> lk(L.mx);
+            L.pkind = 2;
+            L.duelA = h->GetGUID();
+            L.duelB = ObjectGuid::Empty;
+            L.lastActive = frNowMs();
+            L.bgInst = inBg ? 1 : 0;
+        }
+        frDynCollect(lane, h, all, inBg);
+        std::lock_guard<std::mutex> lk(L.mx);
+        frSnapshot(L);
+    }
+
+    // once a second, world thread
+    void frScanPlayers()
+    {
+        uint32 flags = frg_rpFlags.load();
+        std::vector<Player*> all, hs;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->IsInWorld())
+                continue;
+            all.push_back(p);
+            if (frHuman(p))
+                hs.push_back(p);
+        }
+        uint64 now = frNowMs();
+        // running arena / dynamic lanes
+        for (uint32 l = frBENCHL; l < frMAXL; ++l)
+        {
+            frLRec& L = frg_lanes[l];
+            if (!L.active || !L.duel || L.pkind == 0)
+                continue;
+            Player* h = ObjectAccessor::FindConnectedPlayer(L.duelA);
+            std::string res;
+            if (L.pkind == 1)
+            {
+                Battleground* bg = h ? h->GetBattleground() : nullptr;
+                if (!h || !bg || bg->GetInstanceID() != L.bgInst)
+                    res = "left";
+                else if (bg->GetStatus() != STATUS_IN_PROGRESS)
+                {
+                    PvPTeamId w = bg->GetWinner();
+                    res = (w == PVP_TEAM_ALLIANCE || w == PVP_TEAM_HORDE)
+                              ? ((w == PVP_TEAM_ALLIANCE ? TEAM_ALLIANCE : TEAM_HORDE) == h->GetBgTeamId() ? "A" : "B")
+                              : "end";
+                }
+                else if (now - L.startMs > 40ull * 60 * 1000)
+                    res = "timeout";
+            }
+            else
+            {
+                if (!h)
+                    res = "left";
+                else
+                {
+                    bool act = frDynCollect(l, h, all, L.bgInst != 0);
+                    if (act && h->IsInCombat())
+                        L.lastActive = now;
+                    if (now - L.lastActive > 12000)
+                        res = "end";
+                    else if (now - L.startMs > frDUEL_MAX_MS)
+                        res = "timeout";
+                }
+            }
+            if (!res.empty())
+            {
+                uint64 dur = now - L.startMs;
+                FightRecorder::MatchEnd(l, res, dur);
+                LOG_INFO("module", "[Recorder] PvP lane {} closed: {} after {} ms", l + 1, res, dur);
+            }
+        }
+        // new fights
+        for (Player* h : hs)
+        {
+            if (h->duel || frIndexOf(h) >= 0)
+                continue;
+            Battleground* bg = h->GetBattleground();
+            if (bg && bg->isArena())
+            {
+                if ((flags & 2) && bg->GetStatus() == STATUS_IN_PROGRESS)
+                    frStartArena(h, bg);
+                continue;
+            }
+            if (bg)
+            {
+                if (!(flags & 4) || bg->GetStatus() != STATUS_IN_PROGRESS)
+                    continue;
+            }
+            else if (!(flags & 8) || h->GetMap()->Instanceable())
+                continue;
+            if (!h->IsAlive() || !h->IsInCombat())
+                continue;
+            if (frHasEngaged(h, all))
+                frStartDyn(h, all, bg != nullptr);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1003,6 +1601,7 @@ public:
         if (!L.active)
             return true;
         bool casting = t && t != caster && t->IsNonMeleeSpellCast(false, false, true);
+        frNameSp(L, info->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"ia\"";
         frStr(L.buf, "u", frSelfId(L, gi, caster));
@@ -1036,6 +1635,7 @@ public:
         std::lock_guard<std::mutex> lk(L.mx);
         if (!L.active)
             return;
+        frNameSp(L, info->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"cs\"";
         frStr(L.buf, "u", frSelfId(L, gi, caster));
@@ -1062,6 +1662,7 @@ public:
             return;
         Unit* t = spell->m_targets.GetUnitTarget();
         uint64 mm = info->GetAllEffectsMechanicMask();
+        frNameSp(L, info->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"ok\"";
         frStr(L.buf, "u", frSelfId(L, gi, caster));
@@ -1099,6 +1700,7 @@ public:
         if (!L.active)
             return;
         frURec& r = L.u[gi % frMAXU];
+        frNameSp(L, info->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"cx\"";
         frStr(L.buf, "u", frSelfId(L, gi, caster));
@@ -1139,6 +1741,12 @@ public:
         if (L.u[vi % frMAXU].side == ar.side)
             return;
         ar.dmgDone += damage;
+        {
+            frURec& vr = L.u[vi % frMAXU];
+            vr.dmgTaken += damage;
+            vr.lastDmgFrom = ai % frMAXU;
+            vr.lastDmgMs = frNowMs();
+        }
         for (AuraType type : {SPELL_AURA_MOD_CONFUSE, SPELL_AURA_MOD_FEAR, SPELL_AURA_MOD_STUN, SPELL_AURA_TRANSFORM})
             for (AuraEffect const* eff : victim->GetAuraEffectsByType(type))
             {
@@ -1180,7 +1788,11 @@ public:
         uint64 mm = si->GetAllEffectsMechanicMask() & frEVENT_MASK;
         bool slow = !mm && si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED) && !si->IsPositive();
         if (!mm && !slow)
+        {
+            if (frg_duelLanes.load(std::memory_order_relaxed))
+                frGenericAura(unit, aura, true, 0);
             return;
+        }
         int vi = frIndexOf(unit);
         if (vi < 0)
             return;
@@ -1188,6 +1800,7 @@ public:
         std::lock_guard<std::mutex> lk(L.mx);
         if (!L.active)
             return;
+        frNameSp(L, si->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"aa\"";
         frStr(L.buf, "u", frSelfId(L, vi, unit));
@@ -1209,7 +1822,11 @@ public:
         uint64 mm = si->GetAllEffectsMechanicMask() & frEVENT_MASK;
         bool slow = !mm && si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED) && !si->IsPositive();
         if (!mm && !slow)
+        {
+            if (frg_duelLanes.load(std::memory_order_relaxed))
+                frGenericAura(unit, aurApp->GetBase(), false, int(mode));
             return;
+        }
         int vi = frIndexOf(unit);
         if (vi < 0)
             return;
@@ -1217,6 +1834,7 @@ public:
         std::lock_guard<std::mutex> lk(L.mx);
         if (!L.active)
             return;
+        frNameSp(L, si->Id);
         frBeginLine(L.buf, uint32(frNowMs() - L.startMs));
         L.buf += ",\"e\":\"ar\"";
         frStr(L.buf, "u", frSelfId(L, vi, unit));
@@ -1226,8 +1844,38 @@ public:
     }
 };
 
+class BotTacticsRecorderPlayer : public PlayerScript
+{
+public:
+    BotTacticsRecorderPlayer() : PlayerScript("BotTacticsRecorderPlayer", {PLAYERHOOK_ON_DUEL_START, PLAYERHOOK_ON_DUEL_END}) {}
+
+    // Map threads: filter (cheap) and queue; frTick does the work.
+    void OnPlayerDuelStart(Player* p1, Player* p2) override { Queue(p1, p2, true, 0); }
+    void OnPlayerDuelEnd(Player* winner, Player* loser, DuelCompleteType type) override { Queue(winner, loser, false, int(type)); }
+
+private:
+    static void Queue(Player* a, Player* b, bool start, int type)
+    {
+        using namespace FrImpl;
+        int mode = frg_pdMode.load(std::memory_order_relaxed);
+        if (mode <= 0 || !a || !b)
+            return;
+        if (mode < 2 && !frHuman(a) && !frHuman(b))
+            return;
+        frDuelEv e;
+        e.start = start;
+        e.a = a->GetGUID();
+        e.b = b->GetGUID();
+        e.type = type;
+        std::lock_guard<std::mutex> lk(frg_dqm);
+        if (frg_dq.size() < 64)
+            frg_dq.push_back(e);
+    }
+};
+
 void AddSC_bot_tactics_fight_recorder()
 {
+    new BotTacticsRecorderPlayer();
     new BotTacticsRecorderWorld();
     new BotTacticsRecorderSpell();
     new BotTacticsRecorderUnit();

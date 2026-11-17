@@ -2,6 +2,9 @@
  * mod-bot-tactics - fight recorder for the arena bench (implementation: FightRecorderImpl.h, compiled inside
  * PvpTelemetry.cpp so no CMake re-configure is needed).
  *
+ * Also (BotTactics.Recorder.RealPlayer = 1): every PvP fight of a real player (duels, arena, battleground, world PvP) is
+ * recorded in lanes 8-15 (kind pduel / parena / pdyn, see FightRecorderImpl.h) - no Recorder.Enable needed.
+ *
  * While BotTactics.Recorder.Enable = 1 (live switch ".bench record on|off|status") every arena bench match is
  * written to <LogsDir>/replays/<match-id>.jsonl:
  *   line 1        header  {"hdr":1, match, map, comp, units, center, obstacles (2 yd cells), interrupt ranges, ...}
