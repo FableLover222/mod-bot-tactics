@@ -7,8 +7,249 @@
 
 namespace BrainImpl
 {
+    // ------------------------------------------------------------------------------------------------
+    // Fable variant (challenge 2026-11-17): the same Unholy brain with a rune / runic power plan for a 1v1.
+    // Switch: dk.fable_variant (Params.h), default 0 = everything below is skipped. 1 = all parts; any other value is a
+    // bit mask of the parts (for A/B of one part): 2 rotation, 4 runic power plan, 8 ghoul, 16 Empower Rune Weapon,
+    // 32 defensives, 64 Strangulate, 128 anti-magic, 256 Death Strike.
+    // What a mirror replay showed (main bench 11-16, 33 s duel): the first Scourge Strike went out at second 15-17 -
+    // Chains of Ice, Ghoul Frenzy, Bone Shield and a "spare" Icy Touch had eaten the Frost / Unholy runes it needs; Death
+    // Pact (40 runic power) waited 5 s at 4-27% HP for runic power that Death Coil dumps had spent; Gnaw was kept for the
+    // kill window, where the enemy trinkets it at once (the trinket rule keeps a short stun above 65% HP).
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32
+    {
+        UF_ROT = 2,         // rune plan: runes go to diseases + Scourge / Blood Strike only (no Ghoul Frenzy, spare Icy
+                            // Touch, Death and Decay), Blood Tap, Horn of Winter in empty GCDs, ghoul re-raised in melee
+        UF_RP = 4,          // runic power is kept for Death Pact / Lichborne heals once we are hurt (needs UF_ROT)
+        UF_GNAW = 8,        // 1v1: Gnaw whenever it is ready (not only in the kill window), Claw leaves energy for it
+        UF_ERW = 16,        // Empower Rune Weapon the first time all runes are down (not only in the kill window)
+        UF_DEF = 32,        // Death Pact at 40%, Icebound Fortitude at 55% (stun immune before the enemy's Gnaw window)
+        UF_STRANG = 64,     // DK mirror: Strangulate the enemy below 42% / under Lichborne (no Death Coil heals)
+        UF_ANTIMAGIC = 128, // vs DK / paladin: Anti-Magic Shell early, Anti-Magic Zone after it
+        UF_DS = 256,        // Death Strike instead of Scourge Strike below 90% (needs UF_ROT; our rule: 65%)
+        UF_ALL = 510
+    };
+    constexpr uint32 D_AMZ = 51052, D_AMZ_AURA = 50461, D_GHOUL_FRENZY = 63560, D_CLAW = 47468;
+
+    uint32 UdkFable(Ctx& c)
+    {
+        uint32 v = uint32(Pm(c, PRM_DK_FABLE_VARIANT));
+        return v == 1 ? uint32(UF_ALL) : (v & ~1u);
+    }
+
+    bool FableMaintain(Ctx& c, Player* t)
+    {
+        Player* bot = c.bot;
+        if (!bot->HasAura(D_UNHOLY_PRES) && !bot->HasAura(48266) && !bot->HasAura(48263) && Cast(c, bot, 48266, "blood presence"))
+            return true;
+        uint32 bone = Rank(c, D_BONESHIELD);
+        if (bone && !bot->HasAura(bone) && Cast(c, bot, D_BONESHIELD, "bone shield"))
+            return true;
+        uint32 horn = Rank(c, D_HORN);
+        if (horn && !bot->HasAura(horn) && Cast(c, bot, D_HORN, "horn of winter"))
+            return true;
+        // the ghoul comes back in melee too (after Death Pact: its damage and the next Gnaw for one GCD)
+        Pet* pet = bot->GetPet();
+        if ((!pet || !pet->IsAlive()) && t && Cast(c, bot, D_RAISEDEAD, "raise dead"))
+            return true;
+        return false;
+    }
+
+    // Ghoul: our rules, plus in a 1v1 Gnaw whenever it is ready and the stun lands at full / half length.
+    void FableGhoul(Ctx& c, Player* t, bool killWindow, uint32 fv)
+    {
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || Controlled(pet))
+            return;
+        bool free1v1 = (fv & UF_GNAW) && c.enemies.size() == 1;
+        bool gnawUp = pet->HasSpell(D_GNAW) && !pet->HasSpellCooldown(D_GNAW);
+        if (gnawUp)
+        {
+            Unit* best = nullptr;
+            for (Player* e : c.enemies)
+            {
+                if (Controlled(e) || InBreakableCc(e) || e->HasAura(D_IBF) || pet->GetDistance(e) > 5.0f)
+                    continue;
+                bool casting = e->GetCurrentSpell(CURRENT_GENERIC_SPELL) || e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                if ((casting && IsHealerP(e)) || (killWindow && (e == t || IsHealerP(e))) || (free1v1 && e == t && !DamageImmune(e)))
+                    best = e;
+            }
+            if (best && BtPvp::DrAllows(best, D_GNAW) && pet->CastSpell(best, D_GNAW, false) == SPELL_CAST_OK)
+            {
+                Act(c, free1v1 && !killWindow ? "ghoul gnaw (ready)" : "ghoul gnaw");
+                return;
+            }
+        }
+        // Claw; with Gnaw ready in a 1v1 it leaves the 30 energy Gnaw costs
+        if (Unit* v = pet->GetVictim())
+            if (pet->HasSpell(D_CLAW) && !pet->HasSpellCooldown(D_CLAW) && pet->IsWithinMeleeRange(v) && !InBreakableCc(v) &&
+                pet->GetPower(POWER_ENERGY) >= uint32(free1v1 && gnawUp ? 70 : 40))
+                pet->CastSpell(v, D_CLAW, false);
+    }
+
+    bool FableTricks(Ctx& c, Player* t, bool killWindow, uint32 fv)
+    {
+        Player* bot = c.bot;
+        FableGhoul(c, t, killWindow, fv);
+        Pet* pet = bot->GetPet();
+        bool petUp = pet && pet->IsAlive();
+        float hp = Hp(bot);
+        uint32 rp = bot->GetPower(POWER_RUNIC_POWER) / 10;
+        bool inMelee = t && bot->IsWithinMeleeRange(t);
+        bool onUs = t && (t->GetVictim() == bot || t->GetTarget() == bot->GetGUID());
+        bool dkMirror = t && t->getClass() == CLASS_DEATH_KNIGHT && c.enemies.size() == 1;
+
+        // Death Pact (40 runic power). Short of it: Empower Rune Weapon gives 25 at once
+        uint32 pactId = Rank(c, D_DEATHPACT);
+        bool pactUp = petUp && pactId && !OnCd(bot, pactId);
+        float pactHp = (fv & UF_DEF) ? std::max(Pm(c, PRM_UDK_DEATHPACT_HP), 40.0f) : Pm(c, PRM_UDK_DEATHPACT_HP);
+        if (hp < pactHp && petUp)
+        {
+            if (Cast(c, bot, D_DEATHPACT, "death pact"))
+                return true;
+            if ((fv & UF_RP) && pactUp && rp < 40 && rp >= 15 &&
+                Cast(c, bot, D_ERW, "empower rune weapon (runic power for death pact)"))
+                return false;  // off-GCD
+        }
+        // Icebound Fortitude while there is HP left to protect; it also makes the enemy ghoul's kill-window Gnaw fail
+        if ((fv & UF_DEF) && hp < 55.0f && onUs && Cast(c, bot, D_IBF, "icebound fortitude (early)"))
+            return true;
+        // Lichborne + Death Coil self heal
+        bool lichOn = bot->HasAura(D_LICHBORNE);
+        if ((fv & UF_RP) && (fv & UF_ROT))
+        {
+            // with 80 banked, or 40 when it gets tight and Death Pact is gone; 40 stay for Death Pact while it is up
+            // (40% HP for the 40 a Death Coil heals ~8% with). The rotation heals on in its empty GCDs
+            if (!lichOn && ((hp < 60.0f && rp >= 80) || (hp < 45.0f && rp >= 40 && !pactUp)) && Cast(c, bot, D_LICHBORNE, "lichborne (self heal)"))
+                return false;  // off-GCD
+            if (lichOn && hp < 50.0f && rp >= (pactUp ? 80u : 40u) && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+                return true;
+        }
+        else
+        {
+            if (hp < Pm(c, PRM_UDK_LICHBORNE_HP) && !lichOn && rp >= uint32(Pm(c, PRM_UDK_LICHBORNE_RP)) &&
+                Cast(c, bot, D_LICHBORNE, "lichborne (self heal)"))
+                return false;  // off-GCD
+            if (lichOn && hp < Pm(c, PRM_UDK_COIL_SELF_HP) && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+                return true;
+        }
+        // anti-magic vs a DK / paladin on us: much of their damage is magic. The shell when the enemy gargoyle is out
+        // (its bolts + the Death Coils that follow) instead of waiting for 65% HP, the zone after the shell
+        if ((fv & UF_ANTIMAGIC) && t && onUs && inMelee && (t->getClass() == CLASS_DEATH_KNIGHT || t->getClass() == CLASS_PALADIN))
+        {
+            bool garg = false;
+            for (Unit* u : t->m_Controlled)
+                if (u && u->IsAlive() && u->GetEntry() == 27829)
+                    garg = true;
+            bool shell = bot->HasAura(D_AMS), zone = bot->HasAura(D_AMZ_AURA);
+            if (!zone && (garg || hp < 75.0f) && Cast(c, bot, D_AMS, "anti-magic shell (early)"))
+                return true;
+            if (!shell && !zone && (garg || hp < 70.0f) && hp < 90.0f && Cast(c, bot, D_AMZ, "anti-magic zone"))
+                return true;
+        }
+        // DK mirror: silence the enemy when its heals come (Lichborne Death Coils; no Icy Touch / Death Coil either)
+        if ((fv & UF_STRANG) && dkMirror && Hp(t) > 8.0f && (Hp(t) < 42.0f || t->HasAura(D_LICHBORNE)) && !InBreakableCc(t) &&
+            !t->HasAuraType(SPELL_AURA_MOD_SILENCE) && Cast(c, t, D_STRANGULATE, "strangulate (no heals)"))
+            return true;
+        if (!(fv & UF_ROT) && petUp && !pet->HasAura(D_GHOUL_FRENZY) && pet->GetVictim() && Cast(c, pet, D_GHOUL_FRENZY, "ghoul frenzy"))
+            return true;
+        if (t && Dist(bot, t) < 6.0f && Casting(bot) == false && ((fv & UF_ERW) ? (!DamageImmune(t) && !InBreakableCc(t)) : killWindow))
+        {
+            // all runes down; the early use only when none is about to come back (the gain is the cooldown left)
+            uint32 soonest = 0xFFFFFFFF;
+            for (uint8 i = 0; i < MAX_RUNES; ++i)
+                soonest = std::min(soonest, bot->GetRuneCooldown(i));
+            if (soonest > ((fv & UF_ERW) && !killWindow ? 2500u : 0u) && Cast(c, bot, D_ERW, "empower rune weapon"))
+                return false;  // off-GCD
+        }
+        return false;
+    }
+
+    bool FableRotation(Ctx& c, Player* t, bool /*killWindow*/, uint32 fv)
+    {
+        Player* bot = c.bot;
+        if (!t || InBreakableCc(t) || DamageImmune(t))
+            return false;
+        Aura* ffA = t->GetAura(D_FROST_FEVER, bot->GetGUID());
+        Aura* bpA = t->GetAura(D_BLOOD_PLAGUE, bot->GetGUID());
+        bool ff = ffA != nullptr, bp = bpA != nullptr;
+        int32 ffLeft = ffA ? ffA->GetDuration() : 0, bpLeft = bpA ? bpA->GetDuration() : 0;
+        float hp = Hp(bot);
+        uint32 rp = bot->GetPower(POWER_RUNIC_POWER) / 10;
+        uint32 maxRp = std::max<uint32>(bot->GetMaxPower(POWER_RUNIC_POWER) / 10, 100);
+        bool inMelee = bot->IsWithinMeleeRange(t);
+        // ready runes by what they are now
+        uint32 nB = 0, nF = 0, nU = 0, nD = 0;
+        for (uint8 i = 0; i < MAX_RUNES; ++i)
+            if (!bot->GetRuneCooldown(i))
+                switch (bot->GetCurrentRune(i))
+                {
+                    case RUNE_BLOOD: ++nB; break;
+                    case RUNE_FROST: ++nF; break;
+                    case RUNE_UNHOLY: ++nU; break;
+                    default: ++nD; break;
+                }
+        // runic power plan: a Death Coil on us under Lichborne heals about twice what it hits the enemy for, and Death
+        // Pact needs 40. So once we are hurt and one of them is still to come, Death Coil only goes out at the cap;
+        // never into an Anti-Magic Shell (75% absorbed); freely to finish
+        bool lichOn = bot->HasAura(D_LICHBORNE);
+        uint32 lich = Rank(c, D_LICHBORNE), pact = Rank(c, D_DEATHPACT);
+        Pet* pet = bot->GetPet();
+        bool lichUp = lich && !OnCd(bot, lich);
+        bool pactUp = pact && !OnCd(bot, pact) && pet && pet->IsAlive();
+        bool bank = (fv & UF_RP) && Hp(t) > 12.0f && ((lichOn && hp < 90.0f) || (lichUp && hp < 85.0f) || (pactUp && hp < 65.0f));
+        uint32 capRp = bank ? maxRp - 10 : uint32(Pm(c, PRM_UDK_COIL_CAP_RP));
+        uint32 rangeRp = bank ? std::max<uint32>(80, uint32(Pm(c, PRM_UDK_COIL_RANGE_RP))) : uint32(Pm(c, PRM_UDK_COIL_RANGE_RP));
+        uint32 dumpRp = bank ? maxRp - 10 : uint32(Pm(c, PRM_UDK_COIL_DUMP_RP));
+        bool shell = t->HasAura(D_AMS);
+        if (!shell && (rp >= capRp || (rp >= rangeRp && !inMelee)) && Cast(c, t, D_COIL, "death coil"))
+            return true;
+        if (!ff && Cast(c, t, D_ICY, "icy touch"))
+            return true;
+        if (!bp && Cast(c, t, D_PLAGUE, "plague strike"))
+            return true;
+        if (ff && bp && hp < ((fv & UF_DS) ? 90.0f : 65.0f) && Cast(c, t, D_DEATHSTRIKE, "death strike (heal)"))
+            return true;
+        if (ff && bp && Cast(c, t, D_SCOURGE, "scourge strike"))
+            return true;
+        // Blood Strike on Blood runes only (Reaping turns them into Death runes = the next Scourge Strike); a Death rune
+        // waits for its partner
+        if (nB && Cast(c, t, D_BLOODSTRIKE, "blood strike"))
+            return true;
+        // empty GCD from here on -------------------------------------------------------------------------
+        if ((fv & UF_RP) && lichOn && hp < 90.0f && rp >= (pactUp ? 80u : 40u) && Cast(c, bot, D_COIL, "death coil self (lichborne)"))
+            return true;
+        if (!shell && rp >= dumpRp && Cast(c, t, D_COIL, "death coil (dump)"))
+            return true;
+        // a rune without a partner refreshes a disease that is about to run out (never a rune Scourge Strike could use)
+        if (ff && bp && nF && !nU && !nD && ffLeft < 5000 && Cast(c, t, D_ICY, "icy touch (refresh)"))
+            return true;
+        if (ff && bp && nU && !nF && !nD && bpLeft < 5000 && Cast(c, t, D_PLAGUE, "plague strike (refresh)"))
+            return true;
+        // Blood Tap: a Blood rune on cooldown comes back as a Death rune (off-GCD)
+        if (inMelee && (bot->GetRuneCooldown(0) || bot->GetRuneCooldown(1)) && Cast(c, bot, D_BLOODTAP, "blood tap"))
+            return false;
+        if (inMelee && nD == 1 && !nB && !nF && !nU)
+        {
+            // a lone Death rune and nothing comes back within 3 s: Blood Strike beats an empty GCD
+            uint32 soonest = 0xFFFFFFFF;
+            for (uint8 i = 0; i < MAX_RUNES; ++i)
+                if (bot->GetRuneCooldown(i))
+                    soonest = std::min(soonest, bot->GetRuneCooldown(i));
+            if (soonest > 3000 && Cast(c, t, D_BLOODSTRIKE, "blood strike (lone death rune)"))
+                return true;
+        }
+        // Horn of Winter: 10 runic power for a GCD nothing else wants
+        if (inMelee && Cast(c, bot, D_HORN, "horn of winter (filler)"))
+            return true;
+        return false;
+    }
+
     bool UnholyMaintain(Ctx& c, Player* t)
     {
+        if (UdkFable(c) & UF_ROT)
+            return FableMaintain(c, t);
         Player* bot = c.bot;
         // a presence is always up (prep sets one); none = Blood (+15% damage, the old AI's choice too)
         if (!bot->HasAura(D_UNHOLY_PRES) && !bot->HasAura(48266) && !bot->HasAura(48263) && Cast(c, bot, 48266, "blood presence"))
@@ -55,6 +296,8 @@ namespace BrainImpl
 
     bool UnholyTricks(Ctx& c, Player* t, bool killWindow)
     {
+        if (uint32 fv = UdkFable(c))
+            return FableTricks(c, t, killWindow, fv);
         Player* bot = c.bot;
         GhoulGnaw(c, t, killWindow);
         Pet* pet = bot->GetPet();
@@ -82,6 +325,8 @@ namespace BrainImpl
 
     bool UnholyRotation(Ctx& c, Player* t, bool killWindow)
     {
+        if (uint32 fv = UdkFable(c); fv & UF_ROT)
+            return FableRotation(c, t, killWindow, fv);
         Player* bot = c.bot;
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;

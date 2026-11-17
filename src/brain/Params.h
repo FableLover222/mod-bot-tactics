@@ -88,6 +88,7 @@
     X(UDK_COIL_CAP_RP,          "udk.coil_cap_rp",             80,  30, 130)   /* Death Coil at this runic power */ \
     X(UDK_COIL_RANGE_RP,        "udk.coil_range_rp",           40,  40, 130)   /* ... or this, out of melee */ \
     X(UDK_COIL_DUMP_RP,         "udk.coil_dump_rp",            40,  40, 130)   /* filler dump */ \
+    X(DK_FABLE_VARIANT,         "dk.fable_variant",             0,   0, 511)   /* Fable variant: 0 off, 1 all, else bits (SpecDkUnholy.h UF_*) */ \
     /* Retribution paladin (SpecPaladinRet.h) */ \
     X(RET_PLEA_MANA,            "ret.plea_mana",               35,   0, 100)   /* Divine Plea below this mana % */ \
     X(RET_FLASH_AOW_HP,         "ret.flash_aow_hp",            60,   0, 100)   /* Art of War Flash of Light below */ \
