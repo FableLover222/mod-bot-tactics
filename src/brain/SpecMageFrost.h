@@ -902,7 +902,9 @@ namespace BrainImpl
         bool known = false, any = false, inReach = false, adjacent = false;
         for (Ctx::Ghost const& g : c.hidden)
         {
-            if (!g.p || !g.p->IsAlive() || !g.p->HasStealthAura() || g.age > 12000)
+            // (not a druid: against a Feral the variant is off altogether, see MageDruidMelee - in Prowl it is not in
+            // c.enemies, so that check does not see it)
+            if (!g.p || !g.p->IsAlive() || !g.p->HasStealthAura() || g.age > 12000 || g.p->getClass() == CLASS_DRUID)
                 continue;
             any = known = true;
             float const d = bot->GetDistance(g.x, g.y, g.z);
@@ -913,7 +915,7 @@ namespace BrainImpl
                 adjacent = true;
         }
         if (!known && bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() &&
-            bot->duel->Opponent->HasStealthAura())
+            bot->duel->Opponent->HasStealthAura() && bot->duel->Opponent->getClass() != CLASS_DRUID)
             any = inReach = true;  // never seen in this fight: it comes for its opener
         if (!any)
         {
