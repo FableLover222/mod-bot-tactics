@@ -415,7 +415,11 @@ namespace BrainImpl
         if (!tgt)
         {
             // HF_STEALTH2: the duel opponent is in stealth and we never saw it (no ghost) - it comes for its opener
-            if (c.enemies.empty() && c.hidden.empty() && !casting && HunterV2(c, HF_STEALTH2) && bot->duel && bot->duel->Opponent &&
+            bool freshGhost = false;  // (the coach remembers positions from the duel before: only a fresh one counts)
+            for (Ctx::Ghost const& g : c.hidden)
+                if (g.age <= 12000 && g.p->IsAlive() && g.p->HasStealthAura())
+                    freshGhost = true;
+            if (c.enemies.empty() && !freshGhost && !casting && HunterV2(c, HF_STEALTH2) && bot->duel && bot->duel->Opponent &&
                 bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura())
             {
                 uint32 const flare = Rank(c, 1543);

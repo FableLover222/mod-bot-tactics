@@ -117,7 +117,9 @@ namespace BrainImpl
     // AF_TURRET (see the enum)
     bool LockTurret(Ctx& c)
     {
-        if (!AffV(c, AF_TURRET))
+        // (Destruction: its own bit 4096, same rule)
+        if (!AffV(c, AF_TURRET) &&
+            !(c.bot->getClass() == CLASS_WARLOCK && c.s->tab == 2 && (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 4096u) != 0))
             return false;
         Player* bot = c.bot;
         Player* on = MeleeOn(c, bot, 8.0f);

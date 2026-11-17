@@ -101,6 +101,21 @@ namespace BrainImpl
             LockManaPotion(c);  // off-GCD
         if (mana < 25.0f && Hp(c.bot) > 45.0f && !onMe && Cast(c, c.bot, L_LIFETAP, "life tap (low mana)"))
             return true;
+        // warlock.fable_variant 4096 (Destruction turret, SpecWarlockAffliction.h LockTurret): a free melee on us that we
+        // cannot leave and no kick ready - stand and cast instead of running with Conflagrate / the DoTs only
+        if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c))
+        {
+            Player* bot = c.bot;
+            if (MovingNow(bot) && c.s->moving)
+                StopMove(c);
+            if (!Casting(bot))
+            {
+                g_castUnderMelee = true;
+                DestroRotation(c, tgt, mana, false);
+                g_castUnderMelee = false;
+            }
+            return true;
+        }
         FearWin w;
         return LockFearWindowOf(c, tgt, w) && LockFearWindow(c, w, mana, PLAN_DESTRO);
     }

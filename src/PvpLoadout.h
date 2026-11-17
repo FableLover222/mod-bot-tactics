@@ -329,7 +329,8 @@ namespace PvpLoadout
     {
         WorldSession* s = bot->GetSession();
         return bot->IsInWorld() && !bot->IsBeingTeleported() && !bot->IsInFlight() && bot->IsAlive() &&
-               !bot->IsInCombat() && !InRunningArena(bot) && s && !s->PlayerLogout();
+               !bot->IsInCombat() && !InRunningArena(bot) && s && !s->PlayerLogout() &&
+               !bot->duel;  // (Trigger.Gate: not between the request and the end of a duel - the switch dismisses the pet and resets power)
     }
 
     // ------------------------------------------------------------------------------------------------ switching
