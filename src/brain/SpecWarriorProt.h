@@ -18,8 +18,16 @@ namespace BrainImpl
     {
         WP_SHIELDBASH = 72, WP_CONCUSSION = 12809, WP_SHOCKWAVE = 46968, WP_REFLECT = 23920, WP_SHIELDWALL = 871,
         WP_LASTSTAND = 12975, WP_SHIELDSLAM = 23922, WP_REVENGE = 6572, WP_DEVASTATE = 20243, WP_THUNDER = 6343,
-        WP_SHIELDBLOCK = 2565
+        WP_SHIELDBLOCK = 2565, WP_EVASION = 5277
     };
+
+    // warrior.prot_stuns bits (default 0 = the rules before; measured on bench6 vs Assassination rogue / mixed set):
+    //   1 no Concussion Blow into Evasion (a dodged stun is a lost 30 s cooldown); the Shockwave goes instead
+    //   2 Shockwave on a free single target in front whenever Concussion Blow is down (not only in the kill window)
+    //   4 a target casting a long spell / heal inside melee range gets the stun as an interrupt (Shield Bash and Pummel down)
+    enum : uint32 { PS_NOEVASION = 1, PS_SHOCK = 2, PS_CASTSTUN = 4 };
+    inline bool ProtBit(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_PROT_STUNS)) & bit) != 0; }
+    inline bool Evading(Unit* u) { return u->HasAura(WP_EVASION); }
 
     Kit MakeProtKit()
     {
@@ -103,7 +111,11 @@ namespace BrainImpl
             if (Dist(bot, e) < 9.0f && bot->HasInArc(float(M_PI) / 2.0f, e) && !InBreakableCc(e) && !Controlled(e))
                 ++front;
         bool concDown = OnCd(bot, Rank(c, WP_CONCUSSION));
-        if (t && (front >= 2 || (concDown && front >= 1 && (killWindow || Hp(bot) < 50.0f || t->GetCurrentSpell(CURRENT_GENERIC_SPELL)))) &&
+        bool shockFree = t && ProtBit(c, PS_SHOCK) && front >= 1 && (concDown || (ProtBit(c, PS_NOEVASION) && Evading(t))) && !Controlled(t);
+        bool castStun = t && ProtBit(c, PS_CASTSTUN) && front >= 1 && !Controlled(t) && OnCd(bot, Rank(c, WP_SHIELDBASH)) &&
+                        OnCd(bot, Rank(c, W_PUMMEL)) && t->GetCurrentSpell(CURRENT_GENERIC_SPELL) &&
+                        t->GetCurrentSpell(CURRENT_GENERIC_SPELL)->GetCastTimeRemaining() > 600;
+        if (t && (shockFree || castStun || front >= 2 || (concDown && front >= 1 && (killWindow || Hp(bot) < 50.0f || t->GetCurrentSpell(CURRENT_GENERIC_SPELL)))) &&
             !OurCcNear(c, 10.0f) && BtPvp::DrAllows(t, Rank(c, WP_SHOCKWAVE)) && CastM(c, t, WP_SHOCKWAVE, "shockwave"))
             return true;
         // Shield Block vs a melee on us
@@ -134,7 +146,8 @@ namespace BrainImpl
         if (CastM(c, t, WP_REVENGE, "revenge"))
             return true;
         // Concussion Blow as a stun on a free target (DR aware) outside the kill window too: control is the job
-        if (!Controlled(t) && !PhysImmune(t) && BtPvp::DrAllows(t, Rank(c, WP_CONCUSSION)) && CastM(c, t, WP_CONCUSSION, "concussion blow"))
+        if (!Controlled(t) && !PhysImmune(t) && !(ProtBit(c, PS_NOEVASION) && Evading(t)) && BtPvp::DrAllows(t, Rank(c, WP_CONCUSSION)) &&
+            CastM(c, t, WP_CONCUSSION, "concussion blow"))
             return true;
         if (CastM(c, t, W_VICTORY, "victory rush"))
             return true;
