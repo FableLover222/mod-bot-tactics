@@ -475,7 +475,8 @@ namespace BrainImpl
         // AF_CIRCLE: placed whenever nobody is in melee reach (a DK's Death Grip is "near" from the first tick: 0.2 circles
         // per DK duel); the teleport only to a circle that is 12+ yd from the melee, and also when its gap closer is down
         bool const vcircle = AffV(c, AF_CIRCLE);
-        if (dcs && !bot->HasAura(LA_DCIRCLE) && (vcircle ? !MeleeOn(c, bot, 6.0f) : (!onMe && MeleeEta(c) > 3.0f)) &&
+        if (dcs && !bot->HasAura(LA_DCIRCLE) && (vcircle ? (!MeleeOn(c, bot, 6.0f) && (!tgt || !Rank(c, L_CORR) || tgt->HasAura(Rank(c, L_CORR), bot->GetGUID())))
+                     : (!onMe && MeleeEta(c) > 3.0f)) &&
             Cast(c, bot, L_DCSUM, "demonic circle: summon"))
             return true;
         bool tpNow = Rooted(bot) || Slowed(bot) || hp < 50.0f;
@@ -845,8 +846,7 @@ namespace BrainImpl
         // free time: mana for later
         if (mana < 70.0f && Hp(bot) > 60.0f && w.endMs > 1600 && Cast(c, bot, L_LIFETAP, "life tap (fear window)"))
             return true;
-        // (AF_WINDOW: staying out of its gap closer's range - the layer's cc window would run us out)
-        return stay;
+        return false;
     }
 
     // ------------------------------------------------------------------------------------------------
@@ -974,9 +974,6 @@ namespace BrainImpl
         // instants ---------------------------------------------------------------------------------
         if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))
             return true;
-        if (sustain && tp && hp < 95.0f && (tp->getClass() == CLASS_DEATH_KNIGHT || tp->getClass() == CLASS_WARLOCK) &&
-            Cast(c, bot, L_SWARD, "shadow ward"))
-            return true;
         if (AffV(c, AF_STAND))
         {
             // we do not kite: Curse of Agony, not Curse of Exhaustion
@@ -986,6 +983,10 @@ namespace BrainImpl
                 return true;
         }
         else if (LockDots(c, t, true, L_COA, "curse of agony"))
+            return true;
+        // (after the DoTs: the first smoke duels spent six utility GCDs before the first Corruption)
+        if (sustain && tp && hp < 95.0f && (tp->getClass() == CLASS_DEATH_KNIGHT || tp->getClass() == CLASS_WARLOCK) &&
+            Cast(c, bot, L_SWARD, "shadow ward"))
             return true;
 
         // casts --------------------------------------------------------------------------------------

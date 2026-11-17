@@ -256,7 +256,10 @@ namespace BrainImpl
                 // contact only to land the melee snare, then escape and kite
                 if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && Cast(c, onMe, k.slowMelee, "wing clip"))
                     return;
-                if (k.slowRanged && !slowed && !noSnare && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
+                // (warlock.fable_variant AF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
+                bool const affStand = bot->getClass() == CLASS_WARLOCK && s.tab == 0 &&
+                                      (uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1u) != 0;
+                if (k.slowRanged && !slowed && !noSnare && !affStand && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
                     return;
                 if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap"))
                     return;
