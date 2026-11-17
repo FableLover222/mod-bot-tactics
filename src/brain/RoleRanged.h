@@ -555,7 +555,7 @@ namespace BrainImpl
         // mage.fable_variant MF_WINDOW (16): a stunned target next to us (Deep Freeze) is a cast window, not a dead zone -
         // a mage has none. Snared by Crippling Poison the step-out took 4 of the 5 stun seconds (one Ice Lance came of it).
         bool const mageStunWin = bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & 16u) != 0 &&
-                                 tgt->HasAuraType(SPELL_AURA_MOD_STUN) && HardCcLeft(tgt) > 1500;
+                                 tgt->getClass() != CLASS_DRUID && tgt->HasAuraType(SPELL_AURA_MOD_STUN) && HardCcLeft(tgt) > 1500;
         if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin)
         {
             // target is a non-melee too close for the ranged attack: step out

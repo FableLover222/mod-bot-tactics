@@ -104,10 +104,23 @@ namespace BrainImpl
     //              stands and casts (Ice Barrier takes the pushback).
     enum : uint32 { MF_PET = 1, MF_BLOCK = 2, MF_IMMUNE = 4, MF_STEALTH = 8, MF_WINDOW = 16, MF_CAST = 32, MF_CAST2 = 64, MF_OPEN = 128,
                     M_AEXPLOSION = 1449 };
-    inline bool MageFv(Ctx& c, uint32 bit)
+    inline bool MageFvRaw(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & bit) != 0;
     }
+
+    // The whole variant is off against a Feral druid (a druid that fights in melee). Measured on the same bench and lanes,
+    // Frost mage wins: baseline 32/64; bits 1-16 16/32; with MF_CAST 32/96, and 6-7 of 16 in seat A with every build that
+    // had any of the bits (baseline 9 and 11). No bit helped there, so the rules before stay.
+    bool MageDruidMelee(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if (e->getClass() == CLASS_DRUID && IsMeleeP(e))
+                return true;
+        return false;
+    }
+
+    inline bool MageFv(Ctx& c, uint32 bit) { return MageFvRaw(c, bit) && !MageDruidMelee(c); }
 
     // MF_IMMUNE: a targeted spell does not land on u now (Cloak of Shadows, Anti-Magic Shell) or comes back (Spell
     // Reflection)
@@ -247,16 +260,6 @@ namespace BrainImpl
         return 0;
     }
 
-    // MF_CAST is off against a Feral druid altogether (measured, same bench and lanes: 32/96 with it, 32/64 without -
-    // and 16/32 with bits 1-16 only)
-    bool MageDruidMelee(Ctx& c)
-    {
-        for (Player* e : c.enemies)
-            if (e->getClass() == CLASS_DRUID && IsMeleeP(e))
-                return true;
-        return false;
-    }
-
     // MF_CAST: stand and cast under the melee on us (see the enum)
     bool MageTurret(Ctx& c)
     {
@@ -265,10 +268,6 @@ namespace BrainImpl
         Player* bot = c.bot;
         Player* on = MeleeOn(c, bot, 8.0f);
         if (!on || Rooted(on) || Hp(bot) < 30.0f || PhysImmune(on))
-            return false;
-        // not against a cat / bear: standing lost (Feral 22/64 with the stand vs 16/32 with the kite, same bench and lanes -
-        // every Frostbolt costs more health than it takes; Ret 29/32 vs 17/32 the other way)
-        if (on->getClass() == CLASS_DRUID)
             return false;
         if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200))
             return false;
@@ -570,7 +569,7 @@ namespace BrainImpl
                 Act(c, "cancel cast (interrupt threat)");
             }
             else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
-                     (MageFv(c, MF_CAST) && !MageDruidMelee(c) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
+                     (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
             {
                 // emergencies stay possible (Ice Block interrupts our own cast)
                 if (hp < (MageFv(c, MF_BLOCK) ? 28.0f : 20.0f) && attacked && !bot->HasAura(MA_HYPOTHERMIA) && Cast(c, bot, M_ICEBLOCK, "ice block (low)", true))
@@ -948,7 +947,7 @@ namespace BrainImpl
         // once the first expired (casters11 mirror: our elemental came at 8 s and was gone at 56 s, the old mage's at 3 s
         // and again at 76 s through Cold Snap - half our pet damage)
         bool const vPet = MageFv(c, MF_PET);
-        bool petUp = WaterElemental(bot, vPet) != nullptr;
+        bool petUp = WaterElemental(bot, MageFvRaw(c, MF_PET)) != nullptr;  // (the glyphed pet counts against a druid too)
         // MF_STEALTH: nobody in sight
         if (!c.enemies.empty())
             MageOf(c).aeN = MageOf(c).stealthMs = 0;
