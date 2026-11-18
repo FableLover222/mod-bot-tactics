@@ -197,40 +197,261 @@ namespace BrainImpl
     // own and the stun is the enemy's kill attempt. bit 1: an ally hard-CC'd >= 1.5 s with an enemy on it - PW:S at once
     // (no mana / top-up gates), Pain Suppression below disc.guard_ps_hp. bit 2: the same for an ally an enemy with a
     // burst cooldown (GuardBurst) attacks. Never into an immunity or another wall.
+    //
+    // Disc R2 (bit 8, the stun answer). R1 replays, rogue + Disc mirror: 1042 stuns on the DPS partner that cost it HP
+    // (average 78% -> 54%); the priest's first cast on the partner came within 1 s in 18%, within 2 s in 39%, never
+    // inside the stun in 28%. In the first 1.5 s it was wanding (325x), finishing a Smite / Mind Blast / Holy Fire
+    // (135x) or dry (242x): the partner started above 75% in 491 of the unanswered stuns, so no heal rule fired (Renew
+    // at 75%, Flash Heal at 70%) and PW:S was on Weakened Soul. Bit 8 treats the stun itself as the trigger: our damage
+    // cast is cancelled (RoleHealer, DiscGuardCancelCast), then PW:S, Prayer of Mending, Renew, Penance go on the
+    // partner at once. Pain Suppression waste (R1 bit 1 spent it at 77% on any stun): with bit 8 a plain stun gets it
+    // only below disc.guard_stun_ps_hp (50) and not through a fresh shield above 50%; guard_ps_hp (70) still applies
+    // when the attacker has a burst cooldown running.
     bool DiscGuard(Ctx& c, uint32 gd)
     {
         Player* bot = c.bot;
         float psHp = Pm(c, PRM_DISC_GUARD_PS_HP);
+        bool v2 = (gd & 8u) != 0;
         for (Player* a : c.allies)
         {
             if (a != bot && (Dist(bot, a) >= 40.0f || !Los(bot, a)))
                 continue;
-            if (DamageImmune(a) || a->HasAura(P_PAINSUP) || a->HasAura(871) || a->HasAura(48792) || a->HasAura(498))
-                continue;
-            bool attacked = false, burst = false;
-            for (Player* e : c.enemies)
-            {
-                if (Controlled(e) || IsHealerP(e))
-                    continue;
-                bool on = e->GetVictim() == a || (e->GetTarget() == a->GetGUID() && Dist(e, a) < (IsMeleeP(e) ? 8.0f : 40.0f));
-                if (!on)
-                    continue;
-                attacked = true;
-                if (GuardBurst(e))
-                    burst = true;
-            }
-            if (!attacked)
-                continue;
-            bool ccd = a != bot && HardCcLeft(a) >= 1500;
-            bool why1 = (gd & 1u) && ccd;
+            uint32 dg = DiscAllyDanger(c, a);
+            bool ccd = a != bot && (dg & 1u);
+            bool burst = (dg & 2u) != 0;
+            bool why1 = (gd & 9u) && ccd;
             bool why2 = (gd & 2u) && burst;
             if (!why1 && !why2)
                 continue;
-            if (Hp(a) < psHp && Cast(c, a, P_PAINSUP, why1 ? "guard: pain suppression (ally cc'd)" : "guard: pain suppression (burst)"))
+            bool shielded = a->HasAura(Rank(c, P_SHIELD));
+            float limit = (v2 && !burst) ? std::min(psHp, Pm(c, PRM_DISC_GUARD_STUN_PS_HP)) : psHp;
+            if (Hp(a) < limit && !(v2 && shielded && Hp(a) >= 50.0f) &&
+                Cast(c, a, P_PAINSUP, why1 ? "guard: pain suppression (ally cc'd)" : "guard: pain suppression (burst)"))
                 return true;
-            if (!a->HasAura(P_WEAKSOUL) && !a->HasAura(Rank(c, P_SHIELD)) &&
+            if (!a->HasAura(P_WEAKSOUL) && !shielded &&
                 Cast(c, a, P_SHIELD, why1 ? "guard: pw:shield (ally cc'd)" : "guard: pw:shield (burst)"))
                 return true;
+            if (v2 && why1)
+            {
+                bool pomUp = false;
+                for (Player* p : c.allies)
+                    if (p->HasAura(P_POM_BUFF))
+                        pomUp = true;
+                if (!pomUp && !SpellStealer(c) && Cast(c, a, P_POM, "guard: prayer of mending (ally cc'd)"))
+                    return true;
+                if (Hp(a) < 95.0f && !a->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, a, P_RENEW, "guard: renew (ally cc'd)"))
+                    return true;
+                if (Hp(a) < 85.0f && CastSafe(c, 2000) && Cast(c, a, P_PENANCE, "guard: penance (ally cc'd)"))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // disc.guard bit 8: a damage cast of ours (Smite, Holy Fire, Mind Blast, Mana Burn) is in progress and the partner
+    // was just hard-CC'd with an enemy DPS on it: stop it when we have an answer (a shield, or a heal below 85%) and
+    // the mana for it. A cast at a target below 25% is finished (the kill).
+    bool DiscGuardCancelCast(Ctx& c, Spell* cur)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_PRIEST || !(uint32(Pm(c, PRM_DISC_GUARD)) & 8u) || AiFactory::GetPlayerSpecTab(bot) != 0)
+            return false;
+        if (!cur || cur->GetSpellInfo()->IsPositive())
+            return false;
+        if (Unit* t = cur->m_targets.GetUnitTarget())
+            if (t->GetHealthPct() < 25.0f)
+                return false;
+        if (bot->GetPower(POWER_MANA) * 100 < bot->GetMaxPower(POWER_MANA) * 6)
+            return false;
+        for (Player* a : c.allies)
+        {
+            if (a == bot || Dist(bot, a) >= 40.0f || !Los(bot, a) || !(DiscAllyDanger(c, a) & 1u))
+                continue;
+            if ((!a->HasAura(P_WEAKSOUL) && !a->HasAura(Rank(c, P_SHIELD))) || Hp(a) < 85.0f)
+                return true;
+        }
+        return false;
+    }
+
+    // ---- Disc R2 (disc.regen): mana back in a safe window --------------------------------------------------------
+    // R1 replays (1342 priests in the three mirrors): mana 76% at 40 s (after the Shadowfiend), 36-48% at 60 s, 9-18% at
+    // 80 s, 2-5% from 100 s on; 25% (Arms), 31% (rogue), 48% (Unholy) of all priest samples are at <= 5% mana. The kit's
+    // other mana tools were unused: Hymn of Hope (no cost, 3% of the bar per 2 s tick, +20% maximum mana while it
+    // runs), drinking, a mana potion outside arenas.
+    enum : uint32 { P_HYMN_HOPE = 64901 };
+
+    // Nobody needs us for the next seconds: every ally at / above allyHp, none CC'd under attack or under an enemy
+    // burst cooldown, no enemy DPS on us (victim or target, any range up to 41 yd); start: no enemy melee within 15 yd.
+    bool DiscSafeWindow(Ctx& c, float allyHp, bool start)
+    {
+        Player* bot = c.bot;
+        for (Player* a : c.allies)
+            if (Hp(a) < allyHp || (a != bot && DiscAllyDanger(c, a)))
+                return false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || IsHealerP(e))
+                continue;
+            if ((e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && Dist(e, bot) < 41.0f)
+                return false;
+            if (start && IsMeleeP(e) && Dist(e, bot) < 15.0f)
+                return false;
+        }
+        return true;
+    }
+
+    // RoleHealer never cancels a positive channel (Penance). A Hymn of Hope of ours ends early when the window does:
+    // an ally below disc.regen_abort_hp, an ally CC'd under attack / bursted, an enemy DPS on us, a melee kick in reach
+    // (a kicked Hymn locks the Holy school). The ticks so far are kept, the Hymn has no mana cost.
+    bool DiscRegenAbortChannel(Ctx& c, Spell* ch)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_PRIEST || !(uint32(Pm(c, PRM_DISC_REGEN)) & 1u) || AiFactory::GetPlayerSpecTab(bot) != 0)
+            return false;
+        if (!ch || sSpellMgr->GetFirstSpellInChain(ch->GetSpellInfo()->Id) != P_HYMN_HOPE)
+            return false;
+        return !DiscSafeWindow(c, Pm(c, PRM_DISC_REGEN_ABORT_HP), false) || InterruptThreat(c, 600, true) != nullptr;
+    }
+
+    // A consumable in the bags that gives mana: drink = an aura that needs us seated (mana regeneration), else an
+    // instant mana potion. Items banned in arenas are skipped there (the core checks that only for real clients).
+    Item* DiscManaItem(Player* bot, bool drink, uint32& spellOut)
+    {
+        Item* best = nullptr;
+        int32 bestAmt = -1;
+        auto consider = [&](Item* it)
+        {
+            if (!it)
+                return;
+            ItemTemplate const* p = it->GetTemplate();
+            if (p->Class != ITEM_CLASS_CONSUMABLE || p->RequiredLevel > bot->GetLevel())
+                return;
+            if (bot->InArena() && p->HasFlag(ITEM_FLAG_NOT_USEABLE_IN_ARENA))
+                return;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                if (p->Spells[i].SpellId <= 0 || p->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(p->Spells[i].SpellId);
+                if (!si || bot->HasSpellCooldown(si->Id))
+                    continue;
+                bool seated = (si->AuraInterruptFlags & AURA_INTERRUPT_FLAG_NOT_SEATED) != 0;
+                if (seated != drink)
+                    continue;
+                for (SpellEffectInfo const& eff : si->GetEffects())
+                {
+                    bool mana = drink ? ((eff.ApplyAuraName == SPELL_AURA_MOD_POWER_REGEN || eff.ApplyAuraName == SPELL_AURA_OBS_MOD_POWER ||
+                                          eff.ApplyAuraName == SPELL_AURA_PERIODIC_ENERGIZE) && eff.MiscValue == int32(POWER_MANA))
+                                      : (eff.Effect == SPELL_EFFECT_ENERGIZE && eff.MiscValue == int32(POWER_MANA) && si->CalcCastTime(bot) <= 0);
+                    if (mana && eff.BasePoints > bestAmt)
+                    {
+                        bestAmt = eff.BasePoints;
+                        best = it;
+                        spellOut = si->Id;
+                    }
+                }
+            }
+        };
+        for (uint8 s = INVENTORY_SLOT_ITEM_START; s < INVENTORY_SLOT_ITEM_END; ++s)
+            consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s));
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            if (Bag* bag = bot->GetBagByPos(b))
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    consider(bag->GetItemByPos(j));
+        return best;
+    }
+
+    // disc.regen bit 2: we sat down with a drink. Stay seated (no cast, no move) while the window holds and we are out of
+    // combat; stand up when an ally drops below the middle of regen_safe_hp / regen_abort_hp, an enemy DPS turns to
+    // us or comes within 20 yd in line of sight, or the bar is full.
+    bool DiscRegenHold(Ctx& c)
+    {
+        BotState& s = *c.s;
+        if (!s.drinkSpell)
+            return false;
+        Player* bot = c.bot;
+        if (!bot->HasAura(s.drinkSpell))
+        {
+            s.drinkSpell = 0;
+            return false;
+        }
+        bool stay = bot->GetPower(POWER_MANA) * 100 < bot->GetMaxPower(POWER_MANA) * 97 && !bot->IsInCombat() &&
+                    DiscSafeWindow(c, (Pm(c, PRM_DISC_REGEN_SAFE_HP) + Pm(c, PRM_DISC_REGEN_ABORT_HP)) * 0.5f, false);
+        if (stay)
+            for (Player* e : c.enemies)
+                if (!Controlled(e) && !IsHealerP(e) && Dist(e, bot) < 20.0f && Los(e, bot))
+                    stay = false;
+        if (stay)
+            return true;
+        bot->RemoveAurasDueToSpell(s.drinkSpell);
+        if (bot->IsSitState())
+            bot->SetStandState(UNIT_STAND_STATE_STAND);
+        s.drinkSpell = 0;
+        Act(c, "regen: stop drinking");
+        return false;
+    }
+
+    // disc.regen, from the Heal step: below disc.regen_mana. bit 4: a mana potion below 30% (never in an arena, not in
+    // a duel with the potion ban). In a safe window (DiscSafeWindow at disc.regen_safe_hp): bit 2 a drink when the core
+    // has us out of combat; bit 1 Hymn of Hope when no interrupt can reach us within 3 s (the Shadowfiend first when it
+    // is ready: it returns a share of the maximum mana the Hymn raises).
+    bool DiscRegen(Ctx& c)
+    {
+        uint32 rg = uint32(Pm(c, PRM_DISC_REGEN));
+        if (!rg)
+            return false;
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        if (mana >= Pm(c, PRM_DISC_REGEN_MANA))
+            return false;
+        if ((rg & 4u) && mana < 30.0f && !bot->InArena() && bot->IsInCombat() && Hp(bot) > 50.0f &&
+            !(bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f) && c.now - s.lastPotionTryMs >= 2000)
+        {
+            s.lastPotionTryMs = c.now;
+            uint32 sp = 0;
+            if (Item* it = DiscManaItem(bot, false, sp))
+                if (bot->CastSpell(bot, sp, false, it) == SPELL_CAST_OK)
+                {
+                    Act(c, "regen: mana potion");
+                    return true;
+                }
+        }
+        if (!(rg & 3u) || !DiscSafeWindow(c, Pm(c, PRM_DISC_REGEN_SAFE_HP), true))
+            return false;
+        if ((rg & 2u) && !bot->IsInCombat() && c.now - s.lastRegenTryMs >= 1500)
+        {
+            bool far = true;
+            for (Player* e : c.enemies)
+                if (!Controlled(e) && !IsHealerP(e) && Dist(e, bot) < 25.0f && Los(e, bot))
+                    far = false;
+            uint32 sp = 0;
+            Item* it = far ? DiscManaItem(bot, true, sp) : nullptr;
+            if (it)
+            {
+                s.lastRegenTryMs = c.now;
+                if (MovingNow(bot))
+                    StopMove(c);
+                if (bot->CastSpell(bot, sp, false, it) == SPELL_CAST_OK)
+                {
+                    bot->SetStandState(UNIT_STAND_STATE_SIT);
+                    s.drinkSpell = sp;
+                    Act(c, "regen: drink");
+                    return true;
+                }
+            }
+        }
+        if (rg & 1u)
+        {
+            uint32 hymn = Rank(c, P_HYMN_HOPE);
+            if (hymn && Ready(c, hymn) && !InterruptThreat(c, 3000))
+            {
+                Player* ft = DamageTarget(c);
+                if (ft && !InBreakableCc(ft) && !DamageImmune(ft) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
+                    return true;
+                if (Cast(c, bot, P_HYMN_HOPE, "regen: hymn of hope"))
+                    return true;
+            }
         }
         return false;
     }
@@ -244,7 +465,7 @@ namespace BrainImpl
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
-        if (uint32 gd = uint32(Pm(c, PRM_DISC_GUARD)) & 3u)
+        if (uint32 gd = uint32(Pm(c, PRM_DISC_GUARD)) & 11u)
             if (DiscGuard(c, gd))
                 return true;
         // TEMP Disc teammate arms (DiscTeamX: arena team bits, disc.team elsewhere); folded in once measured
@@ -294,6 +515,11 @@ namespace BrainImpl
                 {
                     if (a == bot || !reach(a) || a->HasAura(10060) || IsHealerP(a))
                         continue;
+                    // disc.mana_eco bit 16 (Disc R2): Power Infusion is spell haste and -20% mana cost - nothing for a
+                    // warrior / rogue / DK / Ret (R1: 0.4-0.5 "power infusion (ally burst)" per match on melee partners,
+                    // 16% of base mana and a GCD each)
+                    if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 16u) && (IsMeleeP(a) || a->getPowerType() != POWER_MANA))
+                        continue;
                     Unit* v = a->GetVictim();
                     bool window = EnemyBursting(a) || (v && v->GetTypeId() == TYPEID_PLAYER && Hp(v) < 50.0f && !DamageImmune(v));
                     if (window && Cast(c, a, 10060, "power infusion (ally burst)"))
@@ -304,6 +530,12 @@ namespace BrainImpl
             if ((tb & TX_PI) && !bot->HasAura(10060) &&
                 (Hp(bot) < 50.0f || (c.allies.size() == 1 && c.enemies.size() == 1 && Hp(c.enemies[0]) < 60.0f)) &&
                 Cast(c, bot, 10060, "power infusion (self)"))
+                return true;
+            // disc.mana_eco bit 16: ... on ourselves when the heavy healing starts (an ally below 60%, we below 80% mana):
+            // 15 s of heals at -20% cost and +20% haste
+            if ((tb & TX_PI) && (uint32(Pm(c, PRM_DISC_MANA_ECO)) & 16u) && !bot->HasAura(10060) && lh < 60.0f &&
+                bot->GetPower(POWER_MANA) * 100 < bot->GetMaxPower(POWER_MANA) * 80 &&
+                Cast(c, bot, 10060, "eco: power infusion (self, healing)"))
                 return true;
             // TX_FOCUS: Inner Focus (no GCD) right before a needed big heal (audit: 0.00-0.09 per fight vs old AI 0.4-1.0)
             if ((tb & TX_FOCUS) && lh < 55.0f && Rank(c, 14751) && Ready(c, Rank(c, 14751)) && Ready(c, Rank(c, P_PENANCE)))
@@ -430,7 +662,12 @@ namespace BrainImpl
         // Fake cast: the melee on us holds a ready interrupt. Bait it with a shadow cast (Mind Blast on it): a kick
         // locks only Shadow, and Penance / Flash Heal are safe until the interrupt is back.
         // Any interrupter in reach (warrior on us, DK with Mind Freeze at range) is baited the same way.
-        if (lh < 85.0f && c.now - s.lastBaitMs > 4000)
+        // disc.mana_eco bit 8 (Disc R2): no bait below disc.eco_filler_mana. R1 replays: 3.2 baits per match vs Arms, 91%
+        // ran to the end (the warrior kicked 8%), 1.9 vs rogue (24% kicked) - a full-price Mind Blast (~4% of the bar)
+        // and a GCD while an ally sits below 85%
+        bool noBait = (uint32(Pm(c, PRM_DISC_MANA_ECO)) & 8u) &&
+                      bot->GetPower(POWER_MANA) * 100.0f < bot->GetMaxPower(POWER_MANA) * Pm(c, PRM_DISC_ECO_FILLER_MANA);
+        if (lh < 85.0f && !noBait && c.now - s.lastBaitMs > 4000)
             if (Player* thr = InterruptThreat(c, 1600))
                 if (std::find(c.enemies.begin(), c.enemies.end(), thr) != c.enemies.end() && !InBreakableCc(thr) &&
                     Cast(c, thr, P_MINDBLAST, "bait mind blast (fake cast)"))
@@ -535,6 +772,8 @@ namespace BrainImpl
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (DiscKillAssist(c, low, onMe, wantStill))
             return true;
+        if (DiscRegen(c))
+            return true;
         // Disc R1 (disc.mana_eco bit 2): Shadowfiend as soon as mana is below disc.fiend_mana and nobody is in danger -
         // before, it sat in Utility behind every heal, PoM and Renew and came out late or never in a pressured game
         if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 2u) && lh >= 50.0f && c.allies.size() > 1 &&
@@ -556,14 +795,32 @@ namespace BrainImpl
         // ready next to us meant no Penance at all in a 1v1)
         if (lh < Pm(c, PRM_DISC_PENANCE_KICK_HP) && Cast(c, low, P_PENANCE, "penance (through interrupt)"))
             return true;
-        if (lh < (hd ? Pm(c, PRM_DISC_FLASH_HP_HD) : Pm(c, PRM_DISC_FLASH_HP)) && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
-            return true;
         // Prayer of Mending on the attacked ally
         bool pomUp = false;
         for (Player* a : c.allies)
             if (a->HasAura(P_POM_BUFF))
                 pomUp = true;
         bool stealer = SpellStealer(c);
+        // disc.mana_eco bit 4 (Disc R2, heal order). Before: Penance only below 50% (60% through a kick), Flash Heal from
+        // 70%, then Prayer of Mending / Renew, and the "top-up" Penance (below 70%) sat behind the Flash Heal that had
+        // already fired. R1 replays per match: Flash Heal 9.3 / 5.9 / 8.8 (Arms / rogue / Unholy mirror) = 46 / 29 / 44% of
+        // a mana bar, the largest item; Penance 5.6 / 3.2 / 2.0 with a 10 s cooldown (10 / 13 / 17 possible). Penance heals
+        // about twice a Flash Heal for less mana. Now: Penance as soon as any heal is due; above 50% the instants
+        // (Prayer of Mending, Renew) before a Flash Heal.
+        if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 4u) && !hd && lh < Pm(c, PRM_DISC_FLASH_HP))
+        {
+            if (CastSafe(c, 2000) && Cast(c, low, P_PENANCE, "eco: penance (before flash)"))
+                return true;
+            if (lh >= 50.0f)
+            {
+                if (!pomUp && !stealer && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "eco: prayer of mending (before flash)"))
+                    return true;
+                if (!low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "eco: renew (before flash)"))
+                    return true;
+            }
+        }
+        if (lh < (hd ? Pm(c, PRM_DISC_FLASH_HP_HD) : Pm(c, PRM_DISC_FLASH_HP)) && CastSafe(c, 1600) && (wantStill || lh < 45.0f) && Cast(c, low, P_FLASH, "flash heal"))
+            return true;
         if (!pomUp && (!stealer || lh < 75.0f) && !(HealerDuel(c) && lh >= 90.0f) && !(eff && lh >= 95.0f && !lowAttacked) && Cast(c, lowAttacked ? low : (partner ? partner : bot), P_POM, "prayer of mending"))
             return true;
         if (lh < (stealer ? 70.0f : (hd ? 65.0f : (eff ? 75.0f : 90.0f))) && !low->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, low, P_RENEW, "renew"))
@@ -646,6 +903,23 @@ namespace BrainImpl
                 return true;
             }
         }
+        // disc.mana_eco bit 32 (Disc R2): team fight, the kill target is not low - Mana Burn the enemy healer ahead of the
+        // Mind Blast / Holy Fire / Smite filler (before: only in a 1v1). One burn takes 10% of its bar for ~3.5% of ours;
+        // R1: the enemy priest is dry at ~80 s on its own, and the filler (Smite 0.9-5.5, Holy Fire 1.1-3.5, Mind Blast
+        // 5-5.8 per match = 30-54% of our bar) bought 22-41k damage a healer tops up. A kick on it locks Shadow only.
+        if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 32u) && !lastOne && c.allies.size() > 1 && wantStill && lh >= 75.0f &&
+            !(dt && Hp(dt) < 50.0f) && CastSafe(c, 3000))
+            for (Player* e : c.enemies)
+            {
+                if (!IsHealerP(e) || InBreakableCc(e) || DamageImmune(e) || !e->GetMaxPower(POWER_MANA) || e->getPowerType() != POWER_MANA)
+                    continue;
+                if (e->GetPower(POWER_MANA) * 100 < e->GetMaxPower(POWER_MANA) * 12)
+                    continue;
+                if (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500)
+                    continue;
+                if (Cast(c, e, P_MANABURN, "eco: mana burn (enemy healer)"))
+                    return true;
+            }
         if (dt && !InBreakableCc(dt))
         {
             // v114b: execute / DoT / Mind Blast / offensive Penance first, then Holy Fire and Smite while standing

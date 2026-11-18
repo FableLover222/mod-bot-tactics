@@ -765,6 +765,18 @@ namespace BrainImpl
                     if (SpellInfo const* psi = sSpellMgr->GetSpellInfo(ps))
                         if (psi->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) && Cast(c, bot, P_PAINSUP, "pain suppression (stunned)", true))
                             return true;
+            // disc.guard bit 4 (Disc R2): we are stunned and the partner is in danger (an enemy DPS on it while it is
+            // CC'd or under a burst cooldown, or it is below 50%) - Glyph of Pain Suppression lets us cast it on the
+            // partner through our own stun; that keeps the trinket (BreakCc below spends it only when this cannot go out)
+            if (bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (uint32(Pm(c, PRM_DISC_GUARD)) & 4u) &&
+                c.partner && c.partner != bot && bot->HasAuraType(SPELL_AURA_MOD_STUN) && Hp(c.partner) < Pm(c, PRM_DISC_GUARD_PS_HP) &&
+                !bot->HasAuraType(SPELL_AURA_MOD_SILENCE) && !bot->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE))
+                if (DiscAllyDanger(c, c.partner) || (Hp(c.partner) < 50.0f && !DamageImmune(c.partner) && !c.partner->HasAura(P_PAINSUP)))
+                    if (uint32 ps = Rank(c, P_PAINSUP))
+                        if (SpellInfo const* psi = sSpellMgr->GetSpellInfo(ps))
+                            if (psi->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) &&
+                                Cast(c, c.partner, P_PAINSUP, "guard: pain suppression (through our stun)", true))
+                                return true;
             BreakCc(c);
             return true;
         }

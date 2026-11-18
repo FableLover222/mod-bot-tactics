@@ -174,6 +174,8 @@ namespace BrainImpl
         bool losValid = false;
         uint32 lastShieldMs = 0;
         uint32 lastBaitMs = 0;
+        uint32 drinkSpell = 0;  // disc.regen: the drink aura we sat down with (0 = not drinking)
+        uint32 lastRegenTryMs = 0;
         uint32 lastDotMs = 0;   // v120: last SW:Pain / Devouring Plague we put out (no re-apply into a dispel war)
         uint32 deadZoneSince = 0;  // melee: first ms snared out of reach of a kiting ranged target (0 = not)
         uint32 lastScreamTry = 0;
@@ -929,6 +931,29 @@ namespace BrainImpl
     }
 
     bool EnemyTrinketUp(Player* e);
+    bool GuardBurst(Unit* e);  // SpecPriestDisc.h
+
+    // disc.guard: an enemy DPS is on ally a (its victim, or its target within reach) while a is hard-CC'd (>= 1.5 s
+    // left: 1) or the attacker has a burst cooldown running (2); 0 = no danger. Immune / walled allies: 0.
+    uint32 DiscAllyDanger(Ctx& c, Player* a)
+    {
+        if (DamageImmune(a) || a->HasAura(P_PAINSUP) || a->HasAura(871) || a->HasAura(48792) || a->HasAura(498))
+            return 0;
+        bool attacked = false, burst = false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || IsHealerP(e))
+                continue;
+            if (e->GetVictim() != a && !(e->GetTarget() == a->GetGUID() && Dist(e, a) < (IsMeleeP(e) ? 8.0f : 40.0f)))
+                continue;
+            attacked = true;
+            if (GuardBurst(e))
+                burst = true;
+        }
+        if (!attacked)
+            return 0;
+        return (HardCcLeft(a) >= 1500 ? 1u : 0u) | (burst ? 2u : 0u);
+    }
 
     // PvP trinket / racial when hard-controlled and it matters.
     // v106: Will of the Forsaken first on a fear / charm / sleep (its own cooldown); the medallion from 2 s left (was
@@ -954,13 +979,13 @@ namespace BrainImpl
                 ++on;
         // disc.guard bit 4 (Disc R1): the partner is in danger earlier than "below 50%" - below disc.guard_ps_hp + 5 while
         // it is hard-CC'd itself (>= 1.5 s: it has no defensive) with an enemy on it. Our heal / PS is its only answer.
+        // (R2: redone - R1 asked for the partner hard-CC'd at the same moment as us AND its attacker's GetVictim; it fired
+        // once in 1000+ matches. Now: an enemy DPS on the partner that is CC'd or that has a burst cooldown running.)
         bool partnerLow = c.partner && Hp(c.partner) < 50.0f;
         bool guardBreak = false;
         if (!partnerLow && c.partner && c.partner != bot && bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 &&
-            (uint32(Pm(c, PRM_DISC_GUARD)) & 4u) && Hp(c.partner) < Pm(c, PRM_DISC_GUARD_PS_HP) + 5.0f && HardCcLeft(c.partner) >= 1500)
-            for (Player* e : c.enemies)
-                if (e->GetVictim() == c.partner && !Controlled(e))
-                    partnerLow = guardBreak = true;
+            (uint32(Pm(c, PRM_DISC_GUARD)) & 4u) && Hp(c.partner) < Pm(c, PRM_DISC_GUARD_PS_HP) + 5.0f && DiscAllyDanger(c, c.partner))
+            partnerLow = guardBreak = true;
         bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow ||
                        left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
         if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2 && !guardBreak))

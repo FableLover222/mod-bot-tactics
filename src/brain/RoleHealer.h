@@ -172,6 +172,10 @@ namespace BrainImpl
     }
 
     uint32 DiscTeamX(Ctx& c);  // SpecPriestDisc.h (TEMP Disc teammate arms)
+    // SpecPriestDisc.h (Disc R2; each is false for every other spec and with its switch off)
+    bool DiscGuardCancelCast(Ctx& c, Spell* cur);   // disc.guard bit 8: our damage cast gives way to the CC'd partner
+    bool DiscRegenAbortChannel(Ctx& c, Spell* ch);  // disc.regen bit 1: the safe window of a Hymn of Hope ended
+    bool DiscRegenHold(Ctx& c);                     // disc.regen bit 2: sitting with a drink (true = do nothing else)
 
     void HealerTick(Ctx& c, HealerSpec const& sp)
     {
@@ -194,6 +198,11 @@ namespace BrainImpl
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
+            else if (left > 400 && DiscGuardCancelCast(c, cs))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "guard: cancel cast (ally cc'd)");
+            }
             else
                 return;
         }
@@ -207,9 +216,16 @@ namespace BrainImpl
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (interrupt threat)");
             }
+            else if (DiscRegenAbortChannel(c, ch))
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, "regen: hymn of hope cancelled (window over)");
+            }
             else
                 return;
         }
+        if (DiscRegenHold(c))
+            return;
 
         // heal target: lowest ally
         Player* low = bot;
