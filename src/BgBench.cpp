@@ -841,15 +841,15 @@ namespace
             if (!p || !p->IsAlive() || !p->IsInCombat())
                 return;
             g.ws.combatMs[s] += dt;
-            bool near = false;
+            bool nearObj = false;
             float px = p->GetPositionX(), py = p->GetPositionY();
             for (Pt const& o : pts)
                 if ((px - o.x) * (px - o.x) + (py - o.y) * (py - o.y) <= o.r * o.r)
                 {
-                    near = true;
+                    nearObj = true;
                     break;
                 }
-            if (!near)
+            if (!nearObj)
                 g.ws.awayMs[s] += dt;
         });
     }
