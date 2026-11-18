@@ -184,7 +184,14 @@
     X(DISC_OFFENSE_SAFE_HP,     "disc.offense_safe_hp",        75,   0, 101)   /* trained: offense when self + low above */ \
     X(DISC_FIEND_MANA,          "disc.fiend_mana",             55,   0, 100)   /* Shadowfiend below this mana % */ \
     X(DISC_TEAM,                "disc.team",                    0,   0, 1048575) /* TEMP Disc teammate arms (SpecPriestDisc.h TX_*) */ \
-    X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)     /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
+    X(DISC_KILL_ASSIST,         "disc.kill_assist",             0,   0, 1)     /* Disc R1: offensive GCDs ahead of top-up heals while the kill target is low and the team is safe (SpecPriestDisc.h DiscKillAssist) */ \
+    X(DISC_ASSIST_TGT_HP,       "disc.assist_tgt_hp",          40,   0, 100)   /* ... kill target below this (team >= 75%); below 25% the team floor is assist_safe_hp */ \
+    X(DISC_ASSIST_SAFE_HP,      "disc.assist_safe_hp",         55,   0, 100)   /* ... lowest ally HP for the execute phase (target < 25%) */ \
+    X(DISC_GUARD,               "disc.guard",                   0,   0, 7)     /* Disc R1 bits: 1 PW:S + Pain Suppression on a hard-CC'd ally under attack, 2 the same under an enemy burst cooldown (wider list), 4 PvP trinket for a partner in danger */ \
+    X(DISC_GUARD_PS_HP,         "disc.guard_ps_hp",            70,   0, 100)   /* ... Pain Suppression below this ally HP */ \
+    X(DISC_MANA_ECO,            "disc.mana_eco",                0,   0, 3)     /* Disc R1 bits: 1 no filler damage (Smite / Holy Fire / Mind Blast / spread DoTs) below eco_filler_mana in a team fight, 2 Shadowfiend ahead of non-critical heals */ \
+    X(DISC_ECO_FILLER_MANA,     "disc.eco_filler_mana",        75,   0, 100)   /* ... filler damage only above this own mana % */ \
+    X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)    /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
     X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \
     X(TEAM_DEF_TRADE,           "team.def_trade",               0,   0, 1)     /* arena R1: personal defensive early while our healer is hard-CC'd (Team.h) */ \
     X(TEAM_DEF_TRADE_HP,        "team.def_trade_hp",           70,   0, 100)   /* ... below this HP with an enemy on us */

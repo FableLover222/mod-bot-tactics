@@ -942,15 +942,24 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
                 ++on;
-        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || (c.partner && Hp(c.partner) < 50.0f) ||
+        // disc.guard bit 4 (Disc R1): the partner is in danger earlier than "below 50%" - below disc.guard_ps_hp + 5 while
+        // it is hard-CC'd itself (>= 1.5 s: it has no defensive) with an enemy on it. Our heal / PS is its only answer.
+        bool partnerLow = c.partner && Hp(c.partner) < 50.0f;
+        bool guardBreak = false;
+        if (!partnerLow && c.partner && c.partner != bot && bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 &&
+            (uint32(Pm(c, PRM_DISC_GUARD)) & 4u) && Hp(c.partner) < Pm(c, PRM_DISC_GUARD_PS_HP) + 5.0f && HardCcLeft(c.partner) >= 1500)
+            for (Player* e : c.enemies)
+                if (e->GetVictim() == c.partner && !Controlled(e))
+                    partnerLow = guardBreak = true;
+        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow ||
                        left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
-        if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2))
+        if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2 && !guardBreak))
             return false;
         // v113 (Stage 3a): save ours while the enemy still has its own (seen-cast tracker) and we are not in danger - its
         // trinket would answer our next CC, ours is worth more for its kill attempt; a long control (> 6 s) still breaks
         // (Disc: hold only above 75% - vs a Frost mage it held through Deep Freeze at 51% and died in the shatter combo)
         float holdHp = bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 ? 75.0f : 50.0f;
-        if (Hp(bot) >= holdHp && on < 2 && !(c.partner && Hp(c.partner) < 50.0f) && left <= int32(Pm(c, PRM_CORE_TRINKET_HOLD_CC_MS)))
+        if (Hp(bot) >= holdHp && on < 2 && !partnerLow && left <= int32(Pm(c, PRM_CORE_TRINKET_HOLD_CC_MS)))
             for (Player* e : c.enemies)
                 if (EnemyTrinketUp(e) && Hp(e) > 35.0f)
                 {
@@ -972,7 +981,7 @@ namespace BrainImpl
                 return false;
             }
         }
-        return UseMedallion(c, "cc");
+        return UseMedallion(c, guardBreak ? "guard: partner in danger" : "cc");
     }
 
     // Racial heals / defensives and healing consumables (v106: the brain used none - bench v106 duels: the old Arms

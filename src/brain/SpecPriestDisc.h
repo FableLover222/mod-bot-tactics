@@ -179,6 +179,62 @@ namespace BrainImpl
         return false;
     }
 
+    // Disc R1 (disc.guard): EnemyBursting plus the cooldowns its list lacks (The Beast Within, Elemental Mastery, Cold
+    // Blood, Starfall, Presence of Mind, Unbreakable Armor, Dancing Rune Weapon)
+    bool GuardBurst(Unit* e)
+    {
+        if (EnemyBursting(e))
+            return true;
+        static uint32 const more[] = {34471, 16166, 14177, 48505, 53199, 53200, 53201, 12043, 51271, 49028};
+        for (uint32 id : more)
+            if (e->HasAura(id))
+                return true;
+        return false;
+    }
+
+    // Disc R1 (disc.guard bits 1 / 2): keep the partner alive BEFORE it is low. The old rules save at 35% (Pain
+    // Suppression) or at 65% under a burst aura; an ally in a stun (Kidney Shot, HoJ, Deep Freeze) has no defensive of its
+    // own and the stun is the enemy's kill attempt. bit 1: an ally hard-CC'd >= 1.5 s with an enemy on it - PW:S at once
+    // (no mana / top-up gates), Pain Suppression below disc.guard_ps_hp. bit 2: the same for an ally an enemy with a
+    // burst cooldown (GuardBurst) attacks. Never into an immunity or another wall.
+    bool DiscGuard(Ctx& c, uint32 gd)
+    {
+        Player* bot = c.bot;
+        float psHp = Pm(c, PRM_DISC_GUARD_PS_HP);
+        for (Player* a : c.allies)
+        {
+            if (a != bot && (Dist(bot, a) >= 40.0f || !Los(bot, a)))
+                continue;
+            if (DamageImmune(a) || a->HasAura(P_PAINSUP) || a->HasAura(871) || a->HasAura(48792) || a->HasAura(498))
+                continue;
+            bool attacked = false, burst = false;
+            for (Player* e : c.enemies)
+            {
+                if (Controlled(e) || IsHealerP(e))
+                    continue;
+                bool on = e->GetVictim() == a || (e->GetTarget() == a->GetGUID() && Dist(e, a) < (IsMeleeP(e) ? 8.0f : 40.0f));
+                if (!on)
+                    continue;
+                attacked = true;
+                if (GuardBurst(e))
+                    burst = true;
+            }
+            if (!attacked)
+                continue;
+            bool ccd = a != bot && HardCcLeft(a) >= 1500;
+            bool why1 = (gd & 1u) && ccd;
+            bool why2 = (gd & 2u) && burst;
+            if (!why1 && !why2)
+                continue;
+            if (Hp(a) < psHp && Cast(c, a, P_PAINSUP, why1 ? "guard: pain suppression (ally cc'd)" : "guard: pain suppression (burst)"))
+                return true;
+            if (!a->HasAura(P_WEAKSOUL) && !a->HasAura(Rank(c, P_SHIELD)) &&
+                Cast(c, a, P_SHIELD, why1 ? "guard: pw:shield (ally cc'd)" : "guard: pw:shield (burst)"))
+                return true;
+        }
+        return false;
+    }
+
     bool DiscEmergency(Ctx& c, Player* low, Player* onMe, Player* partner)
     {
         bool stealer = SpellStealer(c);
@@ -188,6 +244,9 @@ namespace BrainImpl
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
+        if (uint32 gd = uint32(Pm(c, PRM_DISC_GUARD)) & 3u)
+            if (DiscGuard(c, gd))
+                return true;
         // TEMP Disc teammate arms (DiscTeamX: arena team bits, disc.team elsewhere); folded in once measured
         uint32 tb = DiscTeamX(c);
         if (tb & (TX_PSBURST | TX_PI | TX_PEEL | TX_FEARWARD | TX_ALLDISPEL | TX_PRESHIELD | TX_FOCUS))
@@ -423,11 +482,68 @@ namespace BrainImpl
         return false;
     }
 
+    // Disc R1 (disc.kill_assist, owner: "priest sometimes could help with damage"): the kill target is about to die and
+    // the team is safe - a few offensive GCDs AHEAD of the top-up heals (before, damage came only after every heal, PoM
+    // and Renew: with the partner at 68% the priest Flash Healed while the target sat at 20%). Window: a teammate is on
+    // the target, target below disc.assist_tgt_hp with the team >= 75%, or below 25% with the team >= assist_safe_hp;
+    // no enemy burst cooldown running on one of ours (unless the team is >= 80%). SW:Death, Mind Blast, Holy Fire;
+    // Penance only with the team >= 80% (it is the heal cooldown); Smite last. Trained by a melee: SW:Death only.
+    bool DiscKillAssist(Ctx& c, Player* low, Player* onMe, bool wantStill)
+    {
+        if (Pm(c, PRM_DISC_KILL_ASSIST) < 0.5f || c.allies.size() < 2)
+            return false;
+        Player* bot = c.bot;
+        Player* t = DamageTarget(c);
+        if (!t || InBreakableCc(t) || DamageImmune(t) || Hp(t) >= Pm(c, PRM_DISC_ASSIST_TGT_HP) || Dist(bot, t) > 36.0f || !Los(bot, t))
+            return false;
+        if (c.co->ccPending == t->GetGUID() && c.now - c.co->ccPendingMs < 1500)
+            return false;
+        float lh = Hp(low);
+        if (lh < (Hp(t) < 25.0f ? Pm(c, PRM_DISC_ASSIST_SAFE_HP) : std::max(75.0f, Pm(c, PRM_DISC_ASSIST_SAFE_HP))))
+            return false;
+        if (100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 10.0f)
+            return false;
+        bool pressed = false;
+        for (Player* a : c.allies)
+            if (a != bot && (a->GetVictim() == t || a->GetTarget() == t->GetGUID()))
+                pressed = true;
+        if (!pressed)
+            return false;
+        if (lh < 80.0f)
+            for (Player* e : c.enemies)
+                if (!Controlled(e) && e->GetVictim() && GuardBurst(e))
+                    return false;
+        if (Hp(bot) > 60.0f && Cast(c, t, P_SWD, "assist: sw:death"))
+            return true;
+        if (onMe)
+            return false;
+        if (CastSafe(c, 1600) && Cast(c, t, P_MINDBLAST, "assist: mind blast"))
+            return true;
+        if (wantStill && CastSafe(c, 2100) && Cast(c, t, P_HOLYFIRE, "assist: holy fire"))
+            return true;
+        if (lh >= 80.0f && CastSafe(c, 2000) && Cast(c, t, P_PENANCE, "assist: penance"))
+            return true;
+        if (wantStill && lh >= 80.0f && CastSafe(c, 2600) && Cast(c, t, P_SMITE, "assist: smite"))
+            return true;
+        return false;
+    }
+
     bool DiscHeal(Ctx& c, Player* low, Player* onMe, Player* partner, bool wantStill)
     {
         Player* bot = c.bot;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
+        if (DiscKillAssist(c, low, onMe, wantStill))
+            return true;
+        // Disc R1 (disc.mana_eco bit 2): Shadowfiend as soon as mana is below disc.fiend_mana and nobody is in danger -
+        // before, it sat in Utility behind every heal, PoM and Renew and came out late or never in a pressured game
+        if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 2u) && lh >= 50.0f && c.allies.size() > 1 &&
+            100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < Pm(c, PRM_DISC_FIEND_MANA))
+        {
+            Player* ft = DamageTarget(c);
+            if (ft && !InBreakableCc(ft) && !DamageImmune(ft) && Cast(c, ft, P_FIEND, "eco: shadowfiend"))
+                return true;
+        }
         // v130: 1v1 vs a healer: no top-ups - every heal is mana the race needs for damage (Disc mirror v129/v130: the
         // brain healed 48k and dealt 24k per round, the old priest healed 18k and dealt 70k; 0-16)
         bool hd = HealerDuel(c);
@@ -504,9 +620,17 @@ namespace BrainImpl
         bool lastOne = c.enemies.size() == 1;
         bool screamFar = OnCd(bot, Rank(c, P_SCREAM)) && bot->GetSpellCooldownDelay(Rank(c, P_SCREAM)) > 8000;
         uint32 swp = Rank(c, P_SWP);
+        // Disc R1 (disc.mana_eco bit 1): team fight with an enemy DPS alive - below disc.eco_filler_mana no filler damage
+        // (Smite / Holy Fire / Mind Blast, DoTs on non-kill targets, Devouring Plague): arena R1 measured 4-6 Smite, 3 Holy
+        // Fire, 4-6 Mind Blast per match (~a third of the mana bar) on the side that was dry at 60 s. Kept: SW:Pain on the
+        // kill target, everything on a target below 50%, the wand. (TB_MANA gated only the last three and only below 60%.)
+        bool poor = (uint32(Pm(c, PRM_DISC_MANA_ECO)) & 1u) && !lastOne && c.allies.size() > 1 &&
+                    100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < Pm(c, PRM_DISC_ECO_FILLER_MANA);
         for (Player* e : c.enemies)
         {
             if (InBreakableCc(e) || DamageImmune(e) || e->HasAura(swp, bot->GetGUID()))
+                continue;
+            if (poor && e != dt)
                 continue;
             if (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500)
                 continue;
@@ -525,8 +649,10 @@ namespace BrainImpl
         if (dt && !InBreakableCc(dt))
         {
             // v114b: execute / DoT / Mind Blast / offensive Penance first, then Holy Fire and Smite while standing
-            if (!DamageImmune(dt) && DiscOffense(c, dt, false))
+            if (!DamageImmune(dt) && (!poor || Hp(dt) < 50.0f) && DiscOffense(c, dt, false))
                 return true;
+            if (poor)
+                return false;
             // (v129: vs a healer down to 55% - the old priest smited at any HP and won the mirror on damage)
             if (lh >= ((HealerDuel(c) || lastOne) ? 55.0f : 75.0f) && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_HOLYFIRE, lastOne ? "holy fire (last enemy)" : "holy fire (team safe)"))
                 return true;
