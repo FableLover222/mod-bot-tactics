@@ -39,6 +39,7 @@
  */
 
 #include "ArenaBench.h"
+#include "BgBench.h"
 
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
@@ -2088,7 +2089,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         handler->SendSysMessage("Arena bench already running (.bench status / .bench stop).");
         return false;
     }
-    if (BotTactics::DuelBenchRunning())
+    if (BotTactics::DuelBenchRunning() || BgBench::Running())
     {
         handler->SendSysMessage("A duel bench is running; stop it first (.bench stop).");
         return false;

@@ -47,6 +47,7 @@
 #include "DBCStores.h"
 
 #include "ArenaBench.h"
+#include "BgBench.h"
 #include "ArenaRosterGear.h"
 #include "BotTactics.h"
 #include "FightRecorder.h"
@@ -1779,7 +1780,7 @@ namespace
             handler->SendSysMessage("Bench already running (.bench status / .bench stop).");
             return false;
         }
-        if (ArenaBench::Running())
+        if (ArenaBench::Running() || BgBench::Running())
         {
             handler->SendSysMessage("An arena bench is running; stop it first (.bench stop).");
             return false;
@@ -1981,6 +1982,7 @@ public:
         static ChatCommandTable benchTable = {
             {"duel", HandleDuel, SEC_GAMEMASTER, Console::Yes},
             {"arena", HandleArena, SEC_GAMEMASTER, Console::Yes},
+            {"bg", HandleBg, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"stop", HandleStop, SEC_GAMEMASTER, Console::Yes},
             {"telemetry", HandleTelemetry, SEC_GAMEMASTER, Console::Yes},
@@ -2007,6 +2009,17 @@ public:
         return ArenaBench::HandleCommand(handler, std::string(rest));
     }
 
+    // ".bench bg ...": BgBench.cpp parses the rest of the line.
+    static bool HandleBg(ChatHandler* handler, Tail rest)
+    {
+        if (ArenaBench::Running())
+        {
+            handler->SendSysMessage("An arena bench is running; stop it first (.bench stop).");
+            return false;
+        }
+        return BgBench::HandleCommand(handler, std::string(rest));
+    }
+
     // ".bench record on|off|status": fight recorder (FightRecorder.h).
     static bool HandleRecord(ChatHandler* handler, Tail rest)
     {
@@ -2027,6 +2040,11 @@ public:
 
     static bool HandleStatus(ChatHandler* handler)
     {
+        if (BgBench::Running())
+        {
+            BgBench::Status(handler);
+            return true;
+        }
         if (ArenaBench::Running())
         {
             ArenaBench::Status(handler);
@@ -2057,6 +2075,11 @@ public:
 
     static bool HandleStop(ChatHandler* handler)
     {
+        if (BgBench::Running())
+        {
+            BgBench::Stop(handler);
+            return true;
+        }
         if (ArenaBench::Running())
         {
             ArenaBench::Stop(handler);
