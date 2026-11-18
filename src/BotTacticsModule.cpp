@@ -384,6 +384,7 @@ public:
 
     ChatCommandTable GetCommands() const override
     {
+        static ChatCommandTable rareDrakeTable = BotTacticsRareDrakeTable();  // the builder keeps a reference: not a temporary
         static ChatCommandTable btTable = {
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
