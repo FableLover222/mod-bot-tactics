@@ -1824,8 +1824,11 @@ namespace
             {
                 std::string low = tok;
                 std::transform(low.begin(), low.end(), low.begin(), ::tolower);
-                if (low.rfind("pa=", 0) == 0 || low.rfind("pb=", 0) == 0)
-                    items[low[1] == 'b' ? 1 : 0] += (items[low[1] == 'b' ? 1 : 0].empty() ? "" : ",") + tok.substr(3);
+                if (low.rfind("pa=", 0) == 0 || low.rfind("pb=", 0) == 0 || low.rfind("paramsa=", 0) == 0 || low.rfind("paramsb=", 0) == 0)
+                {
+                    int sd = low[low.find('=') - 1] == 'b' ? 1 : 0;
+                    items[sd] += (items[sd].empty() ? "" : ",") + tok.substr(tok.find('=') + 1);
+                }
                 else
                     bad += " unknown token '" + tok + "'";
             }

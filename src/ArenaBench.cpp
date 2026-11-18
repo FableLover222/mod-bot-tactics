@@ -2147,6 +2147,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     uint32 seasonB = 0xFFFFFFFF;  // s152
     uint32 varUp[2] = {0, 0}, varDown[2] = {0, 0};  // s153
     int teamBits[2] = {-1, -1};  // "team=<A>/<B>": arena team coordinator bits per side (brain/Team.h)
+    std::string prmItems[2];     // "pA=<items>" / "pB=<items>" (alias paramsA= / paramsB=): brain params of that side only
     std::string mapDefault = sConfigMgr->GetOption<std::string>("BotTactics.Bench.ArenaMap", "na");
     if (!NormalizeMapKey(mapDefault, mapKey))
         mapKey = "na";
@@ -2180,6 +2181,12 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         }
         else if (!numeric && lower.rfind("seasonb=", 0) == 0)
             seasonB = std::min<uint32>(uint32(std::atoi(lower.substr(8).c_str())), 4);  // s152: side B gear season
+        else if (!numeric && (lower.rfind("pa=", 0) == 0 || lower.rfind("pb=", 0) == 0 || lower.rfind("paramsa=", 0) == 0 ||
+                              lower.rfind("paramsb=", 0) == 0))
+        {
+            int sd = lower[lower.find('=') - 1] == 'b' ? 1 : 0;
+            prmItems[sd] += (prmItems[sd].empty() ? "" : ",") + t.substr(t.find('=') + 1);
+        }
         else if (!numeric && lower.rfind("team=", 0) == 0 && lower.find('/') != std::string::npos)
         {
             size_t sl = lower.find('/');
@@ -2193,6 +2200,17 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
         }
     }
     int pvpMask = numCount >= 3 ? int(std::min<uint32>(nums[2], 1023)) : -1;
+    for (int sd = 0; sd < 2; ++sd)  // per-side brain params (set 1 = A, 2 = B); an error aborts before anything starts
+    {
+        std::string err = Brain::SetBenchParams(sd, prmItems[sd]);
+        if (!err.empty())
+        {
+            Brain::SetBenchParams(0, "");
+            Brain::SetBenchParams(1, "");
+            handler->SendSysMessage(std::string("Arena bench not started (brain params ") + (sd ? "pB" : "pA") + "):" + err);
+            return false;
+        }
+    }
 
     std::string mapErr;
     if (UsableMaps(mapKey, true, mapErr).empty())
@@ -2348,6 +2366,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             BotTactics::SetTargetModeOverride(gd, pvpMask > 0 && (pvpMask & (s == 0 ? 64 : 128)) ? 3 : -1);
             // Arena team coordinator per side ("team=A/B", -1 = BotTactics.Brain.Team)
             Brain::SetTeam(gd, teamBits[s]);
+            Brain::SetParamSide(gd, s);  // after SetOverride (which clears it): pA= / pB= numbers of this side
             if (!ObjectAccessor::FindConnectedPlayer(gd))
                 sRandomPlayerbotMgr.AddPlayerBot(gd, 0);
             guids += std::string(guids.empty() || guids.back() == ':' ? "" : " ") + (s == 0 ? "A" : "B") +
