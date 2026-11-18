@@ -719,9 +719,120 @@ namespace BrainImpl
         return acted;
     }
 
+    // team.kill_window (arena R1, default 0). Replays 2026-11-18 (rogue + Disc vs X + Disc, 225 matches): the rogue
+    // team's kills came with the enemy healer in hard CC in the last 4 s in 109 of 132; Ret + Disc and DK + Disc put
+    // 0.0 s of hard CC on the enemy healer per match and won only by mana attrition (first death at 89-127 s).
+    //   a) the kill target is below team.window_hp (50) and the enemy healer is free: our CC on the healer
+    //   b) the enemy healer is in hard CC (ours or a human teammate's Blind / Sap / stun) for >= 1.5 s: offensive
+    //      cooldowns now. Nothing is held for it (tm1: holding cost the tempo).
+    bool TeamKillWindow(Ctx& c, Kit const& k)
+    {
+        Player* bot = c.bot;
+        Player* kill = TeamKill(c);
+        if (!kill || DamageImmune(kill))
+            return false;
+        Player* off = TeamOff(c, kill);
+        if (!off || !IsHealerP(off) || DamageImmune(off))
+            return false;
+        bool def = TeamBigDefensive(bot, kill);
+        int32 left = HardCcLeft(off);
+        if (left >= 1500 && !def && !IsHealerP(bot) && Dist(bot, kill) <= (IsMeleeP(bot) ? 10.0f : 36.0f))
+            for (uint32 id : TeamClassBurst(bot))
+                if (Cast(c, bot, id, "team: window burst (healer cc'd)"))
+                    return true;
+        if (left > 0 || def || Hp(kill) >= Pm(c, PRM_TEAM_WINDOW_HP))
+            return false;
+        if (IsHealerP(bot))
+            for (Player* a : c.allies)
+                if (Hp(a) < 55.0f)
+                    return false;
+        TeamPlan& pl = PlanOf(c);
+        uint64 me = bot->GetGUID().GetRawValue();
+        uint64 offRaw = off->GetGUID().GetRawValue();
+        auto it = pl.claims.find(offRaw);
+        if (it != pl.claims.end() && it->second.by != me && c.now < it->second.until)
+            return false;
+        char const* what = "team: window cc (enemy healer)";
+        bool done = false;
+        for (uint32 cc : TeamClassCc(bot))
+            if (!done && TeamTryCc(c, off, cc, what))
+                done = true;
+        if (!done && bot->getClass() == CLASS_PRIEST && Dist(bot, off) <= 7.0f && Dist(bot, kill) > 10.0f && !FearImmune(off) &&
+            BtPvp::DrAllows(off, Rank(c, P_SCREAM)) && Cast(c, bot, P_SCREAM, what))
+            done = true;
+        for (uint32 cc : k.ccHealer)
+            if (!done && TeamTryCc(c, off, cc, what))
+                done = true;
+        if (done)
+            pl.claims[offRaw] = TeamPlan::Claim{me, c.now + 1800};  // the teammate does not put a second CC on top
+        return done;
+    }
+
+    // team.def_trade (arena R1, default 0): the enemy's kill window is "our healer in CC". While our healer is in hard
+    // CC for >= 2 s and an enemy is on us, the personal defensive comes at team.def_trade_hp (70) instead of
+    // the role's low-HP threshold. Paladin: only the bubble, below 50% (Divine Protection would lock it by Forbearance).
+    bool TeamDefTrade(Ctx& c, Kit const& k)
+    {
+        Player* bot = c.bot;
+        if (IsHealerP(bot))
+            return false;
+        Player* h = c.healer && c.healer != bot ? c.healer : nullptr;
+        if (!h || HardCcLeft(h) < 2000)
+            return false;
+        float hp = Hp(bot);
+        if (hp >= Pm(c, PRM_TEAM_DEF_TRADE_HP) || DamageImmune(bot))
+            return false;
+        bool phys = false, magic = false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || IsHealerP(e) || (e->GetVictim() != bot && e->GetTarget() != bot->GetGUID()))
+                continue;
+            if (IsMeleeP(e) || e->getClass() == CLASS_HUNTER)
+            {
+                if (Dist(e, bot) <= (IsMeleeP(e) ? 8.0f : 40.0f))
+                    phys = true;
+            }
+            else if (Dist(e, bot) <= 40.0f && Los(e, bot))
+                magic = true;
+        }
+        if (!phys && !magic)
+            return false;
+        char const* what = "team: defensive (healer cc'd)";
+        switch (bot->getClass())
+        {
+            case CLASS_PALADIN:
+                return hp < 50.0f && k.immune && !bot->HasAura(25771) && !bot->HasAura(61987) && Cast(c, bot, k.immune, what);
+            case CLASS_ROGUE:
+                if (phys && !bot->HasAura(5277) && Cast(c, bot, 5277, what))  // Evasion
+                    return true;
+                return magic && !bot->HasAura(31224) && Cast(c, bot, 31224, what);  // Cloak of Shadows
+            case CLASS_DRUID:
+                return !bot->HasAura(22812) && Cast(c, bot, 22812, what);  // Barkskin
+            case CLASS_SHAMAN:
+                return !bot->HasAura(30823) && Cast(c, bot, 30823, what);  // Shamanistic Rage
+            case CLASS_PRIEST:
+                return hp < 50.0f && Cast(c, bot, 47585, what);  // Dispersion
+            case CLASS_HUNTER:
+                return hp < 50.0f && k.immune && Cast(c, bot, k.immune, what);  // Deterrence
+            default:
+                break;
+        }
+        if (k.defMajor && !bot->HasAura(Rank(c, k.defMajor)) && Cast(c, bot, k.defMajor, what))
+            return true;
+        return k.defMinor && hp < 50.0f && !bot->HasAura(Rank(c, k.defMinor)) && Cast(c, bot, k.defMinor, what);
+    }
+
     // One call per role tick (after survival / interrupts).
     bool TeamTick(Ctx& c, Kit const& k)
     {
+        // arena R1 switches (Params, default 0), independent of the team bits
+        if (!c.world && !c.bot->duel)
+        {
+            if (Pm(c, PRM_TEAM_DEF_TRADE) > 0.5f && TeamDefTrade(c, k))
+                return true;
+            if (Pm(c, PRM_TEAM_KILL_WINDOW) > 0.5f && TeamKillWindow(c, k))
+                return true;
+        }
         uint32 bits = TeamBits(c);
         if (!bits)
             return false;

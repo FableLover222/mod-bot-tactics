@@ -183,7 +183,11 @@
     X(DISC_TOPUP_FLASH_HP,      "disc.topup_flash_hp",         85,   0, 100) \
     X(DISC_OFFENSE_SAFE_HP,     "disc.offense_safe_hp",        75,   0, 101)   /* trained: offense when self + low above */ \
     X(DISC_FIEND_MANA,          "disc.fiend_mana",             55,   0, 100)   /* Shadowfiend below this mana % */ \
-    X(DISC_TEAM,                "disc.team",                    0,   0, 1048575) /* TEMP Disc teammate arms (SpecPriestDisc.h TX_*) */
+    X(DISC_TEAM,                "disc.team",                    0,   0, 1048575) /* TEMP Disc teammate arms (SpecPriestDisc.h TX_*) */ \
+    X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)     /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
+    X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \
+    X(TEAM_DEF_TRADE,           "team.def_trade",               0,   0, 1)     /* arena R1: personal defensive early while our healer is hard-CC'd (Team.h) */ \
+    X(TEAM_DEF_TRADE_HP,        "team.def_trade_hp",           70,   0, 100)   /* ... below this HP with an enemy on us */
 // clang-format on
 
 namespace BrainImpl
