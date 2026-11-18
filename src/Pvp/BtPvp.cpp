@@ -505,7 +505,7 @@ bool BtPeelSelfTrigger::IsActive()
 
 bool BtCcBreakTrigger::IsActive()
 {
-    if (!BtPvp::Get().ccBreakEnable || !BtPvp::IsControlled(bot))
+    if (!BtPvp::Get().ccBreakEnable || !BtPvp::IsControlled(bot) || ai::pvp::SapMustBeSatOut(bot))
         return false;
     if (bot->GetHealthPct() <= BtPvp::Get().trinketPct)
         return true;
@@ -620,6 +620,8 @@ bool BtEscapeCcAction::Execute(Event /*event*/)
 
 bool BtBreakCcAction::Execute(Event /*event*/)
 {
+    if (ai::pvp::SapMustBeSatOut(bot))
+        return false;
     if (Item* item = FindPvpTrinket(bot))
     {
         // Same path as a real client click (CMSG_USE_ITEM): the core honours the medallion's

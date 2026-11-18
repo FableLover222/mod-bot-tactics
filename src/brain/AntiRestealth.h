@@ -186,6 +186,11 @@ namespace BrainImpl
             uint32 id = Rank(c, aoe);
             if (!id)
                 return false;
+            // hotfix 2026-11-18: mana users keep >= 30% mana, attempts per episode capped by core.stealth_aoe_max (<= 2 here)
+            bool const aoeFix = Pm(c, PRM_CORE_STEALTH_AOE_FIX) > 0.5f;
+            if (aoeFix && bot->getPowerType() == POWER_MANA && ManaPct(bot) < 30.0f)
+                return false;
+            uint32 const maxTries = aoeFix ? std::min<uint32>(2u, uint32(Pm(c, PRM_CORE_STEALTH_AOE_MAX))) : 2u;
             for (Ctx::Ghost const& g : c.hidden)
             {
                 if (!g.p || !g.p->IsAlive() || !g.p->HasStealthAura() || g.age < 500 || g.age > 3000)
@@ -205,7 +210,7 @@ namespace BrainImpl
                     }
                     st = v;
                 }
-                if (st.tries >= 2 || (st.lastMs && c.now - st.lastMs < 1500))
+                if (st.tries >= maxTries || (st.lastMs && c.now - st.lastMs < 1500))
                     continue;
                 SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
                 float rad = si ? si->GetEffect(EFFECT_0).CalcRadius(bot) : 0.0f;

@@ -35,6 +35,10 @@
     X(CORE_POTION_HP_ANY,       "core.potion_hp_any",          25,   0, 100)   /* heal item always */ \
     X(CORE_NAARU_HP,            "core.naaru_hp",               65,   0, 100) \
     X(CORE_STONEFORM_HP,        "core.stoneform_hp",           60,   0, 100) \
+    X(CORE_NO_TRINKET_SAP,      "core.no_trinket_sap",          1,   0, 1)     /* hotfix 2026-11-18: never trinket / native-break a Sap, wait it out */ \
+    X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
+    X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
+    X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \
     X(CORE_STEALTH_BLIND,       "core.stealth_blind",           0,   0, 1)     /* bench handicap: a stealthed duel opponent is never detected (it gets its opener) */ \
     /* melee role layer (RoleMelee.h) */ \
     X(MELEE_UNATTACKED_HP,      "melee.unattacked_hp",         30,   0, 100)   /* survival also when not attacked */ \

@@ -541,7 +541,17 @@ namespace BrainImpl
             Aura* ib = bot->GetAura(M_ICEBLOCK);
             int32 left = ib ? ib->GetDuration() : 0;
             Player* closeBy = MeleeOn(c, bot, 10.0f);
-            if (ib && left < 8000 && !closeBy && attackers == 0)
+            // hotfix 2026-11-18 (owner): a duel vs a rogue / cat druid - a 10 s block lets it drop combat (~6 s) and re-stealth,
+            // so the block ends after mage.iceblock_stealth_ms (5 s) at the latest
+            uint32 const ibMax = uint32(Pm(c, PRM_MAGE_IB_STEALTH_MS));
+            Unit* duelOpp = bot->duel ? bot->duel->Opponent : nullptr;
+            if (ib && ibMax && duelOpp && (duelOpp->getClass() == CLASS_ROGUE || duelOpp->getClass() == CLASS_DRUID) &&
+                ib->GetMaxDuration() - ib->GetDuration() >= int32(ibMax))
+            {
+                bot->RemoveAura(M_ICEBLOCK);
+                Act(c, "cancel ice block (duel vs stealth class)");
+            }
+            else if (ib && left < 8000 && !closeBy && attackers == 0)
             {
                 bot->RemoveAura(M_ICEBLOCK);
                 Act(c, "cancel ice block (safe)");
@@ -928,12 +938,21 @@ namespace BrainImpl
         // (an opponent we never saw starts 25 yd out: the first pulses would hit nothing)
         if (!known && c.now - m.stealthMs < 1800)
             inReach = false;
+        // hotfix 2026-11-18 (owner): at duel start (opponent never seen yet) no AoE hunt at all; after a Vanish / re-stealth
+        // at most core.stealth_aoe_max attempts per episode (Frost Nova counts), none below 30% mana
+        bool const aoeFix = Pm(c, PRM_CORE_STEALTH_AOE_FIX) > 0.5f;
+        uint32 const aoeMax = aoeFix ? uint32(Pm(c, PRM_CORE_STEALTH_AOE_MAX)) : 6u;
+        if (aoeFix && !known)
+            inReach = false;
         uint32 const barrier = Rank(c, M_BARRIER);
-        if (adjacent && Cast(c, bot, M_NOVA, "frost nova (vanished next to us)"))
+        if (adjacent && (!aoeFix || (m.aeN < aoeMax && ManaPct(bot) > 30.0f)) && Cast(c, bot, M_NOVA, "frost nova (vanished next to us)"))
+        {
+            ++m.aeN;
             return true;
+        }
         if (barrier && !bot->HasAura(barrier) && Cast(c, bot, M_BARRIER, "ice barrier (enemy in stealth)"))
             return true;
-        if (inReach && m.aeN < 6 && ManaPct(bot) > 30.0f && c.now - m.aeMs > 1400 && Cast(c, bot, M_AEXPLOSION, "arcane explosion (enemy in stealth)"))
+        if (inReach && m.aeN < aoeMax && ManaPct(bot) > 30.0f && c.now - m.aeMs > 1400 && Cast(c, bot, M_AEXPLOSION, "arcane explosion (enemy in stealth)"))
         {
             m.aeMs = c.now;
             ++m.aeN;

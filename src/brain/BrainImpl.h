@@ -744,6 +744,9 @@ namespace BrainImpl
         if (Controlled(bot))
         {
             SetState(c, St::Controlled);
+            // hotfix 2026-11-18 (owner): a Sap is waited out - no trinket, no Blink, no Berserker Rage
+            if (Pm(c, PRM_CORE_NO_TRINKET_SAP) > 0.5f && ai::pvp::IsSapped(bot))
+                return true;
             // melee: Berserker Rage breaks a fear it is usable in
             if (def->melee && def->melee->kit->antiFear && bot->HasAuraType(SPELL_AURA_MOD_FEAR) &&
                 Cast(c, bot, def->melee->kit->antiFear, "anti-fear (break)", true))

@@ -41,6 +41,7 @@
 #include "Timer.h"
 
 #include "Pvp/BtPvp.h"
+#include "PvpUtils.h"
 #include "brain/Params.h"
 
 #include <algorithm>
@@ -896,6 +897,8 @@ namespace BrainImpl
     bool UseMedallion(Ctx& c, char const* why)
     {
         Player* bot = c.bot;
+        if (Pm(c, PRM_CORE_NO_TRINKET_SAP) > 0.5f && ai::pvp::IsSapped(bot))
+            return false;
         if (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) && bot->CastSpell(bot, EMFH, false) == SPELL_CAST_OK)
         {
             Act(c, std::string("every man for himself (") + why + ")");
