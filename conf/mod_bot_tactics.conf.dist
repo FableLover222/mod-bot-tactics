@@ -617,11 +617,11 @@ BotTactics.Gate.GivePvpTrinket = 1
 #          before Min, when its list is done), "late:" entries during the countdown. Below 90% health it
 #          declines like stock playerbots (unless the challenger is its master).
 #        - Gate challenger mode (a bot challenges a player): prep while the player decides.
-#    BotTactics.Duel.PetAutocast
-#        1 (default) = at duel start a bot mage's permanent Water Elemental (Glyph of Eternal Water) gets Waterbolt
-#        autocast switched on (it comes out with it off and then never attacks: a companion's elemental did not
-#        fight its master in duels). 0 = off.
-BotTactics.Duel.PetAutocast = 1
+#    BotTactics.Pet.WaterboltAutocast
+#        1 (default) = every bot mage whose permanent Water Elemental (Glyph of Eternal Water) has Waterbolt
+#        autocast off gets it switched on (it comes out with it off and then never attacks: a companion elemental did not
+#        fight its master in duels; also arena / world PvP / PvE). The normal 3-min elemental already casts. 0 = off.
+BotTactics.Pet.WaterboltAutocast = 1
 
 BotTactics.Gate.Prep.Enable = 1
 BotTactics.Gate.Prep.PlayerDuels = 1

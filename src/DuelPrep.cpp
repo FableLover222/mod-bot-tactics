@@ -97,7 +97,7 @@ namespace
         bool playerDuels = true;
         bool root = true;
         bool antiEnable = true;
-        bool petAutocast = true;  // BotTactics.Duel.PetAutocast
+        bool petAutocast = true;  // BotTactics.Pet.WaterboltAutocast
         bool debug = false;
         uint32 acceptMinMs = 2000, acceptMaxMs = 4000, maxPrepMs = 6000, antiMs = 30000;
         std::array<std::vector<Entry>, CLASS_SLOTS> prep;
@@ -255,7 +255,7 @@ namespace
                                              cfg.acceptMinMs, 10000);
         cfg.maxPrepMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Prep.MaxSecs", 6), 1, 20) * 1000;
         cfg.antiEnable = sConfigMgr->GetOption<bool>("BotTactics.Gate.AntiStealth.Enable", true);
-        cfg.petAutocast = sConfigMgr->GetOption<bool>("BotTactics.Duel.PetAutocast", true);
+        cfg.petAutocast = sConfigMgr->GetOption<bool>("BotTactics.Pet.WaterboltAutocast", true);
         cfg.antiMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.AntiStealth.Secs", 30), 3, 120) * 1000;
         cfg.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         for (ClassDefaults const& d : CLASS_DEFAULTS)
@@ -947,7 +947,7 @@ class BotTacticsDuelPrepPlayer : public PlayerScript
 {
 public:
     BotTacticsDuelPrepPlayer()
-        : PlayerScript("BotTacticsDuelPrepPlayer", {PLAYERHOOK_ON_DUEL_REQUEST, PLAYERHOOK_ON_DUEL_START})
+        : PlayerScript("BotTacticsDuelPrepPlayer", {PLAYERHOOK_ON_DUEL_REQUEST, PLAYERHOOK_ON_DUEL_START, PLAYERHOOK_ON_UPDATE})
     {
     }
 
@@ -967,6 +967,14 @@ public:
         std::lock_guard<std::mutex> lock(g_mx);
         if (g_reqs.size() < 1024)
             g_reqs.push_back({target->GetGUID(), challenger->GetGUID()});
+    }
+
+    // Every map tick, mages only (a pointer compare + a short vector scan): any bot mage whose permanent Water Elemental
+    // has Waterbolt autocast off gets it switched on (arena, world PvP, PvE; after summon / login).
+    void OnPlayerUpdate(Player* p, uint32 /*diff*/) override
+    {
+        if (p && p->getClass() == CLASS_MAGE && p->GetPet())
+            EnsurePetAutocast(p);
     }
 
     // Map thread, both duelists on this map: lift our prep root the moment the duel starts.
