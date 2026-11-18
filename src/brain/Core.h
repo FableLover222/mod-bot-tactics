@@ -796,6 +796,8 @@ namespace BrainImpl
         if (!id || !Ready(c, id))
             return false;
         Player* bot = c.bot;
+        if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_LOH) > 0.5f && sSpellMgr->GetFirstSpellInChain(id) == 633)  // hotfix 2026-11-18: no Lay on Hands in a duel
+            return false;
         SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
         if (!tgt)
             tgt = bot;
@@ -1018,6 +1020,8 @@ namespace BrainImpl
     bool UseHealItem(Ctx& c)
     {
         Player* bot = c.bot;
+        if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f)  // hotfix 2026-11-18: no potions / healthstones in a duel
+            return false;
         if (c.now - c.s->lastPotionTryMs < 2000)
             return false;
         c.s->lastPotionTryMs = c.now;

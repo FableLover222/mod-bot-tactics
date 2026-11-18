@@ -24,6 +24,8 @@ namespace BrainImpl
     bool LockManaPotion(Ctx& c)
     {
         Player* bot = c.bot;
+        if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f)  // hotfix 2026-11-18: no mana potion in a duel
+            return false;
         {
             std::lock_guard<std::mutex> lock(g_lockManaLock);
             uint32& last = g_lockManaTry[bot->GetGUID().GetRawValue()];
