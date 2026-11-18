@@ -375,6 +375,8 @@ private:
     uint32 _designatedSweeps = 0;
 };
 
+Acore::ChatCommands::ChatCommandTable BotTacticsRareDrakeTable();   // RareDrake.cpp
+
 class BotTacticsCommand : public CommandScript
 {
 public:
@@ -386,6 +388,7 @@ public:
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"pvploadout", HandlePvpLoadout, SEC_GAMEMASTER, Console::Yes},
+            {"raredrake", BotTacticsRareDrakeTable()},
         };
         static ChatCommandTable root = {
             {"bt", btTable},
