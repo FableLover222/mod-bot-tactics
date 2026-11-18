@@ -97,6 +97,7 @@ namespace
         bool playerDuels = true;
         bool root = true;
         bool antiEnable = true;
+        bool petAutocast = true;  // BotTactics.Duel.PetAutocast
         bool debug = false;
         uint32 acceptMinMs = 2000, acceptMaxMs = 4000, maxPrepMs = 6000, antiMs = 30000;
         std::array<std::vector<Entry>, CLASS_SLOTS> prep;
@@ -254,6 +255,7 @@ namespace
                                              cfg.acceptMinMs, 10000);
         cfg.maxPrepMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.Prep.MaxSecs", 6), 1, 20) * 1000;
         cfg.antiEnable = sConfigMgr->GetOption<bool>("BotTactics.Gate.AntiStealth.Enable", true);
+        cfg.petAutocast = sConfigMgr->GetOption<bool>("BotTactics.Duel.PetAutocast", true);
         cfg.antiMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.AntiStealth.Secs", 30), 3, 120) * 1000;
         cfg.debug = sConfigMgr->GetOption<bool>("BotTactics.Debug", false);
         for (ClassDefaults const& d : CLASS_DEFAULTS)
@@ -327,6 +329,27 @@ namespace
     bool IsHumanP(Player* p)
     {
         return p && p->GetSession() && (IsRealPlayer(p) || IsSelfBot(p));
+    }
+
+    // A bot mage's permanent Water Elemental (Glyph of Eternal Water, entry 37994) comes out with Waterbolt autocast OFF
+    // (pet_spell.active 129; only the factory toggles autocast, and only for hunter / warlock pets). PetAI::_canMeleeAttack
+    // then finds no autocast spell for it: the elemental follows its target but never casts and never swings (recording
+    // pduel_20261118_104023_Red_vs_Blue: 43 s, 0 damage, never in combat). Switch it on (saved with the pet).
+    void EnsurePetAutocast(Player* p)
+    {
+        if (!cfg.petAutocast || !p || !GET_PLAYERBOT_AI(p))
+            return;
+        Pet* pet = p->GetPet();
+        if (!pet || pet->GetEntry() != 37994 /*NPC_WATER_ELEMENTAL_PERM*/)
+            return;
+        for (uint32 sid : {72898u, 31707u})  // Waterbolt (Eternal Water pet / classic)
+        {
+            if (!pet->HasSpell(sid) ||
+                std::find(pet->m_autospells.begin(), pet->m_autospells.end(), sid) != pet->m_autospells.end())
+                continue;
+            if (SpellInfo const* si = sSpellMgr->GetSpellInfo(sid))
+                pet->ToggleAutocast(si, true);
+        }
     }
 
     char const* KindName(DuelPrep::Kind k)
@@ -953,6 +976,7 @@ public:
         {
             if (!p)
                 continue;
+            EnsurePetAutocast(p);
             bool had;
             {
                 std::lock_guard<std::mutex> lock(g_mx);
