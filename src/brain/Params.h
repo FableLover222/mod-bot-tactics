@@ -41,6 +41,7 @@
     X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \
     X(CORE_NO_DUEL_POTIONS,     "core.no_duel_potions",         1,   0, 1)     /* hotfix 2026-11-18: no potion / injector / non-warlock healthstone in a duel (bandages ok) */ \
     X(CORE_NO_DUEL_LOH,         "core.no_duel_loh",             1,   0, 1)     /* hotfix 2026-11-18: no Lay on Hands in a duel */ \
+    X(CORE_HEROISM_MIN_ENEMIES, "core.heroism_min_enemies",     3,   0, 10)    /* hotfix 2026-11-18: open world / duel: Heroism / Bloodlust only vs >= this many enemies (0 = off) */ \
     X(CORE_STEALTH_BLIND,       "core.stealth_blind",           0,   0, 1)     /* bench handicap: a stealthed duel opponent is never detected (it gets its opener) */ \
     /* melee role layer (RoleMelee.h) */ \
     X(MELEE_UNATTACKED_HP,      "melee.unattacked_hp",         30,   0, 100)   /* survival also when not attacked */ \

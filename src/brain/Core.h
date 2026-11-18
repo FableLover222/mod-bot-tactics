@@ -796,6 +796,9 @@ namespace BrainImpl
         if (!id || !Ready(c, id))
             return false;
         Player* bot = c.bot;
+        if ((first == 2825 || first == 32182) && Pm(c, PRM_CORE_HEROISM_MIN_ENEMIES) > 0.5f && (bot->duel || (bot->GetMap() && !bot->GetMap()->Instanceable())) &&
+            c.enemies.size() < size_t(Pm(c, PRM_CORE_HEROISM_MIN_ENEMIES)))  // hotfix 2026-11-18: no Heroism / Bloodlust on one enemy in the world / a duel
+            return false;
         if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_LOH) > 0.5f && sSpellMgr->GetFirstSpellInChain(id) == 633)  // hotfix 2026-11-18: no Lay on Hands in a duel
             return false;
         SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
