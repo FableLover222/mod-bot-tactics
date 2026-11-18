@@ -131,6 +131,8 @@
     X(MAGE_FABLE_VARIANT,       "mage.fable_variant",           0,   0, 65535) /* mage bits (SpecMageFrost.h MF_*), 0 = off */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
     X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 65535) /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
+    X(LOCK_DEMO_FIX,            "lock.demo_fix",                1,   0, 7)     /* Demo Meta layer: 1 = Shadow Cleave is queued once per swing and the rotation keeps casting (it spammed the queue every tick and starved the spells: world warlock:1 vs warrior:0 18/32), 2, 4 = reserved */ \
+    X(LOCK_VANISH_FIX,          "lock.vanish_fix",              1,   0, 3)     /* warlock: a rogue we no longer see (Vanish) is not swung at: queued Shadow Cleave cancelled + AttackStop (1), pets too (2) */ \
     /* our own CC window, every role (CcWindow.h) */ \
     X(CC_WINDOW,                "cc.window",                    1,   0, 1)     /* bandage / heal / rebuff / position */ \
     X(CC_FINISH_HP,             "cc.finish_hp",                20,   0, 100)   /* kill through our CC below this */ \

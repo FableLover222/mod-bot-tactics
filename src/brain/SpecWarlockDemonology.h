@@ -84,8 +84,42 @@ namespace BrainImpl
 
     LockFearPlan const PLAN_DEMO = {&DemoFearSetup, {L_SB, 0}, &DemoRotation};
 
+    // lock.vanish_fix (2026-11-18, owner: caught out of Vanish by Demonology): a player we can no longer see (Vanish, stealth) is
+    // not swung at. The queued next-swing Shadow Cleave stays queued until the next swing and the auto-attack on the
+    // old victim goes on, so the Meta warlock hit the vanished rogue from the spot he had just left (breaks stealth;
+    // the cone ignores stealth). Retail: the client drops the target of a vanished unit.
+    void VanishRespect(Ctx& c)
+    {
+        uint32 const fix = uint32(Pm(c, PRM_LOCK_VANISH_FIX));
+        if (!fix || c.hidden.empty())
+            return;
+        Player* bot = c.bot;
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (!g.p || g.age > 6000 || !g.p->HasStealthAura())
+                continue;
+            if ((fix & 1u) && bot->GetVictim() == g.p)
+            {
+                if (Spell* ms = bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                    if (ms->m_spellInfo->Id == L_SHADOWCLEAVE)
+                        bot->InterruptSpell(CURRENT_MELEE_SPELL, false);
+                bot->AttackStop();
+                Act(c, "vanish: drop swing");
+            }
+            if (fix & 2u)
+                for (Unit* u : std::vector<Unit*>(bot->m_Controlled.begin(), bot->m_Controlled.end()))
+                    if (u && u->IsAlive() && u->GetVictim() == g.p)
+                    {
+                        u->AttackStop();
+                        if (CharmInfo* ci = u->GetCharmInfo())
+                            ci->SetIsCommandAttack(false);
+                    }
+        }
+    }
+
     bool DemoMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
+        VanishRespect(c);
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_DEMO))
             return true;
         {
@@ -114,7 +148,13 @@ namespace BrainImpl
             {
                 if (Cast(c, bot, L_IMMOAURA, "immolation aura"))
                     return true;
-                if (Cast(c, hit, L_SHADOWCLEAVE, "shadow cleave"))
+                // lock.demo_fix bit 1: one Shadow Cleave queued per swing; re-queueing it every tick returned true each time
+                // and the rotation (Immolate / Shadow Bolt, castable in Metamorphosis) never ran
+                bool queued = false;
+                if ((uint32(Pm(c, PRM_LOCK_DEMO_FIX)) & 1u) != 0)
+                    if (Spell* ms = bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+                        queued = ms->m_spellInfo->Id == L_SHADOWCLEAVE;
+                if (!queued && Cast(c, hit, L_SHADOWCLEAVE, "shadow cleave"))
                     return true;
             }
             // Demon Charge onto a ranged target (a hunter at range: Meta melee + Immolation Aura under 600% armor) or a low one
