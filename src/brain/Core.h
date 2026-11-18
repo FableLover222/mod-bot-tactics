@@ -42,6 +42,12 @@
 
 #include "Pvp/BtPvp.h"
 #include "PvpUtils.h"
+#include "BattleGroundTactics.h"  // BG R1: the side's discipline of this match (BGTactics::GetBgDiscipline)
+#include "BattlegroundAB.h"
+#if __has_include("BgSideConf.h")
+#include "BgSideConf.h"  // BG bench: per-side override of bg.focus
+#define BRAIN_BG_SIDECONF 1
+#endif
 #include "brain/Params.h"
 
 #include <algorithm>
@@ -172,6 +178,7 @@ namespace BrainImpl
         uint32 deadZoneSince = 0;  // melee: first ms snared out of reach of a kiting ranged target (0 = not)
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
+        uint64 bgFocusLogged = 0;  // BG R1: the objective target last logged ("bg: focus ...")
         bool kiteRun = false;    // hunter.fable_variant HF_STAND: run phase of the kite cycle (gap not open yet)
         // melee
         ObjectGuid swapTo;       // local target override (unreachable kill target / healer CC swap)
@@ -272,6 +279,9 @@ namespace BrainImpl
         Player* healer = nullptr;      // our healer (alive) or nullptr
         Player* partner = nullptr;     // first other ally
         Player* order = nullptr;       // the master's ordered target (Order), alive and visible, or nullptr
+        // BG R1 (bg.focus): the objective target of this tick (BgFocusTarget), looked up once
+        bool bgFocusDone = false;
+        Player* bgFocus = nullptr;
         // enemies we cannot see (stealth): last known position + ms since seen (world model memory, <= 10 s)
         struct Ghost
         {
@@ -1342,6 +1352,115 @@ namespace BrainImpl
     }
 
     // ------------------------------------------------------------------------------------------------
+    // BG R1: objective-aware focus (BotTactics.Brain.Params bg.focus, default 0; BG bench: BgSideConf "bg.focus")
+    // In a battleground the damage target is, in this order: an enemy capping a node / flag in reach (one hit stops the
+    // cast), the enemy flag carrier, an enemy healer at a contested objective. The side's discipline of this match
+    // (rolled at match start by the playerbots BG layer, 0-100) is the chance a bot follows the call - per bot and
+    // target, re-rolled every 20 s - so a pug side focuses imperfectly and a sloppy one hardly at all.
+    // ------------------------------------------------------------------------------------------------
+    bool BgFocusOn(Player* bot, std::atomic<float> const* pv)
+    {
+        uint32 mask = uint32(pv[PRM_BG_FOCUS].load(std::memory_order_relaxed) + 0.5f);
+        bool on = (mask & (bot->GetBgTeamId() == TEAM_ALLIANCE ? 1u : 2u)) != 0;
+#ifdef BRAIN_BG_SIDECONF
+        on = BgSideConf::GetBool(bot->GetGUID(), "bg.focus", on);
+#endif
+        return on;
+    }
+
+    bool BgCarriesFlag(Player* p)
+    {
+        return p->HasAura(23333) || p->HasAura(23335) || p->HasAura(34976);  // Warsong / Silverwing / Netherstorm flag
+    }
+
+    bool BgCapping(Player* p)
+    {
+        Spell* sp = p->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        return sp && sp->GetSpellInfo() && sp->GetSpellInfo()->Id == 21651;  // Opening (banner / flag click)
+    }
+
+    // 0 none, 1 flag carrier, 2 capping, 3 healer at a contested objective
+    uint8 BgObjectiveKind(Ctx& c, Player* e)
+    {
+        if (BgCapping(e))
+            return 2;
+        if (BgCarriesFlag(e))
+            return 1;
+        if (!IsHealerP(e))
+            return 0;
+        // a healer next to a flag carrier of either side or to somebody capping
+        for (Player* o : c.enemies)
+            if (o != e && (BgCarriesFlag(o) || BgCapping(o)) && Dist(o, e) <= 30.0f)
+                return 3;
+        for (Player* a : c.allies)
+            if ((BgCarriesFlag(a) || BgCapping(a)) && Dist(a, e) <= 30.0f)
+                return 3;
+        // Arathi Basin: within 40 yd of a node somebody has assaulted
+        if (c.bg->GetBgTypeID(true) == BATTLEGROUND_AB)
+        {
+            BattlegroundAB* ab = static_cast<BattlegroundAB*>(c.bg);
+            for (uint8 n = 0; n < BG_AB_DYNAMIC_NODES_COUNT; ++n)
+            {
+                uint8 st = ab->GetCapturePointInfo(n)._state;
+                if ((st == BG_AB_NODE_STATE_ALLY_CONTESTED || st == BG_AB_NODE_STATE_HORDE_CONTESTED) &&
+                    e->GetExactDist2d(BG_AB_NodePositions[n][0], BG_AB_NodePositions[n][1]) <= 40.0f)
+                    return 3;
+            }
+        }
+        return 0;
+    }
+
+    Player* BgFocusTarget(Ctx& c)
+    {
+        if (c.bgFocusDone)
+            return c.bgFocus;
+        c.bgFocusDone = true;
+        if (!c.bg || c.bg->isArena() || !c.world || c.bot->duel || !BgFocusOn(c.bot, c.pv))
+            return nullptr;
+        uint32 discipline = BGTactics::GetBgDiscipline(c.bg, c.bot->GetBgTeamId(), c.bot);
+        bool melee = IsMeleeP(c.bot);
+        Player* best = nullptr;
+        uint8 bestKind = 0;
+        int bestRank = 0;
+        float bestDist = 0.0f;
+        for (Player* e : c.enemies)
+        {
+            uint8 kind = BgObjectiveKind(c, e);
+            if (!kind || InBreakableCc(e) || DamageImmune(e))
+                continue;
+            float d = Dist(c.bot, e);
+            // in reach only: a capper is stopped now or not at all; getting to a far carrier is the BG layer's job
+            if (d > (kind == 2 ? (melee ? 20.0f : 40.0f) : 45.0f) || (kind == 2 && !melee && !Los(c.bot, e)))
+                continue;
+            // imperfect focus: this bot hears / follows the call for this target in this 20 s slice or it does not
+            uint32 h = (c.bot->GetGUID().GetCounter() ^ (e->GetGUID().GetCounter() << 16)) * 2654435761u +
+                       (c.now / 20000) * 40503u;
+            h ^= h >> 15;
+            h *= 2246822519u;
+            h ^= h >> 13;
+            if (h % 100 >= discipline)
+                continue;
+            int rank = kind == 2 ? 3 : kind == 1 ? 2 : 1;
+            if (!best || rank > bestRank || (rank == bestRank && d < bestDist))
+            {
+                best = e;
+                bestKind = kind;
+                bestRank = rank;
+                bestDist = d;
+            }
+        }
+        c.bgFocus = best;
+        if (best && c.s->bgFocusLogged != best->GetGUID().GetRawValue())
+        {
+            c.s->bgFocusLogged = best->GetGUID().GetRawValue();
+            LOG_INFO("module", "[Brain] bg: focus {} bot={} -> {} ({:.0f} yd, {:.0f}%) inst={} team={} discipline={}",
+                     bestKind == 2 ? "capper" : bestKind == 1 ? "fc" : "healer", c.bot->GetName(), best->GetName(), bestDist,
+                     Hp(best), c.bg->GetInstanceID(), c.bot->GetBgTeamId() == TEAM_ALLIANCE ? "A" : "H", discipline);
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------------------------------------------
     // team coach
     // ------------------------------------------------------------------------------------------------
     void UpdateCoach(Ctx& c)
@@ -1432,6 +1551,10 @@ namespace BrainImpl
         // our own breakable CC on it is not broken - the fallbacks below take over meanwhile
         if (c.order && !InBreakableCc(c.order) && !DamageImmune(c.order) && !pending(c.order))
             return c.order;
+        // BG R1 (bg.focus): the battleground objective target ahead of the coach's kill target
+        if (Player* obj = BgFocusTarget(c))
+            if (!pending(obj))
+                return obj;
         if (k && !InBreakableCc(k) && !DamageImmune(k) && !pending(k))
             return k;
         Player* alt = nullptr;

@@ -638,12 +638,14 @@ namespace BrainImpl
             Acore::AnyPlayerInObjectRangeCheck check(bot, WORLD_RANGE, true);
             Acore::PlayerListSearcher<Acore::AnyPlayerInObjectRangeCheck> searcher(bot, nearby, check);
             Cell::VisitObjects(bot, searcher, WORLD_RANGE);
+            // BG R1 (bg.focus): an enemy flag carrier / capper in reach is part of the fight although it fights nobody
+            bool bgFocus = where == Where::Bg && BgFocusOn(bot, PrmRow(raw, bot->getClass(), AiFactory::GetPlayerSpecTab(bot)));
             for (Player* p : nearby)
             {
                 if (p == bot || p->HasAura(27827) || !bot->IsValidAttackTarget(p) ||
                     std::find(allies.begin(), allies.end(), p) != allies.end())
                     continue;
-                bool fights = p == intent || p == ordered;
+                bool fights = p == intent || p == ordered || (bgFocus && (BgCarriesFlag(p) || BgCapping(p)));
                 Player* o = nullptr;
                 for (Player* a : allies)
                 {
