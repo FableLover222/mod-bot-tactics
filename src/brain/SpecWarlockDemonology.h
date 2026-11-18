@@ -88,12 +88,31 @@ namespace BrainImpl
     // not swung at. The queued next-swing Shadow Cleave stays queued until the next swing and the auto-attack on the
     // old victim goes on, so the Meta warlock hit the vanished rogue from the spot he had just left (breaks stealth;
     // the cone ignores stealth). Retail: the client drops the target of a vanished unit.
+    // lock.vanish_fix bit 4: no Immolation Aura for 2.5 s after a stealth user dropped out of sight
+    bool ImmoHeld(Ctx& c)
+    {
+        if (!(uint32(Pm(c, PRM_LOCK_VANISH_FIX)) & 4u))
+            return false;
+        for (Ctx::Ghost const& g : c.hidden)
+            if (g.p && g.age < 2500 && g.p->HasStealthAura())
+                return true;
+        return false;
+    }
+
     void VanishRespect(Ctx& c)
     {
         uint32 const fix = uint32(Pm(c, PRM_LOCK_VANISH_FIX));
         if (!fix || c.hidden.empty())
             return;
         Player* bot = c.bot;
+        if ((fix & 4u) && bot->HasAura(L_IMMOAURA))
+            for (Ctx::Ghost const& g : c.hidden)
+                if (g.p && g.age < 2500 && g.p->HasStealthAura())
+                {
+                    bot->RemoveAurasDueToSpell(L_IMMOAURA);
+                    Act(c, "vanish: immolation aura off");
+                    break;
+                }
         for (Ctx::Ghost const& g : c.hidden)
         {
             if (!g.p || g.age > 6000 || !g.p->HasStealthAura())
@@ -146,7 +165,7 @@ namespace BrainImpl
             Unit* hit = close ? close : (tgt && Dist(bot, tgt) < 8.0f ? tgt : nullptr);
             if (hit && !InBreakableCc(hit))
             {
-                if (Cast(c, bot, L_IMMOAURA, "immolation aura"))
+                if (!ImmoHeld(c) && Cast(c, bot, L_IMMOAURA, "immolation aura"))
                     return true;
                 // lock.demo_fix bit 1: one Shadow Cleave queued per swing; re-queueing it every tick returned true each time
                 // and the rotation (Immolate / Shadow Bolt, castable in Metamorphosis) never ran
