@@ -388,7 +388,7 @@ public:
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"pvploadout", HandlePvpLoadout, SEC_GAMEMASTER, Console::Yes},
-            {"raredrake", BotTacticsRareDrakeTable()},
+            {"raredrake", rareDrakeTable},
         };
         static ChatCommandTable root = {
             {"bt", btTable},
