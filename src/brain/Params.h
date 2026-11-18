@@ -88,6 +88,9 @@
     X(ARMS_BATTLE_BACK_RAGE,    "arms.battle_back_rage",       25,   0, 100) \
     X(ARMS_THROW_MIN_YD,        "arms.throw_min_yd",            8,   5, 30) \
     X(ARMS_EXECUTE_HP,          "arms.execute_hp",             20,   0, 20) \
+    X(ARMS_SUDDEN_DEATH,        "arms.sudden_death",            0,   0, 1)     /* Arms R1: Execute on a Sudden Death proc (52437) at any target HP, between Mortal Strikes */ \
+    X(ARMS_DODGE_PLAY,          "arms.dodge_play",              0,   0, 3)     /* Arms R1 bits: 1 Overpower ahead of Mortal Strike while the target has Evasion or the MS debuff has >= 3 s left, 2 no Disarm / Bladestorm into Evasion (Bladestorm also not into Hand of Protection) */ \
+    X(ARMS_SHATTER_SWAP,        "arms.shatter_swap",            0,   0, 1)     /* Arms R1: battle stance + Bloodrage for Shattering Throw when an enemy sits in Divine Shield / Ice Block and we are in berserker stance or short of rage */ \
     /* anti-restealth (AntiRestealth.h): bit 1 = DoT / instant hit on an escaping rogue or cat druid, bit 2 = AoE on a vanish */ \
     X(CORE_ANTI_RESTEALTH,      "core.anti_restealth",          0,   0, 3) \
     X(PROT_STUNS,               "warrior.prot_stuns",           0,   0, 255)   /* Prot stun use (SpecWarriorProt.h PS_*) */ \

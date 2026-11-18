@@ -720,6 +720,10 @@ namespace BrainImpl
                     continue;
                 if ((b == W_BLADESTORM) && OurCcNear(c, 10.0f))
                     continue;
+                // arms.dodge_play bit 2: no Bladestorm into Evasion / Hand of Protection (6 s of dodged / immune hits)
+                if (b == W_BLADESTORM && (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 2u) &&
+                    (tgt->HasAura(5277) || tgt->HasAura(26669) || PhysImmune(tgt)))
+                    continue;
                 // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
                 if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !(killWindow || (immDown && Hp(tgt) < 70.0f))))
                     continue;

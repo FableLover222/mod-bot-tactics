@@ -7,9 +7,51 @@
 
 namespace BrainImpl
 {
+    // Arms R1 (FABLE_ARMS_R1.md): Sudden Death proc buff; rogue Evasion (every melee ability but Overpower is dodged)
+    uint32 const ARMS_SUDDEN_DEATH_BUFF = 52437;
+    bool ArmsEvading(Unit* u) { return u->HasAura(5277) || u->HasAura(26669); }
+
+    // arms.shatter_swap: an enemy sits in Divine Shield / Ice Block (>= 3 s left, in reach) and Shattering Throw is ready,
+    // but CastM never swaps for it out of berserker stance (25 rage > the 10 a swap keeps) and Bloodrage is not pressed
+    // without a target. Battle stance + Bloodrage (10 + 20 rage), the stance is held for the throw.
+    void ArmsShatterPrep(Ctx& c)
+    {
+        Player* bot = c.bot;
+        uint32 st = Rank(c, W_SHATTER);
+        if (!st || bot->HasSpellCooldown(st))
+            return;
+        uint32 form = bot->GetShapeshiftForm();
+        for (Player* e : c.enemies)
+        {
+            Aura* imm = e->GetAura(A_DIVINE_SHIELD);
+            if (!imm)
+                imm = e->GetAura(A_ICE_BLOCK);
+            if (!imm || imm->GetDuration() < 3000 || Dist(bot, e) > 28.0f || !Los(bot, e))
+                continue;
+            bool bloodrage = bot->HasSpell(W_BLOODRAGE) && !bot->HasSpellCooldown(W_BLOODRAGE);
+            if (form == FORM_BATTLESTANCE)
+            {
+                if (bot->GetPower(POWER_RAGE) < 250 && bloodrage)
+                    Cast(c, bot, W_BLOODRAGE, "bloodrage (for shattering throw)");
+            }
+            else if (bloodrage && c.now - c.s->lastStanceMs > 1200 && (!StanceHeld(c) || c.s->stanceFor == st) &&
+                     bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
+            {
+                c.s->lastStanceMs = c.now;
+                c.s->stanceFor = st;
+                c.s->stanceForUntil = c.now + 3000;
+                Act(c, "battle stance (for shattering throw)");
+                Cast(c, bot, W_BLOODRAGE, "bloodrage (for shattering throw)");
+            }
+            return;
+        }
+    }
+
     bool ArmsMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        if (Pm(c, PRM_ARMS_SHATTER_SWAP) >= 0.5f)
+            ArmsShatterPrep(c);
         // a stance is always needed (prep may leave us in none / defensive): battle
         uint32 form = bot->GetShapeshiftForm();
         if (form != FORM_BATTLESTANCE && form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > 1200 &&
@@ -44,6 +86,9 @@ namespace BrainImpl
         {
             if (!IsMeleeP(e) || Controlled(e) || PhysImmune(e) || !bot->IsWithinMeleeRange(e) ||
                 e->HasAuraType(SPELL_AURA_MOD_DISARM) || e->HasAura(A_BLADESTORM))
+                continue;
+            // arms.dodge_play bit 2: Disarm is a melee ability - Evasion dodges it (1 min cooldown gone)
+            if ((uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 2u) && ArmsEvading(e))
                 continue;
             bool burst = e->HasAura(1719) || e->HasAura(R_AVENGING) || e->HasAura(51271) || e->HasAura(12292) ||
                          e->HasAura(13750) || e->HasAura(49016);
@@ -87,10 +132,26 @@ namespace BrainImpl
             return true;
         if (Hp(t) < Pm(c, PRM_ARMS_EXECUTE_HP) && CastM(c, t, W_EXECUTE, "execute"))
             return true;
+        // arms.dodge_play bit 1: Overpower (cannot be dodged, 5 rage) ahead of Mortal Strike under Evasion, and whenever
+        // the healing debuff still holds >= 3 s (Mortal Strike uptime is not at stake)
+        if (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 1u)
+        {
+            Aura* ms = t->GetAura(Rank(c, W_MORTAL), bot->GetGUID());
+            if ((ArmsEvading(t) || (ms && ms->GetDuration() >= 3000)) && CastM(c, t, W_OVERPOWER, "overpower (first)"))
+                return true;
+        }
         if (CastM(c, t, W_MORTAL, "mortal strike"))
             return true;
         if (CastM(c, t, W_OVERPOWER, "overpower"))
             return true;
+        // arms.sudden_death: Execute on the proc at any HP - after Mortal Strike / Overpower, and only while Mortal
+        // Strike is >= 1.5 s away or rage is plenty (the Execute drains rage down to the 10 the talent keeps)
+        if (Pm(c, PRM_ARMS_SUDDEN_DEATH) >= 0.5f && bot->HasAura(ARMS_SUDDEN_DEATH_BUFF) && !PhysImmune(t) && !ArmsEvading(t))
+        {
+            uint32 msId = Rank(c, W_MORTAL);
+            if ((rage >= 60 || (msId && bot->GetSpellCooldownDelay(msId) >= 1500)) && CastM(c, t, W_EXECUTE, "execute (sudden death)"))
+                return true;
+        }
         uint32 rend = Rank(c, W_REND);
         if (rend && !t->HasAura(rend, bot->GetGUID()) && !PhysImmune(t) && Hp(t) > Pm(c, PRM_ARMS_REND_MIN_HP) && CastM(c, t, W_REND, "rend"))
             return true;
