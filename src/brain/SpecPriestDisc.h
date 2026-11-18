@@ -421,12 +421,12 @@ namespace BrainImpl
             return false;
         if ((rg & 2u) && !bot->IsInCombat() && c.now - s.lastRegenTryMs >= 1500)
         {
-            bool far = true;
+            bool noEnemyNear = true;
             for (Player* e : c.enemies)
                 if (!Controlled(e) && !IsHealerP(e) && Dist(e, bot) < 25.0f && Los(e, bot))
-                    far = false;
+                    noEnemyNear = false;
             uint32 sp = 0;
-            Item* it = far ? DiscManaItem(bot, true, sp) : nullptr;
+            Item* it = noEnemyNear ? DiscManaItem(bot, true, sp) : nullptr;
             if (it)
             {
                 s.lastRegenTryMs = c.now;
