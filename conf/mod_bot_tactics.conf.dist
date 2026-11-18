@@ -376,6 +376,12 @@ BotTactics.PvpLoadout.Trigger.Warband = 1
 #        crowd (before: they dueled with their PvE build). Default 0.
 BotTactics.PvpLoadout.Trigger.Gate = 0
 
+#    BotTactics.PvpLoadout.Trigger.Companion
+#        1 = alt bots (needs ApplyToAltBots = 1) with a real-player master get the PvP talents while the master
+#        is in a duel / battleground / arena, PvP-flagged in the open world, or in combat with a player (bot or
+#        master). Dungeons and raids always keep the PvE build.
+BotTactics.PvpLoadout.Trigger.Companion = 0
+
 #    BotTactics.PvpLoadout.Bench
 #        1 = .bench arena / .bench duel lanes get the PvP premade of their tree (and its glyphs) unless the
 #        spec has the "e" suffix (mage:2e = PvE premade); "p" still forces PvP. Both sides are treated the
@@ -396,6 +402,10 @@ BotTactics.PvpLoadout.ApplyToAltBots = 0
 #        Seconds without a PvP need (left the battleground / queue / war-band) before the PvE talents come
 #        back. A new queue in between keeps the PvP group.
 BotTactics.PvpLoadout.RestoreDelaySec = 60
+
+#    BotTactics.PvpLoadout.CompanionRestoreDelaySec
+#        Same for companions (longer: zone edges, sanctuaries).
+BotTactics.PvpLoadout.CompanionRestoreDelaySec = 300
 
 #    BotTactics.PvpLoadout.MaxSwitchesPerTick
 #        Deferred switches per second (a first switch also builds the PvP group: a few ms).

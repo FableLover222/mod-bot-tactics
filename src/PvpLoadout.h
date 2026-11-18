@@ -10,7 +10,17 @@
  * When a bot needs PvP (the "desired" mode, re-evaluated every second for the tracked bots):
  *   - in a battleground / arena or in a battleground / arena queue (Trigger.BG / Trigger.Arena);
  *   - a war-band member (Trigger.Warband);
- *   - a designated world-PvP bot (WorldPvpPct share of the max-level random bots, default 0).
+ *   - a designated world-PvP bot (WorldPvpPct share of the max-level random bots, default 0);
+ *   - a companion (Trigger.Companion, needs ApplyToAltBots = 1): a non-random bot whose master is a real player (no
+ *     PlayerbotAI, or a self-bot), while bot and master are NOT in a dungeon / raid map and the master is in a duel,
+ *     or in a battleground / arena, or in the open world flagged for PvP (IsPvP() or FFA PvP: on a PvP realm that is
+ *     most contested zones), or the master or the bot is in combat with a player. Inside a dungeon / raid the
+ *     companion goes back to its PvE group at once (next tick out of combat). Companions are found by a sweep every
+ *     5 s over the bots of the online real players; they use CompanionRestoreDelaySec (zone edges and sanctuaries do
+ *     not flap).
+ * Config keys: BotTactics.PvpLoadout.{Enable, MinLevel, Trigger.BG, Trigger.Arena, Trigger.Warband, Trigger.Gate,
+ *   Trigger.Companion (0), Bench, WorldPvpPct, ApplyToAltBots, RestoreDelaySec (60), CompanionRestoreDelaySec (300),
+ *   MaxSwitchesPerTick, Log, PremadeOverride.<class>.<tree>}.
  * PvE comes back RestoreDelaySec after the last need (a requeue in between cancels it), on the next tick out of
  * combat. Battleground / arena entry switches synchronously in OnBattlegroundBeforeAddPlayer (before core resets
  * arena cooldowns and power), so a bot never fights there with its PvE talents. Login heals a bot that was left on
@@ -49,6 +59,7 @@
 #include "WorldSession.h"
 
 #include <algorithm>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -74,10 +85,12 @@ namespace PvpLoadout
         bool triggerArena = true;    // BotTactics.PvpLoadout.Trigger.Arena
         bool triggerWarband = true;  // BotTactics.PvpLoadout.Trigger.Warband
         bool triggerGate = false;    // BotTactics.PvpLoadout.Trigger.Gate: gate-duel crowd bots (GateDuels.cpp)
+        bool triggerCompanion = false;  // BotTactics.PvpLoadout.Trigger.Companion: alt bots follow their real master
         bool bench = true;           // BotTactics.PvpLoadout.Bench: bench lanes get the PvP premade of their tree
         uint32 worldPct = 0;         // BotTactics.PvpLoadout.WorldPvpPct
         bool altBots = false;        // BotTactics.PvpLoadout.ApplyToAltBots
         uint32 restoreDelayMs = 60000;
+        uint32 companionRestoreDelayMs = 300000;  // BotTactics.PvpLoadout.CompanionRestoreDelaySec
         uint32 maxSwitchesPerTick = 3;
         bool log = true;
         int premadeOverride[MAX_CLASSES][3];
@@ -105,10 +118,12 @@ namespace PvpLoadout
         c.triggerArena = sConfigMgr->GetOption<bool>(p + "Trigger.Arena", true);
         c.triggerWarband = sConfigMgr->GetOption<bool>(p + "Trigger.Warband", true);
         c.triggerGate = sConfigMgr->GetOption<bool>(p + "Trigger.Gate", false);
+        c.triggerCompanion = sConfigMgr->GetOption<bool>(p + "Trigger.Companion", false);
         c.bench = sConfigMgr->GetOption<bool>(p + "Bench", true);
         c.worldPct = std::min<uint32>(sConfigMgr->GetOption<uint32>(p + "WorldPvpPct", 0), 100);
         c.altBots = sConfigMgr->GetOption<bool>(p + "ApplyToAltBots", false);
         c.restoreDelayMs = sConfigMgr->GetOption<uint32>(p + "RestoreDelaySec", 60) * IN_MILLISECONDS;
+        c.companionRestoreDelayMs = sConfigMgr->GetOption<uint32>(p + "CompanionRestoreDelaySec", 300) * IN_MILLISECONDS;
         c.maxSwitchesPerTick = std::max<uint32>(1, sConfigMgr->GetOption<uint32>(p + "MaxSwitchesPerTick", 3));
         c.log = sConfigMgr->GetOption<bool>(p + "Log", true);
         for (uint32 cls = 1; cls < MAX_CLASSES; ++cls)
@@ -116,10 +131,11 @@ namespace PvpLoadout
                 c.premadeOverride[cls][tree] = sConfigMgr->GetOption<int32>(
                     p + "PremadeOverride." + std::to_string(cls) + "." + std::to_string(tree), -1, false);
         LOG_INFO("module",
-                 "[PvpLoadout] enable={} minLevel={} triggers bg={} arena={} warband={} bench={} worldPct={} altBots={} "
-                 "restoreDelay={}s maxSwitchesPerTick={}",
-                 c.enable, c.minLevel, c.triggerBg, c.triggerArena, c.triggerWarband, c.bench, c.worldPct, c.altBots,
-                 c.restoreDelayMs / IN_MILLISECONDS, c.maxSwitchesPerTick);
+                 "[PvpLoadout] enable={} minLevel={} triggers bg={} arena={} warband={} gate={} companion={} bench={} "
+                 "worldPct={} altBots={} restoreDelay={}s companionRestoreDelay={}s maxSwitchesPerTick={}",
+                 c.enable, c.minLevel, c.triggerBg, c.triggerArena, c.triggerWarband, c.triggerGate, c.triggerCompanion,
+                 c.bench, c.worldPct, c.altBots, c.restoreDelayMs / IN_MILLISECONDS,
+                 c.companionRestoreDelayMs / IN_MILLISECONDS, c.maxSwitchesPerTick);
     }
 
     // ------------------------------------------------------------------------------------------------ state
@@ -295,6 +311,47 @@ namespace PvpLoadout
         return bg && bg->GetStatus() == STATUS_IN_PROGRESS;
     }
 
+    // The real player a companion follows: the bot is an alt bot (not a random bot) and its master has no
+    // PlayerbotAI (or is a self-bot). nullptr otherwise.
+    inline Player* CompanionMaster(Player* bot)
+    {
+        PlayerbotAI* ai = bot ? GET_PLAYERBOT_AI(bot) : nullptr;
+        Player* m = ai ? ai->GetMaster() : nullptr;
+        if (!m || m == bot || sRandomPlayerbotMgr.IsRandomBot(bot))
+            return nullptr;
+        return (!GET_PLAYERBOT_AI(m) || IsSelfBot(m)) ? m : nullptr;
+    }
+
+    inline bool InDungeonMap(Player* p)
+    {
+        Map* map = p->GetMap();
+        return map && map->IsDungeon();  // dungeon / raid (battlegrounds and arenas are not)
+    }
+
+    // Companion trigger: why the master's alt bot needs PvP (nullptr: it does not).
+    inline char const* CompanionNeed(Player* bot)
+    {
+        Player* m = CompanionMaster(bot);
+        if (!m || !m->IsInWorld() || InDungeonMap(bot) || InDungeonMap(m))
+            return nullptr;
+        if (m->duel)
+            return "companion duel";
+        if (m->InBattleground())
+            return m->InArena() ? "companion arena" : "companion bg";
+        if (bot->GetCombatManager().HasPvPCombat() || m->GetCombatManager().HasPvPCombat())
+            return "companion pvp combat";
+        if (!m->GetMap()->Instanceable() && (m->IsPvP() || m->IsFFAPvP()))
+            return "companion flagged";
+        return nullptr;
+    }
+
+    // A companion inside a dungeon / raid: no hysteresis, back to the PvE build.
+    inline bool CompanionMustBePvE(Player* bot)
+    {
+        Player* m = CompanionMaster(bot);
+        return m && (InDungeonMap(bot) || InDungeonMap(m));
+    }
+
     // Why the bot needs PvP right now (nullptr: it does not).
     inline char const* NeedReason(Player* bot)
     {
@@ -320,6 +377,8 @@ namespace PvpLoadout
             return "gate duel";
         if (Designated(bot))
             return "world pvp";
+        if (c.triggerCompanion)
+            return CompanionNeed(bot);
         return nullptr;
     }
 
@@ -541,8 +600,30 @@ namespace PvpLoadout
 
     // ------------------------------------------------------------------------------------------------ tick
     // Every second (world thread): tracked bots get the mode they need, a few switches per tick.
+    // Every 5th tick: the alt bots of online real players that need PvP are tracked (the tick then switches them).
+    inline void SweepCompanions()
+    {
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->IsInWorld() || (GET_PLAYERBOT_AI(p) && !IsSelfBot(p)))
+                continue;
+            PlayerbotMgr* mgr = GET_PLAYERBOT_MGR(p);
+            if (!mgr)
+                continue;
+            for (auto it = mgr->GetPlayerBotsBegin(); it != mgr->GetPlayerBotsEnd(); ++it)
+            {
+                Player* bot = it->second;
+                if (bot && bot != p && bot->IsInWorld() && Current(bot) != Mode::PvP && Eligible(bot) && CompanionNeed(bot))
+                    Track(bot, "companion");
+            }
+        }
+    }
+
     inline void Tick()
     {
+        static uint32 sweepN = 0;
+        if (Cfg().enable && Cfg().triggerCompanion && Cfg().altBots && ++sweepN % 5 == 0)
+            SweepCompanions();
         std::vector<uint64> guids;
         {
             std::lock_guard<std::mutex> g(S().lock);
@@ -586,11 +667,12 @@ namespace PvpLoadout
                     auto it = S().tracked.find(raw);
                     if (it != S().tracked.end())
                     {
-                        it->second.needUntilMs = now + Cfg().restoreDelayMs;
+                        it->second.needUntilMs =
+                            now + (strncmp(need, "companion", 9) == 0 ? Cfg().companionRestoreDelayMs : Cfg().restoreDelayMs);
                         it->second.why = need;
                     }
                 }
-                else if (st.needUntilMs > now)
+                else if (st.needUntilMs > now && !(Cfg().triggerCompanion && CompanionMustBePvE(bot)))
                     continue;  // hysteresis: keep what it has
                 else
                     why = st.why.empty() ? "restore" : st.why + " over";
