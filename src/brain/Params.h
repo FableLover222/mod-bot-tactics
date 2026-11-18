@@ -39,7 +39,7 @@
     X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
     X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
     X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \
-    X(CORE_NO_DUEL_POTIONS,     "core.no_duel_potions",         1,   0, 1)     /* hotfix 2026-11-18: no potion / healthstone / bandage in a duel */ \
+    X(CORE_NO_DUEL_POTIONS,     "core.no_duel_potions",         1,   0, 1)     /* hotfix 2026-11-18: no potion / injector / non-warlock healthstone in a duel (bandages ok) */ \
     X(CORE_NO_DUEL_LOH,         "core.no_duel_loh",             1,   0, 1)     /* hotfix 2026-11-18: no Lay on Hands in a duel */ \
     X(CORE_STEALTH_BLIND,       "core.stealth_blind",           0,   0, 1)     /* bench handicap: a stealthed duel opponent is never detected (it gets its opener) */ \
     /* melee role layer (RoleMelee.h) */ \

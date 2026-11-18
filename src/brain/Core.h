@@ -982,7 +982,7 @@ namespace BrainImpl
     };
 
     // Best instant healing consumable in the bags (potion / healthstone: a use spell with an instant heal).
-    Item* FindHealItem(Player* bot)
+    Item* FindHealItem(Player* bot, bool healthstoneOnly = false)
     {
         Item* best = nullptr;
         int32 bestAmt = 0;
@@ -992,6 +992,8 @@ namespace BrainImpl
                 return;
             ItemTemplate const* p = it->GetTemplate();
             if (p->Class != ITEM_CLASS_CONSUMABLE || p->RequiredLevel > bot->GetLevel())
+                return;
+            if (healthstoneOnly && p->Name1.find("Healthstone") == std::string::npos)
                 return;
             for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
             {
@@ -1020,12 +1022,14 @@ namespace BrainImpl
     bool UseHealItem(Ctx& c)
     {
         Player* bot = c.bot;
-        if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f)  // hotfix 2026-11-18: no potions / healthstones in a duel
+        // hotfix 2026-11-18: no potions in a duel; a warlock's own healthstone is fine
+        bool const duelBan = bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f;
+        if (duelBan && bot->getClass() != CLASS_WARLOCK)
             return false;
         if (c.now - c.s->lastPotionTryMs < 2000)
             return false;
         c.s->lastPotionTryMs = c.now;
-        Item* it = FindHealItem(bot);
+        Item* it = FindHealItem(bot, duelBan);
         if (!it)
             return false;
         for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)

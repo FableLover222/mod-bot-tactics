@@ -157,8 +157,6 @@ namespace BrainImpl
     bool CcUseBandage(Ctx& c, char const* what)
     {
         Player* bot = c.bot;
-        if (bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f)  // hotfix 2026-11-18: no bandage in a duel
-            return false;
         if (bot->HasAura(CC_RECENTLY_BANDAGED) || Casting(bot) || bot->IsMounted())
             return false;
         Item* it = CcBandage(bot);
