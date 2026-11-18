@@ -24,6 +24,7 @@
 #include "brain/RoleRanged.h"
 #include "brain/RoleHealer.h"
 #include "brain/RoleMelee.h"
+#include "brain/Professions.h"
 #include "brain/SpecHunterMM.h"
 #include "brain/SpecPriestDisc.h"
 #include "brain/SpecWarriorArms.h"
@@ -800,6 +801,10 @@ namespace BrainImpl
             MoveTo(c, x, y, z, "back into duel area");
             return true;
         }
+
+        // professions (core.prof_use): glove / boot / belt use effects, bomb stun, Lifeblood (brain/Professions.h)
+        if (ProfTick(c))
+            return true;
 
         switch (def->role)
         {
