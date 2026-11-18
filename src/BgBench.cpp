@@ -101,7 +101,7 @@ namespace
     // Default roster, first N used: 10 = one of every class (holy priest + enh shaman heal a little), 15 adds
     // a second tank-ish warrior, holy priest... mixed DPS.
     char const* const DEFAULT_COMP =
-        "warrior:0,priest:1,rogue:0,mage:2,warlock:0,hunter:1,dk:2,paladin:1,shaman:2,druid:0,"
+        "warrior:0,priest:1,rogue:0,mage:2,warlock:0,hunter:1,dk:2,paladin:0,shaman:2,druid:0,"
         "warrior:0,priest:0,rogue:0,mage:1,shaman:1";
 
     struct Spec
