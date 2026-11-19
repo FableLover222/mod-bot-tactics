@@ -1441,6 +1441,10 @@ namespace
             ++classes[b.cls];
             (b.team == TEAM_ALLIANCE ? a : h)++;
         }
+        uint32 bodies = 0;  // every random bot physically in the city (claimed or not)
+        for (auto const& [pg, pl] : ObjectAccessor::GetPlayers())
+            if (pl && pl->IsInWorld() && GET_PLAYERBOT_AI(pl) && InCityDef(pl, *c.def))
+                ++bodies;
         std::string levels;
         for (uint32 k = 0; k < 9; ++k)
             if (lv[k])
@@ -1450,9 +1454,9 @@ namespace
             cls += Acore::StringFormat(" {}:{}", uint32(k), v);
         return Acore::StringFormat(
             "{}: {}/{} bots (A {} H {}) | arriving {} idle {} walking {} at spots {} leaving {} | levels{} | "
-            "classes{} | real players in city {}{} | arrived {} left {} released {} | {} spots",
+            "classes{} | bots physically in the city {} | real players in city {}{} | arrived {} left {} released {} | out queue {} sent {} | {} spots",
             c.def->name, n, c.target, a, h, states[0], states[1], states[2], states[3], states[4] + states[5], levels,
-            cls, c.realsIn, c.realsIn ? "" : " (quiet)", c.arrivals, c.departures, c.releases,
+            cls, bodies, c.realsIn, c.realsIn ? "" : " (quiet)", c.arrivals, c.departures, c.releases, g_out.size(), g_sentOut,
             uint32(c.pois.size()));
     }
 
