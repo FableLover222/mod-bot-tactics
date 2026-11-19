@@ -7,7 +7,7 @@
  *
  * Timeline (msLeft = Battleground::GetStartDelayTime): long-lasting buffs at once; short ones (Ice Barrier 60 s, Mana
  * Shield, totems) in the last ~20 / 15 s; the opener cover (Fear Ward, PW:Shield on the partner most likely opened on,
- * Renew, Prayer of Mending, own shield) in the last ~9 s. (The core resets every power to full every 5 s in the preparation:
+ * (no PW:Shield / Renew / PoM before the gates: auras with <= 30 s left are removed at arena start). (The core resets every power to full every 5 s in the preparation:
  * mana is full at the gates without drinking.)
  * Switches: BotTactics.Prebuff.Arena / BotTactics.Prebuff.Bg (default 1).
  */
@@ -234,19 +234,9 @@ namespace BrainImpl
         if (!FamAura(fw, P_FEARWARD) && PbReach(c, fw, Rank(c, P_FEARWARD) ? Rank(c, P_FEARWARD) : P_FEARWARD) &&
             PbCast(c, fw, P_FEARWARD, "prebuff fear ward"))
             return true;
-        if (msLeft >= 0 && msLeft > 9000)
-            return false;
-        Player* t = partner ? partner : bot;
-        if (t != bot && !t->HasAura(P_WEAKSOUL) && !FamAura(t, P_SHIELD) && PbCast(c, t, P_SHIELD, "prebuff pw:shield (partner)"))
-            return true;
-        if (t != bot && !FamAura(t, P_RENEW, 0, bot->GetGUID()) && PbCast(c, t, P_RENEW, "prebuff renew (partner)"))
-            return true;
-        if (t != bot && !t->HasAura(P_POM_BUFF) && !t->HasAura(P_POM) && PbCast(c, t, P_POM, "prebuff prayer of mending"))
-            return true;
-        if (!bot->HasAura(P_WEAKSOUL) && !FamAura(bot, P_SHIELD) && PbCast(c, bot, P_SHIELD, "prebuff pw:shield (self)"))
-            return true;
-        if (t == bot && !FamAura(bot, P_RENEW, 0, bot->GetGUID()) && PbCast(c, bot, P_RENEW, "prebuff renew (self)"))
-            return true;
+        // No PW:Shield / Renew / Prayer of Mending before the gates (owner 2026-11-19, retail 3.3.5 behaviour): the core
+        // removes every aura with <= 30 s left when the arena starts, so short heals/absorbs cast in the preparation are
+        // wasted (and Weakened Soul would block the first real shield). The opener cover happens after the gates open.
         return false;
     }
 
