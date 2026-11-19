@@ -16,6 +16,7 @@ void AddSC_bot_tactics_fight_recorder();
 void AddSC_bot_tactics_raid_meter();
 void AddSC_bot_tactics_citylife();
 void AddSC_bot_tactics_invitegear();
+void AddSC_bot_tactics_companiongear();
 void AddSC_bot_tactics_raredrake();
 
 void Addmod_bot_tacticsScripts()
@@ -34,5 +35,6 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_raid_meter();
     AddSC_bot_tactics_citylife();
     AddSC_bot_tactics_invitegear();
+    AddSC_bot_tactics_companiongear();
     AddSC_bot_tactics_raredrake();
 }

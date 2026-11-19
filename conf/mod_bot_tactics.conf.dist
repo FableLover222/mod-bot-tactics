@@ -1417,3 +1417,13 @@ BotTactics.InviteGear.Bands = "200:60,207:30,213:10"
 #        fell below this.
 #        Default: 195
 BotTactics.InviteGear.Redo = 195
+
+###################################################################################################
+# COMPANION GEAR (the owner's alt bots on his own account; see src/CompanionGear.cpp)
+#
+#    BotTactics.CompanionGear.Enable
+#        A companion that gets an item (trade, loot, mail) and equips it as an upgrade is enchanted and gemmed
+#        for its spec (nothing existing is replaced); one-time pass on current gear at the first login;
+#        whisper `autoenchant` (or `autoenchant force`) redoes it.
+#        Default: 1
+BotTactics.CompanionGear.Enable = 1
