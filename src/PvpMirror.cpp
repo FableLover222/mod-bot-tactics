@@ -853,10 +853,7 @@ namespace
                 }
         }
         std::vector<std::pair<uint32, uint32>> forced;
-        {
-            std::lock_guard<std::mutex> l(g_mx);
-            forced.assign(g_forced.begin(), g_forced.end());
-        }
+        forced.assign(g_forced.begin(), g_forced.end());   // g_mx is held by the caller
         for (auto const& [botLow, ownerLow] : forced)
         {
             Player* bot = ObjectAccessor::FindPlayer(ObjectGuid::Create<HighGuid::Player>(botLow));
