@@ -7,7 +7,8 @@
  *
  * Timeline (msLeft = Battleground::GetStartDelayTime): long-lasting buffs at once; short ones (Ice Barrier 60 s, Mana
  * Shield, totems) in the last ~20 / 15 s; the opener cover (Fear Ward, PW:Shield on the partner most likely opened on,
- * Renew, Prayer of Mending, own shield) in the last ~9 s. Below 90% mana nothing left to buff = drink (prep has free regen).
+ * Renew, Prayer of Mending, own shield) in the last ~9 s. (The core resets every power to full every 5 s in the preparation:
+ * mana is full at the gates without drinking.)
  * Switches: BotTactics.Prebuff.Arena / BotTactics.Prebuff.Bg (default 1).
  */
 
@@ -403,6 +404,8 @@ namespace BrainImpl
         c.world = true;
         c.pv = PrmRow(bot->GetGUID().GetRawValue(), bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
         int32 msLeft = bg->GetStartDelayTime();
+        if (msLeft <= 0)  // the core sets the countdown at the first port-in (it is <= 0 before): not started yet
+            return false;
         std::vector<Player*> team, foes;
         for (auto const& kv : bg->GetPlayers())
         {
@@ -441,21 +444,6 @@ namespace BrainImpl
         Unit* es = (bot->getClass() == CLASS_SHAMAN && partner) ? partner : nullptr;
         if (PrebuffSelf(c, opp, msLeft, es))
             return true;
-        // free regeneration: be at full mana at the gates
-        if (bot->getPowerType() == POWER_MANA && ManaPct(bot) < 90.0f && msLeft > 4000 && bot->getStandState() != UNIT_STAND_STATE_SIT)
-        {
-            if (PbAllow(c, bot, 0xD1, 255))
-            {
-                std::lock_guard<std::mutex> lock(g_stLock);
-                PbTry& e = g_pbTry[PbKey(bot, bot, 0xD1)];
-                if (c.now - e.ms > 3000)
-                {
-                    e.ms = c.now;
-                    e.n = 0;
-                    ai->DoSpecificAction("drink", Event(), true);
-                }
-            }
-        }
         return false;
     }
 }  // namespace BrainImpl
