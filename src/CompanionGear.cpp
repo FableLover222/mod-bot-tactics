@@ -120,7 +120,7 @@ namespace
         for (uint8 s = EQUIPMENT_SLOT_START; s < EQUIPMENT_SLOT_END; ++s)
         {
             Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s);
-            if (!added)
+            if (!it)
                 continue;
             Snap const now = Take(it);
             if (now.perm != before[s].perm)
@@ -182,7 +182,7 @@ namespace
                 if (g == st.guids[s])
                     seenBefore = true;
             Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s);
-            if (!added)
+            if (!it)
                 continue;
             if (!seenBefore)
                 LOG_INFO("module", "[CompanionGear] {} equipped {} in {}", bot->GetName(), it->GetTemplate()->Name1,
