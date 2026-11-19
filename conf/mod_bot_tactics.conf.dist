@@ -1465,3 +1465,16 @@ BotTactics.CompanionPvpMirror.SweepMs = 3000
 BotTactics.CompanionPvpMirror.MaxPerSweep = 6
 BotTactics.CompanionPvpMirror.MailWhenFull = 1
 BotTactics.CompanionPvpMirror.Log = 1
+
+###################################################################################################
+# SELF ENCHANT (see src/SelfEnchant.cpp)
+#
+#    BotTactics.SelfEnchant.Enable
+#        `.myenchant [pve|pvp] [force]` enchants + gems the caller's own equipped gear (rogue: guide tables;
+#        other classes: the companions' stat-weight picker). Default only fills empty enchants / sockets.
+#        Default: 1
+#    BotTactics.SelfEnchant.MinSecurity
+#        Minimum account security level that may use it (0 = everyone).
+#        Default: 0
+BotTactics.SelfEnchant.Enable = 1
+BotTactics.SelfEnchant.MinSecurity = 0
