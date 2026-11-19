@@ -868,8 +868,7 @@ namespace
         p->GetMotionMaster()->Clear();
         p->StopMoving();
         Dismount(p);
-        if (p->GetStandState() != UNIT_STAND_STATE_STAND)
-            p->SetStandState(UNIT_STAND_STATE_STAND);
+        p->SetStandState(UNIT_STAND_STATE_STAND);
         if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
             ai->Reset(true);
         bool done = false;
