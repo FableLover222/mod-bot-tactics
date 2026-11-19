@@ -67,6 +67,7 @@ namespace
         Creature* hidden;
         bool flying;
         Scan(hidden, flying);
+        LOG_INFO("module", "[RareDrake] status: {}", hidden ? (g_pending ? "hidden (pending reveal)" : "hidden") : (flying ? "flying" : (g_pending ? "pending reveal" : "none spawned")));
         handler->SendSysMessage(hidden ? (g_pending ? "hidden (pending reveal)" : "hidden")
                                   : (flying ? "flying" : (g_pending ? "pending reveal" : "none spawned")));
         return true;
@@ -87,12 +88,14 @@ namespace
             g_pending = true;
             g_pendingSince = time(nullptr);
             g_pendingTimer = 0;
+            LOG_INFO("module", "[RareDrake] reveal: no drake in the map store yet -> pending reveal");
             handler->SendSysMessage("pending reveal");
             return true;
         }
         if (hidden->AI())
             hidden->AI()->DoAction(RD_ACTION_REVEAL);
         g_pending = false;
+        LOG_INFO("module", "[RareDrake] reveal: revealed");
         handler->SendSysMessage("revealed");
         return true;
     }

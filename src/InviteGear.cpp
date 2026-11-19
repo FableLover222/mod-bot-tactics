@@ -128,7 +128,8 @@ namespace
                                   bot->GetGUID().GetCounter(), ilvl);
     }
 
-    // Returns true when the bot was re-geared (it is only changed when below the target).
+    // Returns true when the bot was re-geared (it is only changed when below the target). Never a downgrade: the old
+    // set is remembered by entry and put back (then re-enchanted) when the new set does not raise the average.
     bool Regear(Player* bot, uint32 target, char const* why, uint32* before, uint32* after)
     {
         uint32 const cur = AvgIlvl(bot);
@@ -138,14 +139,47 @@ namespace
             *after = cur;
         if (cur + 2 >= target)
             return false;
+        struct Old { uint8 slot; uint32 entry; int32 prop; };
+        std::vector<Old> old;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                old.push_back({slot, it->GetEntry(), it->GetItemRandomPropertyId()});
         PlayerbotFactory::DestroyEquippedGear(bot);
         PlayerbotFactory::AutoGear(bot, 4, target, /*incremental*/ false, sPlayerbotAIConfig.TwoRoundsGearInit);
-        uint32 const now = AvgIlvl(bot);
+        uint32 now = AvgIlvl(bot);
+        char const* tag = why;
+        if (now <= cur)
+        {
+            PlayerbotFactory::DestroyEquippedGear(bot);
+            for (Old const& o : old)
+            {
+                if (o.slot == EQUIPMENT_SLOT_BODY || o.slot == EQUIPMENT_SLOT_TABARD)
+                    continue;
+                uint16 dest = 0;
+                if (bot->CanEquipNewItem(o.slot, dest, o.entry, false) != EQUIP_ERR_OK)
+                    continue;
+                if (Item* eq = bot->EquipNewItem(dest, o.entry, true))
+                    if (o.prop)
+                    {
+                        bot->_ApplyItemMods(eq, eq->GetSlot(), false);
+                        eq->SetItemRandomProperties(o.prop);
+                        bot->_ApplyItemMods(eq, eq->GetSlot(), true);
+                    }
+            }
+            if (bot->GetLevel() >= sPlayerbotAIConfig.MinEnchantingBotLevel)
+            {
+                PlayerbotFactory f(bot, bot->GetLevel(), 4, 0);
+                f.ApplyEnchantAndGemsNew();
+            }
+            now = AvgIlvl(bot);
+            tag = "kept old set (no gain)";
+        }
         if (after)
             *after = now;
-        ++g_regeared;
-        LOG_INFO("module", "[InviteGear] {} -> ilvl {} (band {}, was {}, {})", bot->GetName(), now, target, cur, why);
-        return true;
+        if (now > cur)
+            ++g_regeared;
+        LOG_INFO("module", "[InviteGear] {} -> ilvl {} (band {}, was {}, {})", bot->GetName(), now, target, cur, tag);
+        return now > cur;
     }
 
     void Process(Player* bot)
@@ -172,7 +206,7 @@ namespace
                 Player* m = ref->GetSource();
                 if (!m || m == real || !m->IsInWorld() || !m->IsAlive() || m->IsInCombat() || m->IsBeingTeleported())
                     continue;
-                if (!IsInvitedBot(m) || !InGearMap(m))
+                if (!IsInvitedBot(m) || m->GetLevel() < 80 || !InGearMap(m))
                     continue;
                 auto it = g_done.find(m->GetGUID().GetCounter());
                 if (it != g_done.end() && AvgIlvl(m) >= g_cfg.redo)
