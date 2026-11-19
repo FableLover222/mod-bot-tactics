@@ -112,6 +112,49 @@ namespace BrainImpl
         return false;
     }
 
+    // arms.stance_keep: the rage a stance swap keeps, computed as the core does in AuraEffect::HandleAuraModShapeshift
+    // (warrior spells / talents with icon 139 = Stance Mastery + Tactical Mastery). Arms R2: the id-based estimate below
+    // never allowed a swap for a spell above 10 rage (0 of ~8400 logged swaps; the core kept 25), so Disarm never went out.
+    uint32 StanceKeepRage(Player* bot)
+    {
+        uint32 keep = 0;
+        for (auto const& kv : bot->GetSpellMap())
+        {
+            if (kv.second->State == PLAYERSPELL_REMOVED || !kv.second->IsInSpec(bot->GetActiveSpec()))
+                continue;
+            SpellInfo const* si = sSpellMgr->GetSpellInfo(kv.first);
+            if (si && si->SpellFamilyName == SPELLFAMILY_WARRIOR && si->SpellIconID == 139)
+                keep += uint32(std::max(0, bot->CalculateSpellDamage(bot, si, 0))) * 10;
+        }
+        for (auto const& kv : bot->GetTalentMap())
+        {
+            if (kv.second->State == PLAYERSPELL_REMOVED || !kv.second->IsInSpec(bot->GetActiveSpec()))
+                continue;
+            SpellInfo const* si = sSpellMgr->GetSpellInfo(kv.first);
+            if (si && si->SpellFamilyName == SPELLFAMILY_WARRIOR && si->SpellIconID == 139)
+                keep += uint32(std::max(0, bot->CalculateSpellDamage(bot, si, 0))) * 10;
+        }
+        return keep;
+    }
+
+    // arms.ms_uptime: the target heals (itself or others) and Mortal Strike is ready within 1.5 s - a spender of `cost`
+    // rage that would leave less than Mortal Strike's 30 waits. Marks the reservation for the telemetry string.
+    bool ArmsMsReserve(Ctx& c, Player* t, uint32 cost)
+    {
+        if (!t || Pm(c, PRM_ARMS_MS_UPTIME) < 0.5f || c.bot->getClass() != CLASS_WARRIOR)
+            return false;
+        uint32 ms = Rank(c, W_MORTAL);
+        if (!ms || c.bot->GetSpellCooldownDelay(ms) >= 1500)
+            return false;
+        uint8 cls = t->getClass();
+        if (!IsHealerP(t) && cls != CLASS_PALADIN && cls != CLASS_PRIEST && cls != CLASS_DRUID && cls != CLASS_SHAMAN)
+            return false;
+        if (c.bot->GetPower(POWER_RAGE) >= (30 + cost) * 10)
+            return false;
+        c.s->armsReserveMs = c.now;
+        return true;
+    }
+
     // Warrior stances: a stance-bound spell switches to a stance it allows first (battle > berserker > defensive).
     bool StanceFor(Ctx& c, uint32 id, Unit* t = nullptr)
     {
@@ -162,6 +205,8 @@ namespace BrainImpl
                         keep += uint32(std::max(0, c.bot->CalculateSpellDamage(c.bot, tmi, 0))) * 10;
                     break;
                 }
+            if (Pm(c, PRM_ARMS_STANCE_KEEP) >= 0.5f)
+                keep = std::max(keep, StanceKeepRage(c.bot));
             int32 cost = si->CalcPowerCost(c.bot, si->GetSchoolMask());
             if (cost > 0 && uint32(cost) > std::min(c.bot->GetPower(POWER_RAGE), keep))
                 return false;
@@ -464,10 +509,17 @@ namespace BrainImpl
             bool channel = esi->IsChanneled();
             if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 200))
                 continue;
+            // arms.caster_lock bit 1: any cast >= 1 s of a non-melee enemy (a Pummel on Frostbolt locks the Frost school
+            // for 4 s: no Nova / Ice Lance / Barrier / Deep Freeze; R1: 0 Pummels in 48 duels vs a Frost mage)
+            bool lock = false;
             if (!IsHealerP(e) && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
-                continue;
+            {
+                lock = c.bot->getClass() == CLASS_WARRIOR && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 1u) && !IsMeleeP(e);
+                if (!lock)
+                    continue;
+            }
             for (uint32 id : k.interrupt)
-                if (id && CastM(c, e, id, IsHealerP(e) ? "interrupt heal" : "interrupt cast"))
+                if (id && CastM(c, e, id, lock ? "interrupt cast (lock)" : (IsHealerP(e) ? "interrupt heal" : "interrupt cast")))
                     return true;
         }
         return false;
@@ -653,6 +705,24 @@ namespace BrainImpl
         // ladder fix (Arms vs Surv hunter 0-16: 26% of the duel in melee, 63% snared at 5-10 yd; vs Fire mage rooted 8-12 s
         // at 8 yd with full rage): against a kiting ranged / caster target, break a root that still holds > 2 s, or a
         // snare that has kept us out of reach for 2.5 s, with the PvP trinket / Every Man for Himself
+        // arms.caster_lock bit 4: Bladestorm as the root break next to a caster (it removes roots / snares and makes us
+        // immune to Frost Nova / Deep Freeze / Psychic Scream for 6 s) - ahead of the medallion
+        if (k.burst[0] == W_BLADESTORM && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 4u) && !IsMeleeP(tgt) && Rooted(bot) &&
+            d <= 7.0f && !DamageImmune(tgt) && !PhysImmune(tgt) && !OurCcNear(c, 10.0f))
+        {
+            bool held = false;
+            for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+                if (eff->GetBase()->GetDuration() > 1500)
+                    held = true;
+            if (held && CastM(c, bot, W_BLADESTORM, "bladestorm (root break)"))
+                return;
+        }
+        // arms.caster_lock bit 2: Piercing Howl (10 yd, no stance, cannot be dodged / parried) on an unsnared target that
+        // is just out of reach - the 5-10 yd dead zone where Hamstring does not reach (R1: 20% of a Frost mage duel)
+        if (k.slowAoe == W_HOWL && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 2u) && !inMelee && d <= 9.0f && !Slowed(tgt) &&
+            !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) && !DamageImmune(tgt) && !InBreakableCc(tgt) && Los(bot, tgt) &&
+            !OurCcNear(c, 12.0f) && !SnareImmune(c, tgt, W_HOWL) && CastM(c, bot, W_HOWL, "piercing howl (kiter)"))
+            return;
         if (!IsMeleeP(tgt) && !inMelee && d > 5.5f && d < 30.0f && Hp(tgt) > 15.0f)
         {
             bool held = false;
@@ -683,7 +753,9 @@ namespace BrainImpl
             // rotation (brain Arms vs Prot: 7.8 Hamstrings and 2.4 Mortal Strikes per 42 s duel, 21k vs 44k damage,
             // 0-16); a melee that turned away / targets someone else still gets it
             bool meleeOnUs = IsMeleeP(tgt) && tgt->GetVictim() == bot && !tgt->isInBack(bot) && Hp(bot) > Pm(c, PRM_MELEE_SNARE_SELF_HP);
-            if (k.slowMelee && inMelee && !meleeOnUs && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
+            // arms.ms_uptime: a standing target is not snared ahead of a Mortal Strike we could then not pay
+            bool msFirst = k.slowMelee == W_HAMSTRING && !tgt->isMoving() && ArmsMsReserve(c, tgt, 10);
+            if (k.slowMelee && inMelee && !meleeOnUs && !msFirst && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
             if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && !SnareImmune(c, tgt, k.slowRanged) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
                 return;
@@ -723,6 +795,9 @@ namespace BrainImpl
                 // arms.dodge_play bit 2: no Bladestorm into Evasion / Hand of Protection (6 s of dodged / immune hits)
                 if (b == W_BLADESTORM && (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 2u) &&
                     (tgt->HasAura(5277) || tgt->HasAura(26669) || PhysImmune(tgt)))
+                    continue;
+                // arms.ms_uptime: no berserker swap for Recklessness (rage drops to 25) with Mortal Strike coming up
+                if (b == W_RECKLESS && bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE && ArmsMsReserve(c, tgt, 1000))
                     continue;
                 // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
                 if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !(killWindow || (immDown && Hp(tgt) < 70.0f))))

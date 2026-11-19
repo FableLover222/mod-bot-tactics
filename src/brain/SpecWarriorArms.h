@@ -68,6 +68,13 @@ namespace BrainImpl
             c.s->lastStanceMs = c.now;
             Act(c, "battle stance (back)");
         }
+        // arms.stance_keep: Disarm is cast from defensive stance (-10% damage done, no Overpower) - back to battle at once
+        if (form == FORM_DEFENSIVESTANCE && Pm(c, PRM_ARMS_STANCE_KEEP) >= 0.5f && c.now - c.s->lastStanceMs > 1200 && !StanceHeld(c) &&
+            bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
+        {
+            c.s->lastStanceMs = c.now;
+            Act(c, "battle stance (from defensive)");
+        }
         uint32 shout = Rank(c, W_BATTLESHOUT);
         if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
@@ -137,23 +144,28 @@ namespace BrainImpl
         if (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 1u)
         {
             Aura* ms = t->GetAura(Rank(c, W_MORTAL), bot->GetGUID());
-            if ((ArmsEvading(t) || (ms && ms->GetDuration() >= 3000)) && CastM(c, t, W_OVERPOWER, "overpower (first)"))
+            if ((ArmsEvading(t) || (ms && ms->GetDuration() >= 3000 && !ArmsMsReserve(c, t, 5))) && CastM(c, t, W_OVERPOWER, "overpower (first)"))
                 return true;
         }
-        if (CastM(c, t, W_MORTAL, "mortal strike"))
+        // arms.ms_uptime: a Mortal Strike that a spender was held back for in the last 3 s
+        if (CastM(c, t, W_MORTAL, c.s->armsReserveMs && c.now - c.s->armsReserveMs < 3000 ? "mortal strike (reserved)" : "mortal strike"))
+        {
+            c.s->armsReserveMs = 0;
             return true;
-        if (CastM(c, t, W_OVERPOWER, "overpower"))
+        }
+        if (!ArmsMsReserve(c, t, 5) && CastM(c, t, W_OVERPOWER, "overpower"))
             return true;
         // arms.sudden_death: Execute on the proc at any HP - after Mortal Strike / Overpower, and only while Mortal
         // Strike is >= 1.5 s away or rage is plenty (the Execute drains rage down to the 10 the talent keeps)
-        if (Pm(c, PRM_ARMS_SUDDEN_DEATH) >= 0.5f && bot->HasAura(ARMS_SUDDEN_DEATH_BUFF) && !PhysImmune(t) && !ArmsEvading(t))
+        if (Pm(c, PRM_ARMS_SUDDEN_DEATH) >= 0.5f && bot->HasAura(ARMS_SUDDEN_DEATH_BUFF) && !PhysImmune(t) && !ArmsEvading(t) &&
+            !ArmsMsReserve(c, t, 1000))
         {
             uint32 msId = Rank(c, W_MORTAL);
             if ((rage >= 60 || (msId && bot->GetSpellCooldownDelay(msId) >= 1500)) && CastM(c, t, W_EXECUTE, "execute (sudden death)"))
                 return true;
         }
         uint32 rend = Rank(c, W_REND);
-        if (rend && !t->HasAura(rend, bot->GetGUID()) && !PhysImmune(t) && Hp(t) > Pm(c, PRM_ARMS_REND_MIN_HP) && CastM(c, t, W_REND, "rend"))
+        if (rend && !t->HasAura(rend, bot->GetGUID()) && !PhysImmune(t) && Hp(t) > Pm(c, PRM_ARMS_REND_MIN_HP) && !ArmsMsReserve(c, t, 10) && CastM(c, t, W_REND, "rend"))
             return true;
         // Slam only with an instant proc (Bloodsurge-like aura 46916); Victory Rush when it lights up
         if (bot->HasAura(46916) && CastM(c, t, W_SLAM, "slam (instant)"))
@@ -161,7 +173,8 @@ namespace BrainImpl
         if (CastM(c, t, W_VICTORY, "victory rush"))
             return true;
         // Heroic Strike: next-swing rage dump (off-GCD), keep rage for Mortal Strike / Pummel
-        if (rage >= uint32(Pm(c, PRM_ARMS_HS_RAGE)) && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+        if (rage >= uint32(Pm(c, PRM_ARMS_HS_RAGE)) && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL) &&
+            !ArmsMsReserve(c, t, 15))
             Cast(c, t, W_HEROIC, "heroic strike (rage dump)");
         return false;
     }
