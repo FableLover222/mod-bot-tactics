@@ -239,7 +239,7 @@ namespace
             return false;
         if (e->requiredLevel > p->GetLevel() || r.spell->BaseLevel > p->GetLevel())
             return false;
-        if (!r.prismatic && e->slot != PERM_ENCHANTMENT_SLOT)
+        if (!r.prismatic && e->slot > 1)   // DBC flags: 0 and 1 both are permanent enchants (head/legs/shoulder kits carry flag 1)
             return false;
         return item->IsFitToSpellRequirements(r.spell);
     }
@@ -758,7 +758,11 @@ namespace
             RunGeneric(p, pvp, force, out);
         }
         for (auto const& l : out)
+        {
             h->SendSysMessage(l);
+            if (security == SEC_CONSOLE)
+                LOG_INFO("module", "[SelfEnchant] {}: {}", p->GetName(), l);
+        }
         LOG_INFO("module", "[SelfEnchant] {} {} {} -> {} lines", p->GetName(), pvp ? "pvp" : "pve", force ? "force" : "keep", out.size());
         return true;
     }
