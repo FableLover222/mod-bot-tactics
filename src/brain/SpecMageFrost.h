@@ -512,6 +512,24 @@ namespace BrainImpl
     bool MageKick(Ctx& c, Player*, Player*, float) { return CasterKick(c, M_CS, "counterspell (cast)"); }
 
     // Flavor of the mage reflexes per tree
+    // Frost R2 (E:/WoW/build/FABLE_MAGE_R2.md). 2v2 Frost mage + Disc vs Arms + Disc, 128 matches: the enemy priest
+    // dispels our roots off its warrior 10.6 times per match, the mage Polymorphs 0.06 times and Deep Freezes the healer
+    // 0.07 times - the healer is never controlled, so no root holds and no Frostbolt gets cast (1.1 per match).
+    // mage.team_cc: bit 1 = Polymorph the free enemy healer whenever the cast is safe (before: only while the kill target
+    // was below 50%), bit 2 = the elemental's Freeze and our Deep Freeze go to the enemy healer (5 s without dispels and
+    // heals), and Deep Freeze is kept for it.
+    // The free enemy healer of a team fight that is not our damage target, or nullptr
+    Player* MageCcHealer(Ctx& c, Unit* tgt)
+    {
+        if (c.enemies.size() < 2)
+            return nullptr;
+        for (Player* e : c.enemies)
+            if (IsHealerP(e) && e != tgt && e->IsAlive() && !Controlled(e) && !InBreakableCc(e) && !DamageImmune(e) &&
+                !MageSpellWall(e))
+                return e;
+        return nullptr;
+    }
+
     struct MageFlavor
     {
         uint32 mainSchool;   // the school we deal damage with (a kick there costs us)
@@ -628,7 +646,20 @@ namespace BrainImpl
         {
             bool spent = OnCd(bot, nova) && (!barrier || OnCd(bot, barrier)) && (onMe || hp < 50.0f);
             bool blockAgain = block && OnCd(bot, block) && !bot->HasAura(MA_HYPOTHERMIA) && hp < 35.0f && attacked;
-            if ((spent || blockAgain) && Cast(c, bot, M_COLDSNAP, blockAgain ? "cold snap (ice block)" : "cold snap (frost cds)"))
+            char const* snapWhy = blockAgain ? "cold snap (ice block)" : "cold snap (frost cds)";
+            // mage.coldsnap_hold (owner: Ice Block -> Cold Snap -> Ice Block). Before: "frost cds" fired at the first Frost
+            // Nova of the fight at full health (2v2 vs Arms + Disc: Cold Snap inside the first 40 s of every match, 0.94
+            // Ice Blocks per match, never a second one). Now nothing while the first Ice Block is unused (it comes by
+            // itself when we are low); once it is spent, Cold Snap follows as soon as we are pressed again - Frost Nova
+            // and Ice Barrier are back at once, the second Ice Block when Hypothermia ends.
+            if (block && Pm(c, PRM_MAGE_COLDSNAP_HOLD) > 0.5f)
+            {
+                spent = false;
+                blockAgain = OnCd(bot, block) && attacked &&
+                             (hp < 50.0f || (onMe && OnCd(bot, nova) && (!barrier || OnCd(bot, barrier))));
+                snapWhy = "cold snap (after ice block)";
+            }
+            if ((spent || blockAgain) && Cast(c, bot, M_COLDSNAP, snapWhy))
                 return true;
         }
         RacialSustain(c, attacked);
@@ -663,6 +694,29 @@ namespace BrainImpl
             c.s->kiteUntil = c.now + 1500;
             return true;
         }
+        // mage.team_cc bit 2: Freeze the free enemy healer when Deep Freeze is ready for it (the Deep Freeze follows
+        // below: 5 s without dispels and heals). While that is possible the Freeze is not spent on the damage target,
+        // unless we need the peel (below 50%).
+        uint32 const teamCc = uint32(Pm(c, PRM_MAGE_TEAM_CC));
+        Player* const ccHealer = teamCc ? MageCcHealer(c, tgt) : nullptr;
+        bool holdFreeze = false;
+        if ((teamCc & 2) && ccHealer && Rank(c, M_DEEPFREEZE) && !OnCd(bot, Rank(c, M_DEEPFREEZE)) && !TargetFrozen(ccHealer) &&
+            BtPvp::DrAllows(ccHealer, Rank(c, M_DEEPFREEZE)) && BtPvp::DrAllows(ccHealer, nova))
+            if (Creature* pet = WaterElemental(bot, true))
+                if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) && pet->GetDistance(ccHealer) < 40.0f)
+                {
+                    holdFreeze = hp >= 50.0f;
+                    if (c.now - m.freezeMs > 1500 && Dist(bot, ccHealer) < 30.0f && Los(bot, ccHealer) &&
+                        pet->GetDistance(ccHealer) < 29.0f && pet->IsWithinLOSInMap(ccHealer))
+                    {
+                        m.freezeMs = c.now;
+                        if (pet->HasUnitState(UNIT_STATE_CASTING))
+                            pet->InterruptNonMeleeSpells(false);  // (a Waterbolt in progress)
+                        if (pet->CastSpell(ccHealer->GetPositionX(), ccHealer->GetPositionY(), ccHealer->GetPositionZ(),
+                                           M_PET_FREEZE, false) == SPELL_CAST_OK)
+                            Act(c, "elemental freeze (enemy healer)");
+                    }
+                }
         // MF_PET: the elemental fights the damage target (as a guardian it only follows its own aggro; the glyphed pet
         // is ordered by the layer's PetAttack), and Freezes it at range: 8 s of shatter casts, the melee never arrives.
         // Not on a target in Frost Nova reach while Nova is ready (Nova first), not into a root / control already on it.
@@ -675,7 +729,7 @@ namespace BrainImpl
                     m.petMs = c.now;
                     pet->AI()->AttackStart(tgt);
                 }
-                if (c.now - m.freezeMs > 1500 && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
+                if (!holdFreeze && c.now - m.freezeMs > 1500 && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
                     !Controlled(tgt) && !Rooted(tgt) && !TargetFrozen(tgt) && !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) &&
                     !PhysImmune(tgt) && !MageSpellWall(tgt) && BtPvp::DrAllows(tgt, nova) &&
                     (Dist(bot, tgt) > 9.0f || OnCd(bot, nova)) && Dist(bot, tgt) < 36.0f && pet->GetDistance(tgt) < 29.0f &&
@@ -688,7 +742,7 @@ namespace BrainImpl
                 }
             }
         // water elemental Freeze on a free melee near us when Nova is down
-        if (closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500 && !(vImmune && MageSpellWall(closeMelee)))
+        if (!holdFreeze && closeMelee && OnCd(bot, nova) && c.now - m.freezeMs > 1500 && !(vImmune && MageSpellWall(closeMelee)))
             if (Creature* pet = WaterElemental(bot))
                 if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) &&
                     pet->GetDistance(closeMelee) < 29.0f && pet->IsWithinLOSInMap(closeMelee) &&
@@ -739,8 +793,10 @@ namespace BrainImpl
                     continue;
                 bool meleeNear = IsMeleeP(e) && Dist(bot, e) <= 12.0f && RootLeft(e) < 3000;
                 bool killWin = e == tgt && Hp(e) < 45.0f;
-                if ((meleeNear || killWin) && BtPvp::DrAllows(e, Rank(c, M_DEEPFREEZE)) &&
-                    Cast(c, e, M_DEEPFREEZE, meleeNear ? "deep freeze (frozen melee)" : "deep freeze (kill window)"))
+                // mage.team_cc bit 2: the frozen enemy healer (our Freeze, a Frost Nova) - 5 s without dispels and heals
+                bool healerWin = (teamCc & 2) && e == ccHealer;
+                if ((meleeNear || killWin || healerWin) && BtPvp::DrAllows(e, Rank(c, M_DEEPFREEZE)) &&
+                    Cast(c, e, M_DEEPFREEZE, healerWin ? "deep freeze (enemy healer)" : (meleeNear ? "deep freeze (frozen melee)" : "deep freeze (kill window)")))
                     return true;
             }
 
@@ -753,7 +809,10 @@ namespace BrainImpl
             return true;
         // Mana Shield vs physical damage once the Barrier is down (the old Frost mage vs MM hunter: ~3 per duel, 7-25; brain
         // none, 6-26) - not while a Barrier still absorbs, and only with mana to spare
-        if ((!barrier || !bot->HasAura(barrier)) && attacked && hp < 80.0f && mana > 45.0f && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD))
+        // (mage.mana_eco bit 1: not with a healer of ours alive - its mana is cheaper than ours - and not below 60% mana.
+        // 2v2 vs Arms + Disc: 0.95 Mana Shields per match, the mage at 9% mana from 40 s on with 0.2 Frostbolts cast)
+        bool const ecoShield = (uint32(Pm(c, PRM_MAGE_MANA_ECO)) & 1) && ((c.healer && c.healer != bot) || mana < 60.0f);
+        if (!ecoShield && (!barrier || !bot->HasAura(barrier)) && attacked && hp < 80.0f && mana > 45.0f && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD))
             for (Player* e : c.enemies)
                 if ((e->getClass() == CLASS_HUNTER || IsMeleeP(e)) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
                     Cast(c, bot, 1463, "mana shield"))
@@ -772,7 +831,8 @@ namespace BrainImpl
 
         // Polymorph ------------------------------------------------------------------------------------------
         uint32 polyMs = CastMsOf(c, M_POLY);
-        if (Rank(c, M_POLY) && c.now - m.polyMs > 2000 && MageCastOk(c, polyMs))
+        // (mage.team_cc bit 1: also from the stand-and-cast position under a melee, MF_CAST)
+        if (Rank(c, M_POLY) && c.now - m.polyMs > 2000 && (MageCastOk(c, polyMs) || ((teamCc & 1) && MageTurret(c))))
         {
             Player* polyT = nullptr;
             char const* why = nullptr;
@@ -785,6 +845,13 @@ namespace BrainImpl
                         polyT = e;
                         why = "polymorph (kill window)";
                     }
+                // mage.team_cc bit 1: the free enemy healer at any time - while it is a sheep nothing dispels our roots
+                // off its partner and nothing heals it (not a low healer: Polymorph heals its target)
+                if (!polyT && (teamCc & 1) && ccHealer && Hp(ccHealer) > 35.0f)
+                {
+                    polyT = ccHealer;
+                    why = "polymorph (enemy healer)";
+                }
             }
             else if (c.enemies.size() == 1)
             {
@@ -984,7 +1051,13 @@ namespace BrainImpl
             }
             uint32 block = Rank(c, M_ICEBLOCK);
             // (not right after a summon: the new pet shows up a tick later - casters16 burned Cold Snap at 0.1 s)
-            if (!onMe && c.now - MageOf(c).summonMs > 10000 && OnCd(bot, Rank(c, M_ELEMENTAL)) && Hp(tgt) > 25.0f && (!block || !OnCd(bot, block) || Hp(bot) > 60.0f) &&
+            // (mage.coldsnap_hold: against a team with a melee Cold Snap belongs to the second Ice Block)
+            bool holdSnap = false;
+            if (block && Pm(c, PRM_MAGE_COLDSNAP_HOLD) > 0.5f)
+                for (Player* e : c.enemies)
+                    if (IsMeleeP(e))
+                        holdSnap = true;
+            if (!holdSnap && !onMe && c.now - MageOf(c).summonMs > 10000 && OnCd(bot, Rank(c, M_ELEMENTAL)) && Hp(tgt) > 25.0f && (!block || !OnCd(bot, block) || Hp(bot) > 60.0f) &&
                 Cast(c, bot, M_COLDSNAP, "cold snap (elemental)"))
                 return true;
         }
@@ -1053,7 +1126,12 @@ namespace BrainImpl
                 return true;
         }
         // Deep Freeze on a frozen target (Fingers of Frost counts): the frost mage's biggest hit + a stun
-        if (frozen && BtPvp::DrAllows(t, Rank(c, M_DEEPFREEZE)) && Cast(c, t, M_DEEPFREEZE, "deep freeze (shatter)"))
+        // (mage.team_cc bit 2: kept for the free enemy healer while the damage target is above 40%, the stun would land
+        // on that healer and the elemental is there to Freeze it)
+        Player* const ccHealer = (uint32(Pm(c, PRM_MAGE_TEAM_CC)) & 2) ? MageCcHealer(c, t) : nullptr;
+        bool const dfHeld = ccHealer && th >= 40.0f && BtPvp::DrAllows(ccHealer, Rank(c, M_DEEPFREEZE)) &&
+                            WaterElemental(bot, true) != nullptr;
+        if (!dfHeld && frozen && BtPvp::DrAllows(t, Rank(c, M_DEEPFREEZE)) && Cast(c, t, M_DEEPFREEZE, "deep freeze (shatter)"))
             return true;
         // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
         uint32 fbMs = CastMsOf(c, M_FROSTBOLT);
@@ -1097,10 +1175,19 @@ namespace BrainImpl
         Player* tp = t->ToPlayer();
         if (tp && IsMeleeP(tp) && Dist(bot, t) <= 9.0f && !Slowed(t) && Cast(c, t, M_CONE, "cone of cold"))
             return true;
-        if (Cast(c, t, M_FIREBLAST, moving ? "fire blast (moving)" : "fire blast"))
+        // mage.mana_eco bit 2: a free enemy healer tops the target up - a plain Fire Blast (4.8% of our mana) or Ice Lance
+        // buys nothing there and the mana is gone when a real window comes (2v2 vs Arms + Disc: 9% mana from 40 s on, the
+        // enemy priest runs dry at 80-100 s). They stay for a target below 35%, with the healer controlled, or above
+        // 80% mana.
+        bool ecoHold = false;
+        if ((uint32(Pm(c, PRM_MAGE_MANA_ECO)) & 2) && th >= 35.0f && mana < 80.0f)
+            for (Player* e : c.enemies)
+                if (IsHealerP(e) && e != t && !Controlled(e) && !InBreakableCc(e))
+                    ecoHold = true;
+        if (!ecoHold && Cast(c, t, M_FIREBLAST, moving ? "fire blast (moving)" : "fire blast"))
             return true;
         // a plain Ice Lance is a third of a Frostbolt: only with mana to spare (v3: OOM kiting a warrior to a timeout)
-        if (mana > 55.0f && Cast(c, t, M_ICELANCE, moving ? "ice lance (moving)" : "ice lance"))
+        if (!ecoHold && mana > 55.0f && Cast(c, t, M_ICELANCE, moving ? "ice lance (moving)" : "ice lance"))
             return true;
         return false;
     }

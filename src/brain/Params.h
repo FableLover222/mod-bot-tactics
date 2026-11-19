@@ -132,6 +132,9 @@
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
     X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \
     X(MAGE_FABLE_VARIANT,       "mage.fable_variant",           0,   0, 65535) /* mage bits (SpecMageFrost.h MF_*), 0 = off */ \
+    X(MAGE_TEAM_CC,             "mage.team_cc",                 0,   0, 3)     /* Frost R2, team fights: 1 = Polymorph the free enemy healer at any time (not only in the kill window), 2 = elemental Freeze + Deep Freeze on the enemy healer, Deep Freeze kept for it */ \
+    X(MAGE_COLDSNAP_HOLD,       "mage.coldsnap_hold",           0,   0, 1)     /* Frost R2: Cold Snap is kept for after the first Ice Block (Ice Block -> Cold Snap -> Ice Block), not spent on a Frost Nova at full health */ \
+    X(MAGE_MANA_ECO,            "mage.mana_eco",                0,   0, 3)     /* Frost R2: 1 = no Mana Shield with a healer of ours alive or below 60% mana, 2 = no plain Fire Blast / Ice Lance filler into a target a free enemy healer tops up */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
     X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 65535) /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
     X(LOCK_DEMO_FIX,            "lock.demo_fix",                1,   0, 7)     /* Demo Meta layer: 1 = Shadow Cleave is queued once per swing and the rotation keeps casting (it spammed the queue every tick and starved the spells: world warlock:1 vs warrior:0 18/32), 2, 4 = reserved */ \
