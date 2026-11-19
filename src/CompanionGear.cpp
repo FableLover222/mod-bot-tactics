@@ -120,7 +120,7 @@ namespace
         for (uint8 s = EQUIPMENT_SLOT_START; s < EQUIPMENT_SLOT_END; ++s)
         {
             Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s);
-            if (!it)
+            if (!added)
                 continue;
             Snap const now = Take(it);
             if (now.perm != before[s].perm)
@@ -182,7 +182,7 @@ namespace
                 if (g == st.guids[s])
                     seenBefore = true;
             Item* it = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s);
-            if (!it)
+            if (!added)
                 continue;
             if (!seenBefore)
                 LOG_INFO("module", "[CompanionGear] {} equipped {} in {}", bot->GetName(), it->GetTemplate()->Name1,
@@ -297,8 +297,8 @@ namespace
         Player* bot = FindBot(h, name);
         if (!bot)
             return true;
-        Item* it = bot->AddItem(itemId, 1);
-        if (!it)
+        bool const added = bot->AddItem(itemId, 1);
+        if (!added)
         {
             h->SendSysMessage("item not added");
             return true;
@@ -306,7 +306,7 @@ namespace
         // The same call the "item push result" / trade trigger makes.
         GET_PLAYERBOT_AI(bot)->DoSpecificAction("equip upgrade");
         h->SendSysMessage(Acore::StringFormat("gave {}; equip upgrade run (equipped: {})", itemId,
-                                               it->IsEquipped() ? "yes" : "no"));
+                                               (bot->GetItemByEntry(itemId) && bot->GetItemByEntry(itemId)->IsEquipped()) ? "yes" : "no"));
         return true;
     }
 
