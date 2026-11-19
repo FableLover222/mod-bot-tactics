@@ -305,13 +305,13 @@ namespace BrainImpl
         {
             uint32 aura = tab == 2 ? PT_AURA_RETRI : PT_AURA_DEVOTION;
             bool have = false;
-            for (uint32 a : {PT_AURA_DEVOTION, PT_AURA_RETRI, PT_AURA_CONC, 32223u})
+            for (uint32 a : std::initializer_list<uint32>{PT_AURA_DEVOTION, PT_AURA_RETRI, PT_AURA_CONC, 32223u})
                 if (FamAura(bot, a, 0, bot->GetGUID()))
                     have = true;
             if (!have && PbCast(c, bot, aura, "prebuff paladin aura"))
                 return true;
             bool seal = false;
-            for (uint32 sl : {PT_SEAL_COMMAND, PT_SEAL_RIGHT, 31801u, 53736u, 20166u, 20165u})
+            for (uint32 sl : std::initializer_list<uint32>{PT_SEAL_COMMAND, PT_SEAL_RIGHT, 31801u, 53736u, 20166u, 20165u})
                 if (uint32 id = Rank(c, sl))
                     if (bot->HasAura(id))
                         seal = true;
@@ -350,7 +350,7 @@ namespace BrainImpl
             case CLASS_HUNTER:
             {
                 bool aspect = false;
-                for (uint32 a : {H_DRAGONHAWK, H_HAWK, H_VIPER})
+                for (uint32 a : std::initializer_list<uint32>{H_DRAGONHAWK, H_HAWK, H_VIPER})
                     if (FamAura(bot, a))
                         aspect = true;
                 if (!aspect && (PbCast(c, bot, H_DRAGONHAWK, "prebuff aspect of the dragonhawk") || PbCast(c, bot, H_HAWK, "prebuff aspect of the hawk")))
