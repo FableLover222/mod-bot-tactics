@@ -116,9 +116,6 @@ namespace
         sRandomPlayerbotMgr.SetValue(bot, "level", 80);
         PlayerbotFactory factory(bot, 80);
         factory.Randomize(false);
-        sRandomPlayerbotMgr.ScheduleRandomize(
-            bot->GetGUID().GetCounter(),
-            urand(sPlayerbotAIConfig.MinRandomBotRandomizeTime, sPlayerbotAIConfig.MaxRandomBotRandomizeTime));
         botAI->Reset(true);
         if (bot->GetGroup())
             botAI->LeaveOrDisbandGroup();
