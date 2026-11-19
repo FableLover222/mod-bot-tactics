@@ -13,6 +13,7 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Creature.h"
+#include "Log.h"
 #include "CreatureAI.h"
 #include "Map.h"
 #include "MapMgr.h"
@@ -26,6 +27,12 @@ namespace
     constexpr uint32 RD_VYRAGOSA = 32630;
     constexpr uint32 RD_PROTO = 32491;
     constexpr int32 RD_ACTION_REVEAL = 1;   // ACTION_TLPD_REVEAL in zone_storm_peaks.cpp
+
+    // Pending reveal: set when "reveal" finds no drake (grid not loaded after a restart); a 5 s re-scan reveals the
+    // hidden drake as soon as one exists, for up to 24 h.
+    bool g_pending = false;
+    time_t g_pendingSince = 0;
+    uint32 g_pendingTimer = 0;
 
     // Hidden = still in the core script's ArmHiddenState (SetImmuneToAll(true)); revealed ones are not immune.
     void Scan(Creature*& hidden, bool& flying)
@@ -60,7 +67,8 @@ namespace
         Creature* hidden;
         bool flying;
         Scan(hidden, flying);
-        handler->SendSysMessage(hidden ? "hidden" : (flying ? "flying" : "none spawned"));
+        handler->SendSysMessage(hidden ? (g_pending ? "hidden (pending reveal)" : "hidden")
+                                  : (flying ? "flying" : (g_pending ? "pending reveal" : "none spawned")));
         return true;
     }
 
@@ -71,11 +79,20 @@ namespace
         Scan(hidden, flying);
         if (!hidden)
         {
-            handler->SendSysMessage(flying ? "flying" : "none spawned");
+            if (flying)
+            {
+                handler->SendSysMessage("flying");
+                return true;
+            }
+            g_pending = true;
+            g_pendingSince = time(nullptr);
+            g_pendingTimer = 0;
+            handler->SendSysMessage("pending reveal");
             return true;
         }
         if (hidden->AI())
             hidden->AI()->DoAction(RD_ACTION_REVEAL);
+        g_pending = false;
         handler->SendSysMessage("revealed");
         return true;
     }
@@ -88,4 +105,48 @@ ChatCommandTable BotTacticsRareDrakeTable()
         {"reveal", HandleReveal, SEC_ADMINISTRATOR, Console::Yes},
         {"status", HandleStatus, SEC_ADMINISTRATOR, Console::Yes},
     };
+}
+
+namespace
+{
+    class RareDrakePendingWorld : public WorldScript
+    {
+    public:
+        RareDrakePendingWorld() : WorldScript("BotTacticsRareDrakePending", {WORLDHOOK_ON_UPDATE}) {}
+
+        void OnUpdate(uint32 diff) override
+        {
+            if (!g_pending)
+                return;
+            g_pendingTimer += diff;
+            if (g_pendingTimer < 5000)
+                return;
+            g_pendingTimer = 0;
+            if (time(nullptr) - g_pendingSince > 24 * 3600)
+            {
+                g_pending = false;
+                LOG_INFO("module", "[RareDrake] pending reveal expired (24 h)");
+                return;
+            }
+            Creature* hidden;
+            bool flying;
+            Scan(hidden, flying);
+            if (flying && !hidden)
+            {
+                g_pending = false;   // already revealed by someone else
+                return;
+            }
+            if (hidden && hidden->AI())
+            {
+                hidden->AI()->DoAction(RD_ACTION_REVEAL);
+                g_pending = false;
+                LOG_INFO("module", "[RareDrake] pending reveal done: drake revealed");
+            }
+        }
+    };
+}
+
+void AddSC_bot_tactics_raredrake()
+{
+    new RareDrakePendingWorld();
 }

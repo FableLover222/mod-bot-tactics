@@ -1394,3 +1394,26 @@ BotTactics.CityLife.ChatterPct = 20
 BotTactics.CityLife.TickMs = 1000
 BotTactics.CityLife.LogMinutes = 5
 BotTactics.CityLife.Debug = 0
+
+###################################################################################################
+#    INVITE GEAR
+#
+#    BotTactics.InviteGear.Enable
+#        1 = a random / addclass bot (never the owner's own alt bots) grouped with a real player is
+#        re-geared ONCE (epic, spec-appropriate, enchants + gems, factory autogear) to a random target
+#        item level when the group is in a level-80 heroic 5-man or a T7 raid (Naxxramas, Onyxia,
+#        Obsidian Sanctum, Eye of Eternity, Vault of Archavon). Never above Playerbots.GearMaxItemLevel,
+#        never a downgrade. Remembered in table bt_invitegear. Test: .bt invitegear test <bot> [ilvl]
+#        Default: 1
+BotTactics.InviteGear.Enable = 1
+
+#    BotTactics.InviteGear.Bands
+#        "ilvl:weight,..." weighted roll of the target item level.
+#        Default: "200:60,207:30,213:10"
+BotTactics.InviteGear.Bands = "200:60,207:30,213:10"
+
+#    BotTactics.InviteGear.Redo
+#        A remembered bot is regeared again (to its recorded target) only if its average item level
+#        fell below this.
+#        Default: 195
+BotTactics.InviteGear.Redo = 195
