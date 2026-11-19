@@ -19,6 +19,7 @@ void AddSC_bot_tactics_invitegear();
 void AddSC_bot_tactics_companiongear();
 void AddSC_bot_tactics_raredrake();
 void AddSC_bot_tactics_guild80();
+void AddSC_bot_tactics_pvpmirror();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -39,4 +40,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_companiongear();
     AddSC_bot_tactics_raredrake();
     AddSC_bot_tactics_guild80();
+    AddSC_bot_tactics_pvpmirror();
 }

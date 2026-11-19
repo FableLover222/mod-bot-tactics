@@ -1436,3 +1436,23 @@ BotTactics.CompanionGear.Enable = 1
 #    Default: 1
 BotTactics.Prebuff.Arena = 1
 BotTactics.Prebuff.Bg = 1
+
+###################################################################################################
+# Companion PvP gear mirror (PvpMirror.cpp)
+#
+#    BotTactics.CompanionPvpMirror.Enable
+#        1 = when the owner (real player) has a PvP piece (Savage / Hateful / Deadly Gladiator, or any armor / weapon
+#        with resilience up to MaxItemLevel), each of his alt-bot companions gets the matching piece for its own class /
+#        spec (same slot, same tier), created in its bags. Mirrored pieces form a PvP set that is worn while the
+#        companion is on its PvP talent group (needs PvpLoadout ApplyToAltBots + Trigger.Companion) and swapped back
+#        to the PvE set afterwards. Whisper: pvpgear sync | status. Log: "[PvpMirror]".
+#        GM: .bt pvpmirror test <owner> <bot> | give | swap | reset | status.
+#    BotTactics.CompanionPvpMirror.MinItemLevel / MaxItemLevel   non-Gladiator resilience items count in this range
+#    BotTactics.CompanionPvpMirror.SweepMs (3000), MaxPerSweep (6), MailWhenFull (1), Log (1)
+BotTactics.CompanionPvpMirror.Enable = 0
+BotTactics.CompanionPvpMirror.MinItemLevel = 130
+BotTactics.CompanionPvpMirror.MaxItemLevel = 213
+BotTactics.CompanionPvpMirror.SweepMs = 3000
+BotTactics.CompanionPvpMirror.MaxPerSweep = 6
+BotTactics.CompanionPvpMirror.MailWhenFull = 1
+BotTactics.CompanionPvpMirror.Log = 1

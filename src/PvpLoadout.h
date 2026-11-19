@@ -186,6 +186,14 @@ namespace PvpLoadout
         return v;
     }
 
+    // Gear set swap (PvpMirror.cpp): called inside Switch(), before the talent group changes on the way to PvP and
+    // after it on the way back to PvE. Only bots with a mirrored PvP set do anything.
+    inline std::function<void(Player*, Mode)>& GearSwapHook()
+    {
+        static std::function<void(Player*, Mode)> f;
+        return f;
+    }
+
     inline void Pin(ObjectGuid guid)
     {
         std::lock_guard<std::mutex> g(S().lock);
@@ -473,6 +481,9 @@ namespace PvpLoadout
         else if (bot->GetActiveSpec() == 0)
             return false;
 
+        if (to == Mode::PvP && GearSwapHook())
+            GearSwapHook()(bot, Mode::PvP);
+
         uint64 const t0 = NowMs();
         float const hpPct = bot->GetMaxHealth() ? float(bot->GetHealth()) / float(bot->GetMaxHealth()) : 1.0f;
         Powers const pw = bot->getPowerType();
@@ -505,6 +516,8 @@ namespace PvpLoadout
             }
         }
         FixWeaponAbilities(bot);
+        if (to == Mode::PvE && GearSwapHook())
+            GearSwapHook()(bot, Mode::PvE);
 
         // Off-hand: ActivateSpec moves an off-hand the new group cannot hold to the bags; it goes back on with the
         // group that can.
