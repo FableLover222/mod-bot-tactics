@@ -26,6 +26,7 @@
 #include "Config.h"
 #include "DBCStores.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -698,9 +699,9 @@ namespace
         return true;
     }
 
-    bool HandleMyEnchant(ChatHandler* h, Optional<std::string> a, Optional<std::string> b)
+    // Shared by `.myenchant` (the caller) and `.myenchantas <character> ...` (admin, console-capable: bench tests without a client).
+    bool DoMyEnchant(ChatHandler* h, Player* p, uint32 security, Optional<std::string> a, Optional<std::string> b)
     {
-        Player* p = h->GetSession() ? h->GetSession()->GetPlayer() : nullptr;
         if (!p)
             return false;
         if (!g_enable)
@@ -708,7 +709,7 @@ namespace
             h->SendSysMessage("MyEnchant is switched off (BotTactics.SelfEnchant.Enable = 0).");
             return true;
         }
-        if (uint32(h->GetSession()->GetSecurity()) < g_minSec.load())
+        if (security < g_minSec.load())
         {
             h->SendSysMessage("Not allowed.");
             return true;
@@ -762,6 +763,24 @@ namespace
         return true;
     }
 
+    bool HandleMyEnchant(ChatHandler* h, Optional<std::string> a, Optional<std::string> b)
+    {
+        if (!h->GetSession())
+            return false;
+        return DoMyEnchant(h, h->GetSession()->GetPlayer(), h->GetSession()->GetSecurity(), a, b);
+    }
+
+    bool HandleMyEnchantAs(ChatHandler* h, std::string name, Optional<std::string> a, Optional<std::string> b)
+    {
+        Player* p = ObjectAccessor::FindPlayerByName(name);
+        if (!p)
+        {
+            h->SendSysMessage("character not online");
+            return true;
+        }
+        return DoMyEnchant(h, p, SEC_CONSOLE, a, b);
+    }
+
     class SelfEnchantCommands : public CommandScript
     {
     public:
@@ -770,6 +789,7 @@ namespace
         {
             static ChatCommandTable root = {
                 {"myenchant", HandleMyEnchant, SEC_PLAYER, Console::No},
+                {"myenchantas", HandleMyEnchantAs, SEC_ADMINISTRATOR, Console::Yes},
             };
             return root;
         }
