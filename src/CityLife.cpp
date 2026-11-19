@@ -99,6 +99,10 @@ namespace
         float cx, cy, radius;  // bounding circle for the spawn scan (the zone id decides)
         Side side;
         uint8 minLevel, maxLevel;
+        // Dalaran: its streets are ADT ground of Crystalsong Forest (zone 2817) and only the buildings report zone 4395, so
+        // the zone id alone flips in and out while a bot walks about. innerR > 0: also "in the city" = within innerR yards
+        // of the centre and minZ..maxZ high (the forest floor is far below the floating city).
+        float innerR = 0, minZ = 0, maxZ = 0;
     };
 
     // clang-format off
@@ -112,7 +116,7 @@ namespace
         {"thunderbluff", "Thunder Bluff", 1, 1638, -1250.0f,    70.0f, 400.0f, Side::Horde,    10, 80},
         {"silvermoon",   "Silvermoon",  530, 3487,  9650.0f, -7300.0f, 450.0f, Side::Horde,    10, 80},
         {"shattrath",    "Shattrath",   530, 3703, -1850.0f,  5400.0f, 450.0f, Side::Both,     62, 80},
-        {"dalaran",      "Dalaran",     571, 4395,  5800.0f,   650.0f, 500.0f, Side::Both,     74, 80},
+        {"dalaran",      "Dalaran",     571, 4395,  5800.0f,   650.0f, 500.0f, Side::Both,     74, 80, 330.0f, 520.0f, 780.0f},
     };
     // clang-format on
     constexpr size_t CITY_COUNT = sizeof(CITY_DEFS) / sizeof(CITY_DEFS[0]);
@@ -239,7 +243,7 @@ namespace
     struct OutBot
     {
         ObjectGuid guid;
-        uint32 mapId = 0, zoneId = 0;  // the city it has to leave
+        CityDef const* def = nullptr;  // the city it has to leave
         uint32 sinceMs = 0;
     };
     std::map<ObjectGuid, Origin> g_origin;
@@ -521,7 +525,19 @@ namespace
         return true;
     }
 
-    bool InCity(Player* p, City const& c) { return p->GetMapId() == c.def->mapId && p->GetZoneId() == c.def->zoneId; }
+    bool InCityDef(Player* p, CityDef const& d)
+    {
+        if (p->GetMapId() != d.mapId)
+            return false;
+        if (p->GetZoneId() == d.zoneId)
+            return true;
+        if (d.innerR <= 0.0f)
+            return false;
+        float dx = p->GetPositionX() - d.cx, dy = p->GetPositionY() - d.cy;
+        return dx * dx + dy * dy <= d.innerR * d.innerR && p->GetPositionZ() >= d.minZ && p->GetPositionZ() <= d.maxZ;
+    }
+
+    bool InCity(Player* p, City const& c) { return InCityDef(p, *c.def); }
 
     uint32 NowMs() { return g_clockMs; }
 
@@ -767,14 +783,13 @@ namespace
         return "?";
     }
 
-    void QueueOut(ObjectGuid guid, uint32 mapId, uint32 zoneId)
+    void QueueOut(ObjectGuid guid, CityDef const* def)
     {
         if (g_out.count(guid))
             return;
         OutBot o;
         o.guid = guid;
-        o.mapId = mapId;
-        o.zoneId = zoneId;
+        o.def = def;
         o.sinceMs = NowMs();
         g_out[guid] = o;
         g_cool[guid] = time(nullptr) + 30 * MINUTE;
@@ -819,7 +834,7 @@ namespace
         {
             ++c.releases;
             if (sendBack && b.brought)
-                QueueOut(b.guid, c.def->mapId, c.def->zoneId);
+                QueueOut(b.guid, c.def);
         }
         if (cfg.debug || !teleportOut)
             LOG_INFO("module", "[CityLife] {}: {} released ({}), stayed {} min", c.def->name,
@@ -913,7 +928,7 @@ namespace
                 ++it;
                 continue;
             }
-            if (p->GetMapId() != o.mapId || p->GetZoneId() != o.zoneId)  // already gone
+            if (!InCityDef(p, *o.def))  // already gone
             {
                 it = g_out.erase(it);
                 continue;
@@ -1628,7 +1643,7 @@ public:
         std::vector<Player*> cand;
         for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
         {
-            if (!p || !p->IsInWorld() || p->GetMapId() != def->mapId || p->GetZoneId() != def->zoneId)
+            if (!p || !p->IsInWorld() || !InCityDef(p, *def))
                 continue;
             if (!GET_PLAYERBOT_AI(p) || !sRandomPlayerbotMgr.IsRandomBot(p))
                 continue;  // real players and companions
@@ -1652,7 +1667,7 @@ public:
         {
             if (queued >= excess)
                 break;
-            QueueOut(p->GetGUID(), def->mapId, def->zoneId);
+            QueueOut(p->GetGUID(), def);
             ++queued;
         }
         std::string msg = Acore::StringFormat(
