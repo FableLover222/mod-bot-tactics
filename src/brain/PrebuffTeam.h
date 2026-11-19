@@ -108,6 +108,7 @@ namespace BrainImpl
         if (Cast(c, t, first, what))
         {
             PbNote(c, t, first);
+            LOG_INFO("module", "PREBUFF {} -> {}: {} ({})", c.bot->GetName(), t->GetName(), what, id);
             return true;
         }
         return false;
@@ -365,6 +366,27 @@ namespace BrainImpl
         }
     }
 
+    // gate proof: in the last 1.5 s of the preparation, once per bot, the auras this bot cast on every teammate
+    void PbGateDump(Ctx& c, std::vector<Player*> const& team, int32 msLeft)
+    {
+        if (msLeft > 1500 || !PbAllow(c, c.bot, 0xD2, 1))
+            return;
+        PbNote(c, c.bot, 0xD2);
+        std::string out;
+        for (Player* p : team)
+        {
+            out += p->GetName() + "(" + std::to_string(p->getClass()) + ")[";
+            for (auto const& kv : p->GetAppliedAuras())
+            {
+                Aura const* a = kv.second->GetBase();
+                if (a->GetCasterGUID() == c.bot->GetGUID() && kv.second->IsPositive() && a->GetSpellInfo()->SpellName[0])
+                    out += std::string(a->GetSpellInfo()->SpellName[0]) + ",";
+            }
+            out += "] ";
+        }
+        LOG_INFO("module", "PREBUFF-GATE {} (class {}) msLeft {} cast by me: {}", c.bot->GetName(), c.bot->getClass(), msLeft, out);
+    }
+
     // the preparation tick of one bot; true = the brain cast something (one GCD per tick)
     bool PrebuffTeam(Player* bot, PlayerbotAI* ai, Battleground* bg)
     {
@@ -408,6 +430,7 @@ namespace BrainImpl
                 }
         }
         std::sort(team.begin(), team.end(), [&](Player* a, Player* b) { return (a == bot) < (b == bot); });
+        PbGateDump(c, team, msLeft);
         if (PbClass(c, team, foes, msLeft, partner))
             return true;
         // own buffs (forms, armor, shields, totems...); the timed ones wait for their window
