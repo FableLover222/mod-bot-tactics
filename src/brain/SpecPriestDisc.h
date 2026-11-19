@@ -465,6 +465,29 @@ namespace BrainImpl
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
             return true;
+        // disc.focus (Disc R3): we are the melee's target. Replay parena_20261119_154937 (Disc vs Assassination rogue):
+        // 3 free GCDs in 11 s (PW:S after the trinket, Pain Suppression at 5%, Desperate Prayer), no Psychic Scream.
+        uint32 const fx = uint32(Pm(c, PRM_DISC_FOCUS));
+        bool const focused = fx && onMe && (onMe->GetVictim() == bot || onMe->GetTarget() == bot->GetGUID());
+        bool const justBroke = s.lastBreakMs && c.now - s.lastBreakMs < 2500;
+        // bit 1: Psychic Scream first - ahead of PW:S and without the 0.5 s announce - when we are hurt, it bursts, or we
+        // just spent the trinket (the next stun cannot be broken; the fear is the only thing that stops it)
+        if ((fx & 1u) && focused && Dist(bot, onMe) <= 7.5f && !FearImmune(onMe) && !InBreakableCc(onMe) && !DamageImmune(onMe) &&
+            BtPvp::DrAllows(onMe, Rank(c, P_SCREAM)) &&
+            (Hp(bot) < Pm(c, PRM_DISC_FOCUS_SCREAM_HP) || GuardBurst(onMe) || justBroke) &&
+            (!BtPvp::HasDamageOverTime(onMe) || Hp(bot) < 55.0f || justBroke) && Rank(c, P_SCREAM) && Ready(c, Rank(c, P_SCREAM)))
+        {
+            c.co->ccPending = onMe->GetGUID();
+            c.co->ccPendingMs = c.now;
+            if (Cast(c, bot, P_SCREAM, "focus: psychic scream (melee on us)"))
+                return true;
+        }
+        // bit 4: Pain Suppression on ourselves BEFORE the stun we cannot break (its Kidney Shot / Maim is ready and our
+        // trinket is down) or under its burst cooldown (Cold Blood, Shadow Dance ...), not at 35% after it
+        if ((fx & 4u) && focused && Hp(bot) < Pm(c, PRM_DISC_FOCUS_PS_HP) && !bot->HasAura(P_PAINSUP) && !DamageImmune(bot) &&
+            (GuardBurst(onMe) || (StunFinisherReady(onMe) && !OwnBreakReady(bot))) &&
+            Cast(c, bot, P_PAINSUP, "focus: pain suppression (self, before the stun)"))
+            return true;
         if (uint32 gd = uint32(Pm(c, PRM_DISC_GUARD)) & 11u)
             if (DiscGuard(c, gd))
                 return true;
@@ -527,7 +550,9 @@ namespace BrainImpl
                 }
             // (TX_PI alone: Power Infusion on ourselves - faster, cheaper heals when we are the one dropping, or the
             // damage race in a 1v1 with the target below 60%; audit: Disc PI 0.08 per fight vs old AI 0.85)
-            if ((tb & TX_PI) && !bot->HasAura(10060) &&
+            // (disc.focus bit 4: not while a free melee is on us - the 15 s then run out in its stuns; below, it is cast
+            // right before a Penance on ourselves instead)
+            if ((tb & TX_PI) && !bot->HasAura(10060) && !((fx & 4u) && focused) &&
                 (Hp(bot) < 50.0f || (c.allies.size() == 1 && c.enemies.size() == 1 && Hp(c.enemies[0]) < 60.0f)) &&
                 Cast(c, bot, 10060, "power infusion (self)"))
                 return true;
@@ -566,6 +591,34 @@ namespace BrainImpl
             }
         }
         // v114: Desperate Prayer (instant self heal) and the racial / potion sustain when we are the low one
+        // disc.focus bit 2 (self-heal order while a melee is on us and we are the low one): PW:S, Penance (first bolt
+        // lands on cast), Desperate Prayer from disc.focus_desperate_hp (45 before, and ahead of the shield), Renew,
+        // Inner Focus + Flash Heal when Penance is down and no kick can reach the cast
+        if ((fx & 2u) && focused && low == bot)
+        {
+            float const bh = Hp(bot);
+            if (bh < Pm(c, PRM_DISC_SHIELD_SELF_HP) && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "focus: pw:shield self"))
+                return true;
+            if (bh < Pm(c, PRM_DISC_FOCUS_DESPERATE_HP))
+            {
+                if ((fx & 4u) && (tb & TX_PI) && !bot->HasAura(10060) && bh < 50.0f && Ready(c, Rank(c, P_PENANCE)) &&
+                    Cast(c, bot, 10060, "focus: power infusion (before penance)"))
+                    return true;
+                if (Cast(c, bot, P_PENANCE, "focus: penance self"))
+                    return true;
+                if (Cast(c, bot, P_DESPERATE, "focus: desperate prayer"))
+                    return true;
+            }
+            if (bh < 90.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "focus: renew self"))
+                return true;
+            if (bh < Pm(c, PRM_DISC_FOCUS_DESPERATE_HP) && CastSafe(c, 1600))
+            {
+                if (bh < 45.0f && Rank(c, 14751) && Ready(c, Rank(c, 14751)) && Ready(c, Rank(c, P_FLASH)))
+                    Cast(c, bot, 14751, "focus: inner focus (before flash)");
+                if (Cast(c, bot, P_FLASH, "focus: flash heal self"))
+                    return true;
+            }
+        }
         if (Hp(bot) < Pm(c, PRM_DISC_DESPERATE_HP) && Cast(c, bot, P_DESPERATE, "desperate prayer"))
             return true;
         if (RacialSustain(c, onMe != nullptr || Hp(bot) < 35.0f))

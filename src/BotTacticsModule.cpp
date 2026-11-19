@@ -20,6 +20,8 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "Group.h"
+#include "InstanceSaveMgr.h"
 #include "ScriptMgr.h"
 
 #include "Ai/Class/Dk/DKAiObjectContext.h"
@@ -399,11 +401,56 @@ public:
             {"invitegear", inviteGearTable},
             {"cgear", companionGearTable},
             {"guild80", guild80Table},
+            {"unbind", HandleUnbindGroup, SEC_GAMEMASTER, Console::No},
         };
         static ChatCommandTable root = {
             {"bt", btTable},
         };
         return root;
+    }
+
+    // .bt unbind [mapId] - owner request 2026-11-19: clear the instance/raid lockouts of the caller AND every member of
+    // his group (bots included) in one go, like ".instance unbind all" per character. The bind of the map a member is
+    // standing on is kept (same rule as the core command). Without mapId: all maps, all difficulties.
+    static bool HandleUnbindGroup(ChatHandler* handler, Optional<uint16> mapArg)
+    {
+        Player* me = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!me)
+            return false;
+        uint16 const mapId = mapArg ? *mapArg : 0;
+        std::vector<Player*> members{me};
+        if (Group* group = me->GetGroup())
+            for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
+                if (Player* m = ref->GetSource())
+                    if (m != me && m->IsInWorld())
+                        members.push_back(m);
+        uint32 total = 0, chars = 0;
+        for (Player* m : members)
+        {
+            uint32 const currentMapId = m->GetMapId();
+            uint32 n = 0;
+            for (uint8 i = 0; i < MAX_DIFFICULTY; ++i)
+            {
+                BoundInstancesMap const& binds = sInstanceSaveMgr->PlayerGetBoundInstances(m->GetGUID(), Difficulty(i));
+                for (BoundInstancesMap::const_iterator itr = binds.begin(); itr != binds.end();)
+                {
+                    if (itr->first != currentMapId && (!mapId || mapId == itr->first))
+                    {
+                        sInstanceSaveMgr->PlayerUnbindInstance(m->GetGUID(), itr->first, Difficulty(i), true, m);
+                        itr = binds.begin();
+                        ++n;
+                    }
+                    else
+                        ++itr;
+                }
+            }
+            total += n;
+            if (n)
+                ++chars;
+        }
+        handler->PSendSysMessage("[bt] unbind: {} lockout(s) cleared on {} of {} character(s){}", total, chars,
+            uint32(members.size()), mapId ? (" for map " + std::to_string(mapId)) : std::string(" (all maps)"));
+        return true;
     }
 
     static bool HandlePvp(ChatHandler* handler, std::string onOff)

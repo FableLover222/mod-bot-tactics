@@ -282,7 +282,21 @@ namespace BrainImpl
                 // LOS, gain distance when it is slowed; run to the partner when he is far
                 float d = Dist(bot, onMe);
                 float x, y, z;
-                if (partner && (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
+                // healer.stand_heal (Disc R3): a melee in contact that cannot be outrun (we are snared - Crippling Poison,
+                // Hamstring, Chains of Ice - or it is not slowed) and we are hurt: no pillar walk, stand and cast. Replay
+                // parena_20261119_154937: the Disc "kited pillar to pillar" at 30% speed with the rogue on it at 5% HP.
+                // Kiting stays for a melee that is slowed while we are not, that is 6+ yd away, or while we are healthy.
+                if (Pm(c, PRM_HEALER_STAND_HEAL) > 0.5f && Hp(bot) < Pm(c, PRM_HEALER_STAND_HP) && d < 6.0f &&
+                    (Slowed(bot) || !Slowed(onMe)))
+                {
+                    wantStill = true;
+                    if (s.moving && MovingNow(bot))
+                    {
+                        StopMove(c);
+                        Act(c, "stand and heal (melee cannot be outrun)");
+                    }
+                }
+                else if (partner && (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
                 {
                     if (AwayPoint(c, onMe, 7.0f, partner, x, y, z))
                         MoveTo(c, x, y, z, "kite to partner");
