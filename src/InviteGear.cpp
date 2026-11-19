@@ -283,6 +283,8 @@ namespace
         bool const did = Regear(bot, target, "test", &before, &after);
         if (did)
             Remember(bot, target);
+        LOG_INFO("module", "[InviteGear] test {}: target {} avg ilvl {} -> {}{}", bot->GetName(), target, before, after,
+                 did ? "" : " (unchanged: not below target, dead or in combat)");
         handler->SendSysMessage(Acore::StringFormat("{} (class {}): target {} avg ilvl {} -> {}{}", bot->GetName(),
                                                      uint32(bot->getClass()), target, before, after,
                                                      did ? "" : " (not below target, unchanged)"));
