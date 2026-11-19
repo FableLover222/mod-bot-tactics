@@ -378,6 +378,7 @@ private:
 Acore::ChatCommands::ChatCommandTable BotTacticsRareDrakeTable();   // RareDrake.cpp
 Acore::ChatCommands::ChatCommandTable BotTacticsInviteGearTable();   // InviteGear.cpp
 Acore::ChatCommands::ChatCommandTable BotTacticsCompanionGearTable();   // CompanionGear.cpp
+Acore::ChatCommands::ChatCommandTable BotTacticsGuild80Table();   // GuildLevel80.cpp
 
 class BotTacticsCommand : public CommandScript
 {
@@ -389,6 +390,7 @@ public:
         static ChatCommandTable rareDrakeTable = BotTacticsRareDrakeTable();  // the builder keeps a reference: not a temporary
         static ChatCommandTable inviteGearTable = BotTacticsInviteGearTable();
         static ChatCommandTable companionGearTable = BotTacticsCompanionGearTable();
+        static ChatCommandTable guild80Table = BotTacticsGuild80Table();
         static ChatCommandTable btTable = {
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
@@ -396,6 +398,7 @@ public:
             {"raredrake", rareDrakeTable},
             {"invitegear", inviteGearTable},
             {"cgear", companionGearTable},
+            {"guild80", guild80Table},
         };
         static ChatCommandTable root = {
             {"bt", btTable},
