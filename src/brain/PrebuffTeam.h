@@ -379,7 +379,7 @@ namespace BrainImpl
             for (auto const& kv : p->GetAppliedAuras())
             {
                 Aura const* a = kv.second->GetBase();
-                if (a->GetCasterGUID() == c.bot->GetGUID() && kv.second->IsPositive() && a->GetSpellInfo()->SpellName[0])
+                if (a->GetCasterGUID() == c.bot->GetGUID() && kv.second->IsPositive() && !a->GetSpellInfo()->IsPassive() && a->GetSpellInfo()->SpellName[0])
                     out += std::string(a->GetSpellInfo()->SpellName[0]) + ",";
             }
             out += "] ";
