@@ -1428,6 +1428,15 @@ BotTactics.InviteGear.Redo = 195
 #        Default: 1
 BotTactics.CompanionGear.Enable = 1
 
+###################################################################################################
+# COMPANION RETURN (see src/CompanionReturn.cpp)
+#
+#    BotTactics.CompanionReturn.Enable
+#        A companion (alt bot on the owner's account) that left a battleground or arena is teleported next to its
+#        master ~2 s after the master is back in the open world or a city (alive, out of combat, no instance).
+#        Default: 1
+BotTactics.CompanionReturn.Enable = 1
+
 #    BotTactics.Prebuff.Arena
 #    BotTactics.Prebuff.Bg
 #        Preparation-phase team prebuff (brain/PrebuffTeam.h): in the arena preparation (gates closed, ~60 s) and the

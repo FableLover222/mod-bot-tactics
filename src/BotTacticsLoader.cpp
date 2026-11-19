@@ -17,6 +17,7 @@ void AddSC_bot_tactics_raid_meter();
 void AddSC_bot_tactics_citylife();
 void AddSC_bot_tactics_invitegear();
 void AddSC_bot_tactics_companiongear();
+void AddSC_bot_tactics_companionreturn();
 void AddSC_bot_tactics_raredrake();
 void AddSC_bot_tactics_guild80();
 void AddSC_bot_tactics_pvpmirror();
@@ -38,6 +39,7 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_citylife();
     AddSC_bot_tactics_invitegear();
     AddSC_bot_tactics_companiongear();
+    AddSC_bot_tactics_companionreturn();
     AddSC_bot_tactics_raredrake();
     AddSC_bot_tactics_guild80();
     AddSC_bot_tactics_pvpmirror();
