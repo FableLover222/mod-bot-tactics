@@ -220,7 +220,33 @@ namespace
         uint8 level = 0;
         uint8 cls = 0;
         TeamId team = TEAM_NEUTRAL;
+        bool brought = false;  // teleported in by us (not already standing in the city)
+        uint8 outTicks = 0;    // consecutive ticks outside the city zone
+        uint8 rescues = 0;     // times it was put back at its last good spot
+        bool hasGood = false;
+        uint32 gMap = 0;
+        float gX = 0, gY = 0, gZ = 0;  // last position seen inside the city zone
     };
+
+    // Where a bot we teleported in came from (kept after the release so the cleanup command can send it home).
+    struct Origin
+    {
+        uint32 map = 0;
+        float x = 0, y = 0, z = 0, o = 0;
+        time_t at = 0;
+    };
+    // A bot waiting to be sent out of a city (released while still in it, or picked by the cleanup command).
+    struct OutBot
+    {
+        ObjectGuid guid;
+        uint32 mapId = 0, zoneId = 0;  // the city it has to leave
+        uint32 sinceMs = 0;
+    };
+    std::map<ObjectGuid, Origin> g_origin;
+    std::map<ObjectGuid, OutBot> g_out;
+    uint32 g_outAcc = 0;
+    uint32 g_sentOut = 0;  // sent out of a city by the out queue
+    uint32 g_diagN = 0;
 
     std::map<ObjectGuid, Bot> g_bots;
     std::map<ObjectGuid, time_t> g_cool;  // released bots: not claimed again before
@@ -741,7 +767,22 @@ namespace
         return "?";
     }
 
-    void Release(Bot& b, std::string const& why, bool teleportOut)
+    void QueueOut(ObjectGuid guid, uint32 mapId, uint32 zoneId)
+    {
+        if (g_out.count(guid))
+            return;
+        OutBot o;
+        o.guid = guid;
+        o.mapId = mapId;
+        o.zoneId = zoneId;
+        o.sinceMs = NowMs();
+        g_out[guid] = o;
+        g_cool[guid] = time(nullptr) + 30 * MINUTE;
+    }
+
+    // sendBack: a bot we teleported in is sent out of the city again (to where it came from) instead of being left
+    // standing there on its normal AI - only for reasons that say nothing about the bot being busy elsewhere.
+    void Release(Bot& b, std::string const& why, bool teleportOut, bool sendBack = false)
     {
         SetRemove(b.guid);
         if (BotTactics::GetPvpOverride(b.guid) == 0)
@@ -770,9 +811,16 @@ namespace
             }
         }
         if (teleportOut)
+        {
             ++c.departures;
+            g_origin.erase(b.guid);
+        }
         else
+        {
             ++c.releases;
+            if (sendBack && b.brought)
+                QueueOut(b.guid, c.def->mapId, c.def->zoneId);
+        }
         if (cfg.debug || !teleportOut)
             LOG_INFO("module", "[CityLife] {}: {} released ({}), stayed {} min", c.def->name,
                      p ? p->GetName() : b.guid.ToString(), why, uint32((time(nullptr) - b.claimedAt) / MINUTE));
@@ -798,6 +846,90 @@ namespace
                 r.guilds.insert(p->GetGuildId());
         }
         return r;
+    }
+
+    // Is the bot free to be moved by us (not busy with something else)?
+    bool FreeToSend(Player* p)
+    {
+        PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
+        return ai && p->IsInWorld() && !p->IsBeingTeleported() && !p->IsInFlight() && p->IsAlive() &&
+               !p->IsInCombat() && !p->duel && !p->GetGroup() && !p->GetGroupInvite() && !ai->GetMaster() &&
+               !p->GetTradeData() && !p->InBattleground() && !p->InArena() && !p->InBattlegroundQueue() &&
+               !p->IsUsingLfg() && !p->GetTransport() && BotTactics::GetPvpOverride(p->GetGUID()) <= 0;
+    }
+
+    // Back to where it came from (else playerbots' own teleport for level).
+    void SendOut(Player* p)
+    {
+        Origin const* o = nullptr;
+        auto it = g_origin.find(p->GetGUID());
+        if (it != g_origin.end())
+            o = &it->second;
+        p->GetMotionMaster()->Clear();
+        p->StopMoving();
+        Dismount(p);
+        if (p->GetStandState() != UNIT_STAND_STATE_STAND)
+            p->SetStandState(UNIT_STAND_STATE_STAND);
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p))
+            ai->Reset(true);
+        bool done = false;
+        if (o)
+        {
+            p->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_TELEPORTED | AURA_INTERRUPT_FLAG_CHANGE_MAP);
+            done = p->TeleportTo(o->map, o->x, o->y, o->z + 0.5f, o->o);
+        }
+        if (!done)
+            sRandomPlayerbotMgr.RandomTeleportForLevel(p);
+        g_origin.erase(p->GetGUID());
+        sRandomPlayerbotMgr.ScheduleTeleport(p->GetGUID().GetCounter(),
+                                             urand(sPlayerbotAIConfig.MinRandomBotTeleportInterval,
+                                                   sPlayerbotAIConfig.MaxRandomBotTeleportInterval));
+        ++g_sentOut;
+    }
+
+    // Runs even while city life is off: nobody stays behind. At most 2 bots per second; waits (up to 90 s) until no
+    // real player sees the bot, gives up after 15 min.
+    void ProcessOut(uint32 elapsed)
+    {
+        if (g_out.empty())
+            return;
+        g_outAcc += elapsed;
+        if (g_outAcc < 1000)
+            return;
+        g_outAcc = 0;
+        Reals reals = GetReals();
+        uint32 budget = 2;
+        for (auto it = g_out.begin(); it != g_out.end();)
+        {
+            OutBot& o = it->second;
+            Player* p = ObjectAccessor::FindConnectedPlayer(o.guid);
+            uint32 age = NowMs() - o.sinceMs;
+            if (!p || age > 900000 || g_bots.count(o.guid))
+            {
+                it = g_out.erase(it);
+                continue;
+            }
+            if (!p->IsInWorld() || p->IsBeingTeleported())
+            {
+                ++it;
+                continue;
+            }
+            if (p->GetMapId() != o.mapId || p->GetZoneId() != o.zoneId)  // already gone
+            {
+                it = g_out.erase(it);
+                continue;
+            }
+            if (!budget || !FreeToSend(p) ||
+                (age < 90000 && !Hidden(p->GetMapId(), p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(),
+                                        reals.all, cfg.hiddenYards)))
+            {
+                ++it;
+                continue;
+            }
+            SendOut(p);
+            --budget;
+            it = g_out.erase(it);
+        }
     }
 
     // Random bot nobody else uses (see the file comment).
@@ -845,6 +977,18 @@ namespace
         b.cls = p->getClass();
         b.team = p->GetTeamId();
         b.inPlace = inPlace;
+        b.brought = !inPlace;
+        if (!inPlace)
+        {
+            Origin o;
+            o.map = p->GetMapId();
+            o.x = p->GetPositionX();
+            o.y = p->GetPositionY();
+            o.z = p->GetPositionZ();
+            o.o = p->GetOrientation();
+            o.at = time(nullptr);
+            g_origin[b.guid] = o;
+        }
         b.claimedAt = time(nullptr);
         b.stayUntil = b.claimedAt + time_t(urand(cfg.stayMin, cfg.stayMax)) * MINUTE;
 
@@ -898,6 +1042,7 @@ namespace
             {
                 SetRemove(b.guid);
                 BotTactics::SetPvpOverride(b.guid, -1);
+                g_origin.erase(b.guid);
                 g_cool[b.guid] = time(nullptr) + 10 * MINUTE;
                 return false;
             }
@@ -946,7 +1091,7 @@ namespace
             if (!p)
                 continue;
             PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
-            if (!ai || g_bots.count(p->GetGUID()) || !Claimable(p, ai, reals))
+            if (!ai || g_bots.count(p->GetGUID()) || g_out.count(p->GetGUID()) || !Claimable(p, ai, reals))
                 continue;
             bool placed = false;
             for (size_t i = 0; i < g_cities.size(); ++i)
@@ -1053,7 +1198,7 @@ namespace
         {
             if (b.st == St::Arriving && NowMs() < b.untilMs)
                 return true;
-            Release(b, "teleported away", false);
+            Release(b, "teleported away", false, true);
             return false;
         }
         // someone else's business now
@@ -1080,11 +1225,63 @@ namespace
             why = "trade";
         else if (p->InBattlegroundQueue() || p->InBattleground() || p->IsUsingLfg())
             why = "battleground / LFG";
-        else if (!InCity(p, c) && b.st != St::Arriving)
-            why = "left the city";
         if (!why.empty())
         {
             Release(b, why, false);
+            return false;
+        }
+
+        // Outside the city zone (a fall, a path through the floor, a stale zone id right after a teleport): wait a few
+        // ticks, then put it back at the last spot it stood in the city zone; release (and send it out) only after
+        // that failed twice. Every case is logged with the position so the cause shows in the log.
+        if (b.st == St::Arriving || InCity(p, c))
+        {
+            b.outTicks = 0;
+            if (b.st != St::Arriving)
+            {
+                b.hasGood = true;
+                b.gMap = p->GetMapId();
+                b.gX = p->GetPositionX();
+                b.gY = p->GetPositionY();
+                b.gZ = p->GetPositionZ();
+            }
+        }
+        else
+        {
+            if (b.outTicks < 255)
+                ++b.outTicks;
+            if (b.outTicks == 1 && g_diagN < 400)
+            {
+                ++g_diagN;
+                Poi const* tp = b.poi >= 0 && size_t(b.poi) < c.pois.size() ? &c.pois[b.poi] : nullptr;
+                LOG_INFO("module",
+                         "[CityLife] {}: {} outside the city: map {} zone {} area {} at {:.0f} {:.0f} {:.1f} | state {} "
+                         "target {} ({:.0f} {:.0f} {:.1f}) dist {:.0f} | mounted {} flying {} moving {} falling {} "
+                         "legs {} stuck {} stay {}s",
+                         c.def->name, p->GetName(), p->GetMapId(), p->GetZoneId(), p->GetAreaId(), p->GetPositionX(),
+                         p->GetPositionY(), p->GetPositionZ(), StName(b.st), tp ? POI_NAMES[tp->kind] : "-", b.tx,
+                         b.ty, b.tz, p->GetExactDist(b.tx, b.ty, b.tz), p->IsMounted(), p->IsFlying(),
+                         !p->movespline->Finalized(), p->IsFalling(), uint32(b.legs), uint32(b.stuck),
+                         uint32(time(nullptr) - b.claimedAt));
+            }
+            if (b.outTicks < 3)
+                return true;
+            if (b.hasGood && b.rescues < 2 && b.gMap == p->GetMapId())
+            {
+                ++b.rescues;
+                b.outTicks = 0;
+                Dismount(p);
+                p->GetMotionMaster()->Clear();
+                p->StopMoving();
+                if (p->TeleportTo(b.gMap, b.gX, b.gY, b.gZ + 0.5f, p->GetOrientation()))
+                {
+                    b.st = St::Arriving;
+                    b.untilMs = NowMs() + 15000;
+                    b.poi = -1;
+                    return true;
+                }
+            }
+            Release(b, "left the city", false, true);
             return false;
         }
 
@@ -1097,7 +1294,7 @@ namespace
                 {
                     if (now >= b.untilMs)
                     {
-                        Release(b, "arrival failed", false);
+                        Release(b, "arrival failed", false, true);
                         return false;
                     }
                     return true;
@@ -1199,7 +1396,7 @@ namespace
                 }
                 if (now >= b.untilMs)
                 {
-                    Release(b, "stay over, seen at the exit", false);
+                    Release(b, "stay over, seen at the exit", false, true);
                     return false;
                 }
                 return true;
@@ -1210,7 +1407,7 @@ namespace
     void ReleaseAll(std::string const& why)
     {
         for (auto& [g, b] : g_bots)
-            Release(b, why, false);
+            Release(b, why, false, why != "server shutdown");
         g_bots.clear();
         g_says.clear();
     }
@@ -1253,6 +1450,7 @@ namespace
             LoadConfig();
             ParseCities();
         }
+        ProcessOut(diff);
         if (!g_enabled)
         {
             if (!g_bots.empty())
@@ -1292,6 +1490,8 @@ namespace
             time_t now = time(nullptr);
             for (auto it = g_cool.begin(); it != g_cool.end();)
                 it = it->second <= now ? g_cool.erase(it) : std::next(it);
+            for (auto it = g_origin.begin(); it != g_origin.end();)
+                it = it->second.at + 6 * HOUR < now ? g_origin.erase(it) : std::next(it);
         }
 
         uint32 us = uint32(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
@@ -1354,9 +1554,11 @@ public:
             {"on", HandleOn, SEC_ADMINISTRATOR, Console::Yes},
             {"off", HandleOff, SEC_ADMINISTRATOR, Console::Yes},
             {"spots", HandleSpots, SEC_GAMEMASTER, Console::Yes},
+            {"cleanup", HandleCleanup, SEC_ADMINISTRATOR, Console::Yes},
         };
         static ChatCommandTable root = {
             {"citylife", table},
+            {"bt citylife", table},
         };
         return root;
     }
@@ -1374,6 +1576,7 @@ public:
             handler->SendSysMessage(s);
             LOG_INFO("module", "[CityLife] status {}", s);
         }
+        handler->SendSysMessage(Acore::StringFormat("Out queue: {} waiting, {} sent out so far.", g_out.size(), g_sentOut));
         return true;
     }
 
@@ -1396,6 +1599,69 @@ public:
         ReleaseAll("switched off by command");
         LOG_INFO("module", "[CityLife] switched off by command");
         handler->SendSysMessage("City life OFF (all city bots released).");
+        return true;
+    }
+
+    // .bt citylife cleanup <city> [keep]: one-shot. Sends the random bots standing in the city above `keep` (default:
+    // the configured target; claimed bots count) back to where city life took them from (bots it did not bring:
+    // playerbots' teleport for level), two per second, never a bot that is busy (group, master, combat, BG, ...).
+    static bool HandleCleanup(ChatHandler* handler, std::string city, Optional<uint32> keep)
+    {
+        std::string key = Lower(Trim(city));
+        CityDef const* def = nullptr;
+        for (CityDef const& d : CITY_DEFS)
+            if (key == d.key)
+                def = &d;
+        if (!def)
+        {
+            handler->SendSysMessage("Unknown city. Keys: stormwind ironforge darnassus exodar orgrimmar undercity "
+                                    "thunderbluff silvermoon shattrath dalaran.");
+            return true;
+        }
+        uint32 target = 0;
+        for (City const& c : g_cities)
+            if (c.def == def)
+                target = c.target;
+        if (keep)
+            target = *keep;
+
+        uint32 claimed = 0, leaving = 0, busy = 0;
+        std::vector<Player*> cand;
+        for (auto const& [guid, p] : ObjectAccessor::GetPlayers())
+        {
+            if (!p || !p->IsInWorld() || p->GetMapId() != def->mapId || p->GetZoneId() != def->zoneId)
+                continue;
+            if (!GET_PLAYERBOT_AI(p) || !sRandomPlayerbotMgr.IsRandomBot(p))
+                continue;  // real players and companions
+            if (g_bots.count(p->GetGUID()))
+                ++claimed;
+            else if (g_out.count(p->GetGUID()))
+                ++leaving;
+            else if (FreeToSend(p) && !IsSelfBot(p))
+                cand.push_back(p);
+            else
+                ++busy;
+        }
+        uint32 total = claimed + busy + uint32(cand.size());
+        uint32 excess = total > target ? total - target : 0;
+        // the ones we brought first (they have a known way home), then the rest at random
+        Acore::Containers::RandomShuffle(cand);
+        std::stable_sort(cand.begin(), cand.end(), [](Player* a, Player* b)
+                         { return g_origin.count(a->GetGUID()) > g_origin.count(b->GetGUID()); });
+        uint32 queued = 0;
+        for (Player* p : cand)
+        {
+            if (queued >= excess)
+                break;
+            QueueOut(p->GetGUID(), def->mapId, def->zoneId);
+            ++queued;
+        }
+        std::string msg = Acore::StringFormat(
+            "{}: {} random bots in the city ({} claimed by city life, {} movable, {} busy, {} already leaving), "
+            "keep {} -> sending {} out (two per second, gone in about {} s).",
+            def->name, total + leaving, claimed, cand.size(), busy, leaving, target, queued, queued / 2 + 1);
+        handler->SendSysMessage(msg);
+        LOG_INFO("module", "[CityLife] cleanup {}", msg);
         return true;
     }
 
