@@ -1427,3 +1427,12 @@ BotTactics.InviteGear.Redo = 195
 #        whisper `autoenchant` (or `autoenchant force`) redoes it.
 #        Default: 1
 BotTactics.CompanionGear.Enable = 1
+
+#    BotTactics.Prebuff.Arena
+#    BotTactics.Prebuff.Bg
+#        Preparation-phase team prebuff (brain/PrebuffTeam.h): in the arena preparation (gates closed, ~60 s) and the
+#        battleground preparation every bot buffs the whole team / its group, class-correct (Fortitude, Spirit, Shadow
+#        Protection, Fear Ward, opener shield, Arcane Intellect, Mark of the Wild, blessings, shouts, aspects ...).
+#    Default: 1
+BotTactics.Prebuff.Arena = 1
+BotTactics.Prebuff.Bg = 1

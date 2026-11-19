@@ -52,6 +52,7 @@
 #include "brain/SpecHunterBM.h"
 #include "brain/SpecHunterSurv.h"
 #include "brain/Prebuff.h"
+#include "brain/PrebuffTeam.h"
 #include "brain/Team.h"
 #include "brain/AntiRestealth.h"
 
@@ -406,11 +407,17 @@ namespace BrainImpl
                             opp.push_back(kv.second);
                     LockMatchupPet(bot, opp, false);
                 }
+                // arena preparation: buff the whole team (PrebuffTeam.h)
+                if (bg->GetStatus() == STATUS_WAIT_JOIN && PrebuffTeam(bot, ai, bg))
+                    return true;
                 return false;
             }
         }
         else
         {
+            // battleground preparation: buff the group (PrebuffTeam.h)
+            if (bg && bg->GetStatus() == STATUS_WAIT_JOIN && PrebuffTeam(bot, ai, bg))
+                return true;
             // cheap exits first: this runs for every bot on every AI update
             if (!g_duelOn.load(std::memory_order_relaxed) && !g_worldOn.load(std::memory_order_relaxed) &&
                 !g_bgOn.load(std::memory_order_relaxed) && !g_anyOverride.load(std::memory_order_relaxed))
@@ -855,6 +862,8 @@ namespace Brain
         BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", false);
         // the master's commands in a group (party "attack" / skull = the brain's kill target; follow / stay / flee /
         // passive / runaway are played by playerbots as without the brain)
+        BrainImpl::g_prebuffArena = sConfigMgr->GetOption<bool>("BotTactics.Prebuff.Arena", true);
+        BrainImpl::g_prebuffBg = sConfigMgr->GetOption<bool>("BotTactics.Prebuff.Bg", true);
         BrainImpl::g_obey = sConfigMgr->GetOption<bool>("BotTactics.Brain.ObeyMaster", true);
         // tunable numbers (brain/Params.h): built-in defaults + BotTactics.Brain.Params items
         std::string params = sConfigMgr->GetOption<std::string>("BotTactics.Brain.Params", "", false);

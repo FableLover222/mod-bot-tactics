@@ -31,8 +31,11 @@ namespace BrainImpl
     }
 
     // true = a buff went out this tick
-    bool Prebuff(Ctx& c, Player* opp)
+    // msLeft < 0: duel countdown; >= 0: arena / BG preparation, ms until the gates open (timed buffs wait for their window);
+    // esTarget: the partner who gets our Earth Shield
+    bool PrebuffSelf(Ctx& c, Player* opp, int32 msLeft, Unit* esTarget)
     {
+        bool const prep = msLeft >= 0;
         Player* bot = c.bot;
         if (Casting(bot) || bot->IsMounted())
             return false;
@@ -48,14 +51,15 @@ namespace BrainImpl
                     if (Cast(c, bot, armor, "prebuff armor"))
                         return true;
                 }
-                if (PreAura(c, M_BARRIER, "prebuff ice barrier"))
+                bool const late = !prep || msLeft <= 22000;  // Ice Barrier / Mana Shield last 60 s
+                if (late && PreAura(c, M_BARRIER, "prebuff ice barrier"))
                     return true;
                 // (mage.fable_variant MF_PET: the glyphed permanent elemental counts; the countdown Ctx has no param row)
                 bool const permPet = (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_MAGE, tab)[PRM_MAGE_FABLE_VARIANT].load(
                                          std::memory_order_relaxed)) & 1u) != 0;
                 if (tab == 2 && !WaterElemental(bot, permPet) && Cast(c, bot, M_ELEMENTAL, "prebuff water elemental"))
                     return true;
-                if (!bot->HasAuraType(SPELL_AURA_SCHOOL_ABSORB) && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD) &&
+                if (late && !bot->HasAuraType(SPELL_AURA_SCHOOL_ABSORB) && !bot->HasAuraType(SPELL_AURA_MANA_SHIELD) &&
                     Cast(c, bot, 1463, "prebuff mana shield"))
                     return true;
                 return false;
@@ -66,9 +70,9 @@ namespace BrainImpl
                     return true;
                 if (PreAura(c, P_INNERFIRE, "prebuff inner fire"))
                     return true;
-                if (opp && opp->getClass() == CLASS_WARRIOR && PreAura(c, P_FEARWARD, "prebuff fear ward"))
+                if (!prep && opp && opp->getClass() == CLASS_WARRIOR && PreAura(c, P_FEARWARD, "prebuff fear ward"))
                     return true;
-                if (!bot->HasAura(P_WEAKSOUL) && PreAura(c, P_SHIELD, "prebuff pw:shield"))
+                if (!prep && !bot->HasAura(P_WEAKSOUL) && PreAura(c, P_SHIELD, "prebuff pw:shield"))
                     return true;
                 if (tab == 2 && PreAura(c, S_VE, "prebuff vampiric embrace"))
                     return true;
@@ -76,11 +80,16 @@ namespace BrainImpl
             }
             case CLASS_SHAMAN:
             {
-                if (tab == 2 && Rank(c, PB_EARTHSHIELD) && !bot->HasAura(Rank(c, PB_EARTHSHIELD), bot->GetGUID()) &&
-                    Cast(c, bot, PB_EARTHSHIELD, "prebuff earth shield"))
-                    return true;
+                if (tab == 2 && Rank(c, PB_EARTHSHIELD))
+                {
+                    Unit* es = esTarget ? esTarget : bot;
+                    if (!es->HasAura(Rank(c, PB_EARTHSHIELD), bot->GetGUID()) && Cast(c, es, PB_EARTHSHIELD, "prebuff earth shield"))
+                        return true;
+                }
                 if (PreAura(c, PB_WATERSHIELD, "prebuff water shield"))
                     return true;
+                if (prep && msLeft > 15000)  // totems at the gates
+                    return false;
                 if (PreTotem(c, 1, 8071, "prebuff stoneskin totem"))  // earth
                     return true;
                 if (PreTotem(c, 0, tab == 0 && Rank(c, 30706) ? 30706u : 8227u, "prebuff fire totem"))
@@ -137,7 +146,7 @@ namespace BrainImpl
                 // s151: the body imbues Instant Poison for 3 s from ~1.4 s into the countdown, the fight opens with the rogue
                 // still casting (Assa vs Ret: no stealth, no opener, the Ret was on us at 4.4 s). Stealth first, then our own
                 // poison choice (Wound on the main hand, Crippling vs a caster) before the body gets to it.
-                if (!bot->HasStealthAura() && Cast(c, bot, RG_STEALTH, "prebuff stealth"))
+                if ((!prep || msLeft <= 10000) && !bot->HasStealthAura() && Cast(c, bot, RG_STEALTH, "prebuff stealth"))
                     return true;
                 return RoguePoisons(c, opp);
             }
@@ -145,4 +154,6 @@ namespace BrainImpl
                 return false;
         }
     }
+
+    bool Prebuff(Ctx& c, Player* opp) { return PrebuffSelf(c, opp, -1, nullptr); }
 }  // namespace BrainImpl
