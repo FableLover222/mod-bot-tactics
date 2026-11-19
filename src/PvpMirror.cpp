@@ -385,7 +385,7 @@ namespace
         if (!it)
             return true;
         ItemPosCountVec dest;
-        if (bot->CanStoreItem(NULL_SLOT, dest, it, false) != EQUIP_ERR_OK)
+        if (bot->CanStoreItem(NULL_SLOT, NULL_SLOT, dest, it, false) != EQUIP_ERR_OK)
             return false;
         bot->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
         bot->StoreItem(dest, it, true);
@@ -522,7 +522,7 @@ namespace
     Item* Create(Player* bot, BotSet& s, uint32 entry, bool& mailed, std::string const& why)
     {
         ItemPosCountVec dest;
-        if (bot->CanStoreNewItem(NULL_SLOT, dest, entry, 1) == EQUIP_ERR_OK)
+        if (bot->CanStoreNewItem(NULL_SLOT, NULL_SLOT, dest, entry, 1) == EQUIP_ERR_OK)
         {
             Item* it = bot->StoreNewItem(dest, entry, true, Item::GenerateItemRandomPropertyId(entry));
             if (it)
