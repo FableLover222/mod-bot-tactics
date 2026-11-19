@@ -137,6 +137,8 @@ namespace
             *before = cur;
         if (after)
             *after = cur;
+        if (!bot->IsAlive() || bot->IsInCombat())
+            return false;
         if (cur + 2 >= target)
             return false;
         struct Old { uint8 slot; uint32 entry; int32 prop; };
@@ -173,6 +175,8 @@ namespace
             }
             now = AvgIlvl(bot);
             tag = "kept old set (no gain)";
+            if (now < cur)
+                LOG_WARN("module", "[InviteGear] {} restore incomplete ({} -> {})", bot->GetName(), cur, now);
         }
         if (after)
             *after = now;
