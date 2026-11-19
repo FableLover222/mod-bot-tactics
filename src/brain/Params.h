@@ -35,6 +35,8 @@
     X(CORE_POTION_HP_ANY,       "core.potion_hp_any",          25,   0, 100)   /* heal item always */ \
     X(CORE_NAARU_HP,            "core.naaru_hp",               65,   0, 100) \
     X(CORE_STONEFORM_HP,        "core.stoneform_hp",           60,   0, 100) \
+    X(CORE_TRINKET_CHAIN,       "core.trinket_chain",           0,   0, 3)     /* Disc R3 bits: 1 healers, 2 everyone - stun chains (Core.h BreakCc): hold the trinket in an opener stun (Cheap Shot / Pounce) while its caster's finisher stun (Kidney Shot / Maim) is ready, above trinket_chain_hp with a free partner; break a Kidney Shot / Maim or a stun from a bursting enemy below 85% */ \
+    X(CORE_TRINKET_CHAIN_HP,    "core.trinket_chain_hp",       40,   0, 100)   /* ... the opener stun is broken below this HP after all */ \
     X(CORE_NO_TRINKET_SAP,      "core.no_trinket_sap",          1,   0, 1)     /* hotfix 2026-11-18: never trinket / native-break a Sap, wait it out */ \
     X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
     X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
@@ -69,6 +71,8 @@
     /* healer role layer (RoleHealer.h) */ \
     X(HEALER_KITE_HP_DUEL,      "healer.kite_hp_duel",         75,   0, 100)   /* kite a slowed melee below this */ \
     X(HEALER_KITE_HP_WORLD,     "healer.kite_hp_world",        50,   0, 100) \
+    X(HEALER_STAND_HEAL,        "healer.stand_heal",            0,   0, 1)     /* Disc R3: SelfSurvive - no kiting of a melee in contact that cannot be outrun (we are snared, or it is not slowed): stand and cast below healer.stand_hp */ \
+    X(HEALER_STAND_HP,          "healer.stand_hp",             80,   0, 101)   /* ... below this own HP (above it the pillar walk stays) */ \
     X(HEALER_CASTER_MOVE_HP,    "healer.caster_move_hp",       70,   0, 100) \
     X(HEALER_DMG_MANA,          "healer.dmg_mana",             30,   0, 100)   /* mana% kept for heals before damage */ \
     X(HEALER_DMG_SAFE_HP,       "healer.dmg_safe_hp",          60,   0, 100)   /* lowest ally HP for damage */ \
@@ -207,6 +211,10 @@
     X(DISC_REGEN_MANA,          "disc.regen_mana",             50,   0, 100)   /* ... below this own mana % */ \
     X(DISC_REGEN_SAFE_HP,       "disc.regen_safe_hp",          75,   0, 100)   /* ... every ally at or above this HP to start */ \
     X(DISC_REGEN_ABORT_HP,      "disc.regen_abort_hp",         55,   0, 100)   /* ... an ally below this HP ends the Hymn / the drink */ \
+    X(DISC_FOCUS,               "disc.focus",                   0,   0, 7)     /* Disc R3 bits (a melee is on us): 1 Psychic Scream first (ahead of PW:S, no announce delay) below focus_scream_hp / under its burst / right after our trinket, 2 self-heal order: PW:S, Penance, Desperate Prayer below focus_desperate_hp, Renew, Inner Focus + Flash Heal, 4 Pain Suppression on ourselves below focus_ps_hp before the next stun (its finisher stun ready and our trinket down, or its burst cooldown), Power Infusion on ourselves only right before a Penance */ \
+    X(DISC_FOCUS_SCREAM_HP,     "disc.focus_scream_hp",        75,   0, 101)   /* ... bit 1 */ \
+    X(DISC_FOCUS_DESPERATE_HP,  "disc.focus_desperate_hp",     60,   0, 100)   /* ... bit 2 */ \
+    X(DISC_FOCUS_PS_HP,         "disc.focus_ps_hp",            55,   0, 100)   /* ... bit 4 */ \
     X(BG_FOCUS,                 "bg.focus",                     0,   0, 3)     /* BG R1: objective-aware focus in battlegrounds (Core.h BgFocusTarget); team mask 1 Alliance side, 2 Horde side, 3 both */ \
     X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)    /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
     X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \

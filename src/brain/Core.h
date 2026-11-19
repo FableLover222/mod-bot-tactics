@@ -196,6 +196,7 @@ namespace BrainImpl
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;
+        uint32 lastBreakMs = 0;      // Disc R3: last PvP trinket / Every Man for Himself use
         // warrior anti-stealth AoE (RoleMelee WarriorAntiStealth): the disappearance being answered (enemy + the ms it
         // was last seen), tries spent on it, time of the last try
         uint64 asKey = 0;
@@ -920,12 +921,14 @@ namespace BrainImpl
         if (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) && bot->CastSpell(bot, EMFH, false) == SPELL_CAST_OK)
         {
             Act(c, std::string("every man for himself (") + why + ")");
+            c.s->lastBreakMs = c.now;
             return true;
         }
         Item* it = MedallionReady(bot);
         if (it && bot->CastSpell(bot, PVP_TRINKET, false, it) == SPELL_CAST_OK)
         {
             Act(c, std::string("pvp trinket (") + why + ")");
+            c.s->lastBreakMs = c.now;
             return true;
         }
         return false;
@@ -933,6 +936,24 @@ namespace BrainImpl
 
     bool EnemyTrinketUp(Player* e);
     bool GuardBurst(Unit* e);  // SpecPriestDisc.h
+    uint32 SeenCdLeft(Player* e, uint32 spell);
+
+    // Disc R3: the enemy's finisher stun is ready by what we saw (rogue Kidney Shot, feral Maim) - the stun that
+    // follows its opener stun (Cheap Shot / Pounce)
+    bool StunFinisherReady(Player* e)
+    {
+        if (e->getClass() == CLASS_ROGUE)
+            return (e->HasSpell(408) || e->HasSpell(8643)) && SeenCdLeft(e, 408) == 0;
+        if (e->getClass() == CLASS_DRUID)
+            return e->HasSpell(22570) || e->HasSpell(49802);
+        return false;
+    }
+
+    // Disc R3: our own PvP trinket / Every Man for Himself is ready
+    bool OwnBreakReady(Player* bot)
+    {
+        return MedallionReady(bot) != nullptr || (bot->HasSpell(EMFH) && !bot->HasSpellCooldown(EMFH) && !bot->HasSpellCooldown(PVP_TRINKET));
+    }
 
     // disc.guard: an enemy DPS is on ally a (its victim, or its target within reach) while a is hard-CC'd (>= 1.5 s
     // left: 1) or the attacker has a burst cooldown running (2); 0 = no danger. Immune / walled allies: 0.
@@ -987,7 +1008,40 @@ namespace BrainImpl
         if (!partnerLow && c.partner && c.partner != bot && bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 &&
             (uint32(Pm(c, PRM_DISC_GUARD)) & 4u) && Hp(c.partner) < Pm(c, PRM_DISC_GUARD_PS_HP) + 5.0f && DiscAllyDanger(c, c.partner))
             partnerLow = guardBreak = true;
-        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow ||
+        // core.trinket_chain (Disc R3, stun chains). Replay parena_20261119_154937: the Disc broke the rogue's Cheap Shot
+        // (2.8 s left) and sat the 5 s Kidney Shot 1.2 s later with nothing left. Opener stun (Cheap Shot / Pounce) from
+        // an enemy whose finisher stun is ready: hold above core.trinket_chain_hp while the partner is free and the
+        // attacker has no burst cooldown up; a Kidney Shot / Maim or a stun from a bursting enemy is broken below 85%.
+        char const* chainWhy = nullptr;
+        uint32 const chainBits = uint32(Pm(c, PRM_CORE_TRINKET_CHAIN));
+        if ((chainBits & 2u) || ((chainBits & 1u) && IsHealerP(bot)))
+        {
+            Player* opener = nullptr;
+            bool finisher = false, burstStun = false;
+            for (AuraEffect const* ae : bot->GetAuraEffectsByType(SPELL_AURA_MOD_STUN))
+            {
+                Unit* cu = ae->GetCaster();
+                Player* cp = cu ? cu->ToPlayer() : nullptr;
+                if (!cp || !cp->IsAlive() || !bot->IsHostileTo(cp))
+                    continue;
+                uint32 first = sSpellMgr->GetFirstSpellInChain(ae->GetId());
+                if (first == 408 || first == 22570)
+                    finisher = true;
+                else if ((first == 1833 || first == 9005) && StunFinisherReady(cp) && !Controlled(cp) && Dist(cp, bot) < 10.0f)
+                    opener = cp;
+                if (GuardBurst(cp) && !Controlled(cp))
+                    burstStun = true;
+            }
+            bool partnerFree = c.partner && c.partner != bot && c.partner->IsAlive() && !Controlled(c.partner);
+            if (opener && !finisher && !burstStun && on < 2 && !partnerLow && partnerFree && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_CHAIN_HP))
+            {
+                Act(c, "hold trinket (stun chain: finisher stun ready)");
+                return false;
+            }
+            if (on >= 1 && Hp(bot) < 85.0f)
+                chainWhy = burstStun ? "stun chain: burst stun" : (finisher ? "stun chain: finisher stun" : nullptr);
+        }
+        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow || chainWhy ||
                        left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
         if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2 && !guardBreak))
             return false;
@@ -1017,7 +1071,7 @@ namespace BrainImpl
                 return false;
             }
         }
-        return UseMedallion(c, guardBreak ? "guard: partner in danger" : "cc");
+        return UseMedallion(c, guardBreak ? "guard: partner in danger" : (chainWhy ? chainWhy : "cc"));
     }
 
     // Racial heals / defensives and healing consumables (v106: the brain used none - bench v106 duels: the old Arms
