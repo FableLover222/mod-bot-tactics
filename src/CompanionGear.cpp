@@ -20,6 +20,7 @@
 #include "BotTactics.h"
 
 #include "Chat.h"
+#include "CharacterCache.h"
 #include "CommandScript.h"
 #include "Config.h"
 #include "DBCStores.h"
@@ -321,6 +322,19 @@ namespace
         return true;
     }
 
+    bool HandleLogin(ChatHandler* h, std::string name)
+    {
+        ObjectGuid const g = sCharacterCache->GetCharacterGuidByName(name);
+        if (!g)
+        {
+            h->SendSysMessage("no such character");
+            return true;
+        }
+        sRandomPlayerbotMgr.AddPlayerBot(g, 0);
+        h->SendSysMessage("login queued (no master)");
+        return true;
+    }
+
     bool HandleStatus(ChatHandler* h)
     {
         std::lock_guard<std::mutex> l(g_mutex);
@@ -337,6 +351,7 @@ ChatCommandTable BotTacticsCompanionGearTable()
         {"strip", HandleStrip, SEC_ADMINISTRATOR, Console::Yes},
         {"give", HandleGive, SEC_ADMINISTRATOR, Console::Yes},
         {"pass", HandlePass, SEC_ADMINISTRATOR, Console::Yes},
+        {"login", HandleLogin, SEC_ADMINISTRATOR, Console::Yes},
         {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
     };
 }
