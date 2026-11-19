@@ -1478,3 +1478,37 @@ BotTactics.CompanionPvpMirror.Log = 1
 #        Default: 0
 BotTactics.SelfEnchant.Enable = 1
 BotTactics.SelfEnchant.MinSecurity = 0
+
+###################################################################################################
+# SMOOTH MOVE + MOVE TRACE (see src/MoveTrace.cpp, playerbots Util/ServerFacade.cpp)
+#
+#    BotTactics.SmoothMove.Enable
+#        No MSG_MOVE_HEARTBEAT (facing / flag refresh) for a bot while its movement spline runs. Such a
+#        heartbeat replaces the spline on every client with "stand here, run along my facing": a bot that
+#        casts an instant at an enemy while kiting away runs TOWARD the enemy on the clients until the next
+#        spline packet, then snaps back ("teleports"). Server-side facing for the cast is still set.
+#        Default: 0
+#
+#    BotTactics.MoveTrace.Enable
+#        Diagnostic: log to <LogsDir>/MoveTrace.log what one observer's client is told about bots' movement
+#        (spline / heartbeat packets, the snap each packet causes on the client, call stacks of heartbeats).
+#        Default: 0
+#
+#    BotTactics.MoveTrace.Observer
+#        Comma-separated character names whose received packets are traced ("" = every real client).
+#        Default: ""
+#
+#    BotTactics.MoveTrace.MinSnap
+#        Snaps of at least this many yards are logged as SNAP lines.
+#        Default: 1.0
+#
+#    BotTactics.MoveTrace.Stacks
+#        Log the call stack of heartbeats about moving bots (Windows, needs worldserver.pdb).
+#        Default: 1
+###################################################################################################
+
+BotTactics.SmoothMove.Enable = 0
+BotTactics.MoveTrace.Enable = 0
+BotTactics.MoveTrace.Observer = ""
+BotTactics.MoveTrace.MinSnap = 1.0
+BotTactics.MoveTrace.Stacks = 1

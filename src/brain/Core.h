@@ -32,6 +32,7 @@
 #include "Player.h"
 #include "PlayerbotAI.h"
 #include "Playerbots.h"
+#include "ServerFacade.h"
 #include "SharedDefines.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -587,8 +588,8 @@ namespace BrainImpl
         if (!t || t == bot)
             return;
         bot->SetOrientation(bot->GetAngle(t));
-        if (!bot->IsRooted())
-            bot->SendMovementFlagUpdate(true);
+        // no heartbeat while a spline runs when BotTactics.SmoothMove.Enable (it snaps the bot on the clients)
+        ServerFacade::instance().SendFacingHeartbeat(bot, true);
     }
 
     bool PointOk(Player* bot, float x, float y, float& z);
