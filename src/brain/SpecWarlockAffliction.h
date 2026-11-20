@@ -530,7 +530,10 @@ namespace BrainImpl
             GameObject* circle = bot->GetGameObject(dcs);
             tpNow = circle && circle->GetDistance(onMe) >= 12.0f && (tpNow || hp < 60.0f || !AffGapSoon(onMe, 4000));
         }
-        if (onMe && bot->HasAura(LA_DCIRCLE) && tpNow && Dist(bot, onMe) <= 6.0f &&
+        // never teleport to a circle we stand on (or next to): it must exist and be 10+ yd away
+        GameObject* tpCircle = bot->GetGameObject(dcs);
+        bool const circleFar = tpCircle && bot->GetDistance(tpCircle) >= 10.0f;
+        if (onMe && circleFar && bot->HasAura(LA_DCIRCLE) && tpNow && Dist(bot, onMe) <= 6.0f &&
             Cast(c, bot, L_DCTP, "demonic circle: teleport", true))
         {
             c.s->kiteUntil = c.now + 1500;
