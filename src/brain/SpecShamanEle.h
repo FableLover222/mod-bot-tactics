@@ -15,7 +15,8 @@ namespace BrainImpl
         E_SHEAR = 57994, E_THUNDER = 51490, E_GROUNDING = 8177, E_PURGE = 370, E_HEX = 51514, E_EARTHBIND = 2484,
         E_TREMOR = 8143, E_EM = 16166, E_WATERSHIELD = 52127, E_HW = 331, E_LHW = 8004, E_NS = 16188,
         E_CLEANSE = 51886, E_FIREELE = 2894, E_RIPTIDE = 61295, E_EARTHSHIELD = 974, E_CHAINHEAL = 1064,
-        E_MANATIDE = 16190, E_TIDALFORCE = 55198, E_STONECLAW = 5730, E_BLOODLUST = 2825, E_HEROISM = 32182
+        E_MANATIDE = 16190, E_TIDALFORCE = 55198, E_STONECLAW = 5730, E_BLOODLUST = 2825, E_HEROISM = 32182,
+        E_CURETOX = 526, E_CLEANSETOTEM = 8170
     };
 
     Kit MakeEleKit()
@@ -39,6 +40,7 @@ namespace BrainImpl
         uint32 shieldMs = 0;  // last Water / Earth Shield cast (a melee strips the charges in seconds)
         uint32 selfHealMs = 0;
         uint32 cleanseMs = 0;
+        uint32 cleanseTotemMs = 0;  // last Cleansing Totem (shaman.cure bit 2)
     };
     std::mutex g_shamLock;
     std::unordered_map<uint64, ShamMem> g_sham;
@@ -111,6 +113,46 @@ namespace BrainImpl
                     return true;
                 }
             }
+        // shaman.cure (FABLE_SHAMAN_R1.md): the loop above needs Cleanse Spirit, a Restoration talent - an Elemental
+        // never removed a poison (vs Assassination 10 of 64 duels won, Crippling Poison on it the whole duel, 0 cures).
+        // Bit 2: Cleansing Totem (8170: one poison and one disease off every party member within 30 yd every 3 s) while a
+        // teammate carries one, at most every 20 s (a kite walks out of its range). Bit 1: Cure Toxins (526) when Cleanse
+        // Spirit is not known: a CC poison / disease on a teammate at once, another one on ourselves at most every 10 s.
+        uint32 const cureBits = uint32(Pm(c, PRM_SHAMAN_CURE));
+        if (cureBits)
+        {
+            bool const knowsCleanse = Rank(c, E_CLEANSE) != 0;
+            Player* toxOn = nullptr;
+            Player* cureOn = nullptr;
+            for (Player* a : c.allies)
+            {
+                if (Dist(bot, a) > 30.0f)
+                    continue;
+                for (auto const& kv : a->GetAppliedAuras())
+                {
+                    if (kv.second->IsPositive())
+                        continue;
+                    SpellInfo const* tsi = kv.second->GetBase()->GetSpellInfo();
+                    if (tsi->Dispel != DISPEL_POISON && tsi->Dispel != DISPEL_DISEASE)
+                        continue;
+                    if (!toxOn)
+                        toxOn = a;
+                    if (!cureOn && (BtPvp::IsCcSpell(tsi) || (anyCleanse && a == bot)))
+                        cureOn = a;
+                }
+            }
+            if ((cureBits & 2u) && toxOn && mana > 15.0f && c.now - sm.cleanseTotemMs > 20000 &&
+                !TotemNear(c, E_CLEANSETOTEM, 30.0f) && Cast(c, bot, E_CLEANSETOTEM, "cleansing totem"))
+            {
+                sm.cleanseTotemMs = c.now;
+                return true;
+            }
+            if ((cureBits & 1u) && !knowsCleanse && cureOn && Los(bot, cureOn) && Cast(c, cureOn, E_CURETOX, "cure toxins"))
+            {
+                sm.cleanseMs = c.now;
+                return true;
+            }
+        }
         // Purge enemy buffs (freedom / protection / heals / mana)
         if (mana > 20.0f && !onMe && c.now - sm.purgeMs > 6000)
             for (Player* e : c.enemies)
