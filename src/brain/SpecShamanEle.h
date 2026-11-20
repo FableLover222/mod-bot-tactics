@@ -212,11 +212,27 @@ namespace BrainImpl
         }
         if (ShamanUtility(c, onMe, mana, false))
             return true;
+        // shaman.fire_elemental: Fire Elemental Totem once the fight is on and an enemy is close enough for it to reach
+        // (the Elemental brain had no line for it: 0.1-0.5 per duel, all from the old AI). Not next to a breakable CC of
+        // ours (its Fire Nova breaks it).
+        if (Pm(c, PRM_SHAMAN_ELE_FIRE_ELE) > 0.5f && tgt && mana > 25.0f && (attacked || Hp(tgt) < 85.0f) &&
+            !InBreakableCc(tgt) && !OurCcNear(c, 20.0f))
+        {
+            bool close = false;
+            for (Player* e : c.enemies)
+                if (Dist(bot, e) < 15.0f && !DamageImmune(e))
+                    close = true;
+            if (close && Cast(c, bot, E_FIREELE, "fire elemental totem"))
+                return true;
+        }
         // Hex: team fight kill window (the healer / the other enemy); duel: a reset when low and tools are down
         if (c.now - sm.hexMs > 2000 && MageCastOk(c, CastMsOf(c, E_HEX)))
         {
             Player* hexT = nullptr;
-            if (c.enemies.size() >= 2 && tgt && Hp(tgt) < 50.0f)
+            // shaman.team_hex: the free enemy healer / off-target is hexed whenever Hex is ready and the cast is safe,
+            // not only in the kill window (a healed target rarely drops below 50% first: FABLE_SHAMAN_R1.md)
+            bool const teamHex = Pm(c, PRM_SHAMAN_TEAM_HEX) > 0.5f;
+            if (c.enemies.size() >= 2 && tgt && (Hp(tgt) < 50.0f || teamHex))
             {
                 for (Player* e : c.enemies)
                     if (e != tgt && (IsHealerP(e) || !hexT))
