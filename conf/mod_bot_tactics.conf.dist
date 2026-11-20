@@ -1487,7 +1487,7 @@ BotTactics.SelfEnchant.MinSecurity = 0
 #        heartbeat replaces the spline on every client with "stand here, run along my facing": a bot that
 #        casts an instant at an enemy while kiting away runs TOWARD the enemy on the clients until the next
 #        spline packet, then snaps back ("teleports"). Server-side facing for the cast is still set.
-#        Default: 0
+#        Default: 1 (on since live21, 2026-11-20)
 #
 #    BotTactics.MoveTrace.Enable
 #        Diagnostic: log to <LogsDir>/MoveTrace.log what one observer's client is told about bots' movement
@@ -1507,7 +1507,7 @@ BotTactics.SelfEnchant.MinSecurity = 0
 #        Default: 1
 ###################################################################################################
 
-BotTactics.SmoothMove.Enable = 0
+BotTactics.SmoothMove.Enable = 1
 BotTactics.MoveTrace.Enable = 0
 BotTactics.MoveTrace.Observer = ""
 BotTactics.MoveTrace.MinSnap = 1.0

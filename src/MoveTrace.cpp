@@ -490,7 +490,7 @@ namespace
                     g_observers.insert(item);
             }
             g_views.clear();
-            ServerFacade::smoothMove = sConfigMgr->GetOption<bool>("BotTactics.SmoothMove.Enable", false, false);
+            ServerFacade::smoothMove = sConfigMgr->GetOption<bool>("BotTactics.SmoothMove.Enable", true, false);
             if (g_enable)
                 LOG_INFO("module", "mod-bot-tactics: MoveTrace on ({} observer names)", g_observers.size());
             LOG_INFO("module", "mod-bot-tactics: SmoothMove {}", ServerFacade::smoothMove ? "on" : "off");
