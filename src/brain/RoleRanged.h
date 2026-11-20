@@ -556,7 +556,10 @@ namespace BrainImpl
         // a mage has none. Snared by Crippling Poison the step-out took 4 of the 5 stun seconds (one Ice Lance came of it).
         bool const mageStunWin = bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_FABLE_VARIANT)) & 16u) != 0 &&
                                  tgt->getClass() != CLASS_DRUID && tgt->HasAuraType(SPELL_AURA_MOD_STUN) && HardCcLeft(tgt) > 1500;
-        if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin)
+        // shaman.no_deadzone: a shaman has no minimum range. Elemental vs Holy paladin stepped "out of dead zone" for the
+        // whole duel (16 of 16 lost, 290 s average, 465 step samples and 0.9 Flame Shocks per duel: FABLE_SHAMAN_R1.md)
+        bool const shamNoDz = bot->getClass() == CLASS_SHAMAN && Pm(c, PRM_SHAMAN_NO_DEADZONE) > 0.5f;
+        if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin && !shamNoDz)
         {
             // target is a non-melee too close for the ranged attack: step out
             float x, y, z;

@@ -120,6 +120,11 @@
     /* unused-abilities audit 2026-11-17 (UNUSED_ABILITIES.md): 1 = cast it, 0 = the behaviour before (off until A/B) */ \
     X(ARCANE_POM,               "arcane.pom",                   0,   0, 1)     /* Presence of Mind -> instant Arcane Blast */ \
     X(ENH_FIRE_ELE,             "enh.fire_elemental",           0,   0, 1)     /* Fire Elemental Totem as burst */ \
+    /* Shaman R1 (FABLE_SHAMAN_R1.md), all off until A/B */ \
+    X(SHAMAN_NO_DEADZONE,       "shaman.no_deadzone",           0,   0, 1)     /* Shaman R1: no "out of dead zone" step for a shaman (it has no minimum range): a non-melee enemy glued to us (Holy paladin) is fought standing */ \
+    X(SHAMAN_CURE,              "shaman.cure",                  0,   0, 3)     /* Shaman R1 bits: 1 Cure Toxins when Cleanse Spirit is not known (Elemental): a CC poison / disease on a teammate at once, any other one on ourselves at most every 10 s, 2 Cleansing Totem while a poison or disease sits on a teammate within 30 yd */ \
+    X(SHAMAN_ELE_FIRE_ELE,      "shaman.fire_elemental",        0,   0, 1)     /* Shaman R1: Elemental drops Fire Elemental Totem once the fight is on (target below 85% or we are attacked), never next to a breakable CC of ours */ \
+    X(SHAMAN_TEAM_HEX,          "shaman.team_hex",              0,   0, 1)     /* Shaman R1, team fights: Hex the free enemy healer (else the free off-target) at any time when the cast is safe, not only while the kill target is below 50% */ \
     X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 65535) /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
