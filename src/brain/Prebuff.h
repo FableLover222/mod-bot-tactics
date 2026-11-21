@@ -111,6 +111,11 @@ namespace BrainImpl
                 float mana = ManaPct(bot);
                 if (mana < 90.0f && Hp(bot) > 80.0f && Cast(c, bot, L_LIFETAP, "prebuff life tap"))
                     return true;
+                // warlock.r1 LR_STONE (the countdown Ctx has no param row): a healthstone before the fight when we carry
+                // none - in a duel it is the warlock's only item heal (core.no_duel_potions)
+                if ((!prep || msLeft > 6000) && !bot->IsInCombat() && LockR1Row(bot, LR_STONE) && !FindHealItem(bot, true) &&
+                    bot->HasItemCount(6265, 1) && Cast(c, bot, L_HSCREATE, "prebuff healthstone"))
+                    return true;
                 return false;
             }
             case CLASS_DRUID:

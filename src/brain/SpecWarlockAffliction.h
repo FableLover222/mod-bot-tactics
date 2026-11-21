@@ -334,6 +334,11 @@ namespace BrainImpl
         if (!HasOurCurse(c, t))
         {
             Player* tp = t->ToPlayer();
+            // warlock.r1 LR_TONGUES: team fight, an enemy healer that is not the kill target - Curse of Tongues (its heals
+            // take 30% longer), not Curse of Agony
+            if (tp && c.enemies.size() >= 2 && IsHealerP(tp) && LockR1(c, LR_TONGUES) && Rank(c, L_COT) &&
+                c.co->kill != tp->GetGUID() && Cast(c, t, L_COT, "curse of tongues (healer)"))
+                return true;
             if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(AffV(c, AF_DOTS) && AffStealthClass(t)) &&
                 Cast(c, t, L_COEX, "curse of exhaustion"))
                 return true;
@@ -373,6 +378,12 @@ namespace BrainImpl
         for (Player* o : opponents)
             if (o && IsMeleeP(o))
                 melee = true;
+        // warlock.r1 LR_HEALERPET: a healer on the other team - the Felhunter (Spell Lock on the heal, Devour Magic on its
+        // shields / our partner's CC). 2v2 replays, Affliction vs healer + melee: Succubus 9 of 66 won, Felhunter 7 of 18.
+        if (melee && LockR1Row(bot, LR_HEALERPET))
+            for (Player* o : opponents)
+                if (o && IsHealerP(o))
+                    melee = false;
         uint32 summon = melee ? L_SUM_SUCCUBUS : L_SUM_FELHUNTER;
         uint32 entry = melee ? PET_SUCCUBUS : PET_FELHUNTER;
         if (!bot->HasSpell(summon))
@@ -410,6 +421,11 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (IsMeleeP(e))
                 melee = true;
+        // (LR_HEALERPET: the Felhunter when the enemy team has a healer, as in LockMatchupPet)
+        if (melee && LockR1(c, LR_HEALERPET))
+            for (Player* e : c.enemies)
+                if (IsHealerP(e))
+                    melee = false;
         uint32 summon = AiFactory::GetPlayerSpecTab(bot) == 1 && bot->HasSpell(30146)
                             ? 30146u
                             : (melee && bot->HasSpell(L_SUM_SUCCUBUS) ? uint32(L_SUM_SUCCUBUS) : uint32(L_SUM_FELHUNTER));
