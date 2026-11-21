@@ -23,7 +23,8 @@ namespace BrainImpl
         SH_LBOLT = 403, SH_HW = 331, SH_LHW = 8004, SH_FERAL = 51533, SH_SRAGE = 30823, SH_WINDSHEAR = 57994,
         SH_PURGE = 370, SH_HEX = 51514, SH_GROUNDING = 8177, SH_TREMOR = 8143, SH_EARTHBIND = 2484, SH_SOE = 8075,
         SH_WFTOTEM = 8512, SH_LSHIELD = 324, SH_WSHIELD = 52127, SH_HEROISM = 32182, SH_BLOODLUST = 2825,
-        SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723, SH_FIREELE = 2894
+        SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723, SH_FIREELE = 2894,
+        SH_STONECLAW = 5730, SH_GLYPH_STONECLAW = 63298, SH_STONECLAW_SHIELD = 55277
     };
 
     // enh.fable bits (Params.h ENH_FABLE)
@@ -161,12 +162,27 @@ namespace BrainImpl
             if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
                 attacked = true;
         // Shamanistic Rage (off-GCD): damage reduction + mana
-        if ((hp < 60.0f && attacked) || ManaPct(bot) < 15.0f)
+        // EF_SURV: at 75% (30% less damage for 15 s on a 1 min cooldown: R1 Arms duels last 22 s, at 60% half of it is
+        // lost with us)
+        if ((hp < ((fb & EF_SURV) ? 75.0f : 60.0f) && attacked) || ManaPct(bot) < 15.0f)
             Cast(c, bot, SH_SRAGE, "shamanistic rage");
         uint32 mw = MaelstromStacks(bot);
         // instant heal with 5 Maelstrom stacks
-        if (mw >= 5 && hp < 50.0f && Cast(c, bot, SH_HW, "healing wave (maelstrom)"))
+        // EF_SURV: below 60%; only below 35% while the target is below 30% (then the stacks are the kill)
+        float mwHealHp = 50.0f;
+        if (fb & EF_SURV)
+            mwHealHp = (t && Hp(t) < 30.0f && !DamageImmune(t) && !InBreakableCc(t)) ? 35.0f : 60.0f;
+        if (mw >= 5 && hp < mwHealHp && Cast(c, bot, SH_HW, "healing wave (maelstrom)"))
             return true;
+        // EF_CLAW: Stoneclaw Totem as a shield. With Glyph of Stoneclaw Totem (in the PvP build) the drop puts an absorb
+        // of 4x the totem's health on us for 15 s; 30 s cooldown, earth slot (the totem also taunts pets). Under attack
+        // below 80%, not while the shield is still on. R1: 0.0 Stoneclaws per duel.
+        if ((fb & EF_CLAW) && attacked && hp < 80.0f && bot->HasAura(SH_GLYPH_STONECLAW) && !bot->HasAura(SH_STONECLAW_SHIELD) &&
+            Cast(c, bot, SH_STONECLAW, "stoneclaw totem (shield)"))
+        {
+            em.clawMs = c.now;
+            return true;
+        }
         // a hard cast heal only when nothing can interrupt us
         if (hp < 35.0f && !InterruptThreat(c, 1500) && !MeleeOn(c, bot, 8.0f) && Cast(c, bot, SH_LHW, "lesser healing wave"))
             return true;
@@ -263,7 +279,9 @@ namespace BrainImpl
         if (bot->IsWithinMeleeRange(t) && !t->isMoving() && Hp(t) > 40.0f)
         {
             // EF_EARTH: not over a Tremor we want, nor (vs a ranged target) over the Earthbind that keeps our snares off
-            bool const earthBusy = (fb & EF_EARTH) && (fear || (!IsMeleeP(t) && c.now - em.bindMs < 15000));
+            // EF_CLAW: the Stoneclaw Totem keeps the slot for 8 s (it taunts pets; the next totem is one more GCD)
+            bool const earthBusy = ((fb & EF_EARTH) && (fear || (!IsMeleeP(t) && c.now - em.bindMs < 15000))) ||
+                                   ((fb & EF_CLAW) && c.now - em.clawMs < 8000);
             if (!earthBusy && !TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
                 return true;
             // EF_GROUND: vs a caster / hunter target the air slot is Grounding's (each Windfury Totem would be replaced
