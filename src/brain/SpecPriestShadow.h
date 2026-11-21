@@ -26,10 +26,13 @@ namespace BrainImpl
     //               owner's duels went into the Cloak)
     //   SF_SHIELD   PW:Shield before the hits, not after them: attacked at any HP, a melee coming at us, a stealthed
     //               opponent we wait for (the owner opened on a priest whose shield had run out 24 s earlier)
+    //   SF_DISP     Dispersion inside a stun (it is usable there) with a melee on us below 70% - before the medallion; and
+    //               silenced below 50%. The owner's second duel: Cheap Shot + Kidney Shot took the bot from 95% to 10%,
+    //               Dispersion came after the stun (bench vs rogue: 28% of the fight stunned, Dispersion at 25% HP).
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
-        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -138,6 +141,22 @@ namespace BrainImpl
         return bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura();
     }
 
+    // SF_DISP: called for a hard-controlled bot (BrainImpl.h Hook, before the trinket). true = Dispersion went out.
+    bool ShadowWhileControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_PRIEST || c.s->tab != 2 || !ShadowFv(c, SF_DISP) ||
+            !bot->HasAuraType(SPELL_AURA_MOD_STUN) || HardCcLeft(bot) < 1500 || Hp(bot) >= 70.0f)
+            return false;
+        uint32 const id = Rank(c, S_DISPERSION);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si || !si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) || bot->HasAura(id))
+            return false;
+        if (!MeleeOn(c, bot, 8.0f) && AttackersOf(c, bot) == 0)
+            return false;
+        return Cast(c, bot, S_DISPERSION, "dispersion (stunned)", true);
+    }
+
     bool ShadowRotation(Ctx& c, Unit* t, float mana, bool moving);
 
     bool ShadowMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
@@ -154,6 +173,10 @@ namespace BrainImpl
         if ((hp < 28.0f && attacked) || (mana < 8.0f && !onMe))
             if (Cast(c, bot, S_DISPERSION, hp < 28.0f ? "dispersion (low)" : "dispersion (mana)"))
                 return true;
+        // SF_DISP: silenced under attack - nothing else can go out, Dispersion can
+        if (ShadowFv(c, SF_DISP) && attacked && hp < 50.0f && bot->HasAuraType(SPELL_AURA_MOD_SILENCE) &&
+            Cast(c, bot, S_DISPERSION, "dispersion (silenced)"))
+            return true;
         if (bot->HasAura(S_DISPERSION))
             return true;
         // Psychic Scream: free melee next to us (no DoT of ours on it unless we are low)

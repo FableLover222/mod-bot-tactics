@@ -780,6 +780,9 @@ namespace BrainImpl
                 return true;
             if (CasterWhileControlled(c))
                 return true;
+            // shadow.fable SF_DISP (SpecPriestShadow.h): a stunned Shadow priest under attack uses Dispersion before the trinket
+            if (ShadowWhileControlled(c))
+                return true;
             // druid.feral bit 32 (Feral R1): Barkskin inside a stun / fear, Berserk out of a long fear (SpecDruidFeral.h)
             if (FeralControlled(c))
                 return true;
