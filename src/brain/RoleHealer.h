@@ -176,6 +176,7 @@ namespace BrainImpl
     bool DiscGuardCancelCast(Ctx& c, Spell* cur);   // disc.guard bit 8: our damage cast gives way to the CC'd partner
     bool DiscRegenAbortChannel(Ctx& c, Spell* ch);  // disc.regen bit 1: the safe window of a Hymn of Hope ended
     bool DiscRegenHold(Ctx& c);                     // disc.regen bit 2: sitting with a drink (true = do nothing else)
+    bool HolyRegenAbortChannel(Ctx& c, Spell* ch);  // SpecPriestHoly.h, hpriest.mana bit 4: the same for the Holy priest
 
     void HealerTick(Ctx& c, HealerSpec const& sp)
     {
@@ -220,6 +221,11 @@ namespace BrainImpl
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "regen: hymn of hope cancelled (window over)");
+            }
+            else if (HolyRegenAbortChannel(c, ch))
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, "eco: hymn of hope cancelled (window over)");
             }
             else
                 return;

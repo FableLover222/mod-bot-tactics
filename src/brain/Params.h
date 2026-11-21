@@ -241,6 +241,16 @@
     X(DISC_FOCUS_PS_HP,         "disc.focus_ps_hp",            55,   0, 100)   /* ... bit 4 */ \
     /* Shadow priest R1 (SpecPriestShadow.h, FABLE_SPRIEST_R1.md), off until A/B */ \
     X(SHADOW_FABLE,             "shadow.fable",                 0,   0, 63)    /* Shadow R1 bits (SF_*): 1 stand and cast under a melee we cannot leave (snared / rooted / it is as fast) and no dead-zone step, 2 no spell into Cloak of Shadows / Anti-Magic Shell / Spell Reflection, 4 PW:Shield up before the hits (any HP, and while a stealthed opponent is around), 8 Dispersion inside a stun under attack (below 70%) and silenced below 50%, 16 Holy fake cast (Mass Dispel, stopped) into a ready Kick / Counterspell, 32 Mass Dispel on Divine Shield / Ice Block */ \
+    /* Holy priest R1 (SpecPriestHoly.h, FABLE_HPRIEST_R1.md), off until A/B */ \
+    X(HPRIEST_MANA,             "hpriest.mana",                 0,   0, 15)    /* Holy priest R1 bits: 1 no paid bait Mind Blast (a stopped Flash Heal is the fake cast), 2 Shadowfiend ahead of non-critical heals below hpriest.fiend_mana, 4 Hymn of Hope in a safe window below hpriest.hymn_mana, cancelled when the window ends, 8 team fight: no filler damage (Holy Fire / Smite / Mind Blast / DoTs) below hpriest.filler_mana unless the target is below 35% */ \
+    X(HPRIEST_FIEND_MANA,       "hpriest.fiend_mana",          65,   0, 100)   /* ... bit 2 */ \
+    X(HPRIEST_HYMN_MANA,        "hpriest.hymn_mana",           50,   0, 100)   /* ... bit 4 */ \
+    X(HPRIEST_FILLER_MANA,      "hpriest.filler_mana",         70,   0, 100)   /* ... bit 8 */ \
+    X(HPRIEST_HEAL,             "hpriest.heal",                 0,   0, 7)     /* Holy priest R1 bits: 1 Circle of Healing only for two hurt allies (one target: only below 45% with Renew already on it and no cast possible), 2 Greater Heal at 2+ Serendipity stacks in the Flash Heal slot below 60%, Inner Focus before it, 4 above 50% Prayer of Mending and Renew before Flash Heal, no top-up Flash Heal below 60% mana in a team fight */ \
+    X(HPRIEST_GS,               "hpriest.gs",                   0,   0, 1)     /* Holy priest R1: Guardian Spirit while we can still heal into it - below hpriest.gs_hp on an attacked ally, below hpriest.gs_burst_hp when the attacker has a burst cooldown up or the ally is hard-CC'd (before: below 28% only) */ \
+    X(HPRIEST_GS_HP,            "hpriest.gs_hp",               40,   0, 100) \
+    X(HPRIEST_GS_BURST_HP,      "hpriest.gs_burst_hp",         55,   0, 100) \
+    X(HPRIEST_CLEANSE,          "hpriest.cleanse",              0,   0, 3)     /* Holy priest R1 bits: 1 Abolish Disease on the ally a death knight is on (2+ diseases, or 1 below 80%), 2 Dispel Magic takes a magic snare off a melee partner that is out of reach of its target (Chains of Ice, Frostbolt, Frost Shock), at most every 6 s */ \
     X(BG_FOCUS,                 "bg.focus",                     0,   0, 3)     /* BG R1: objective-aware focus in battlegrounds (Core.h BgFocusTarget); team mask 1 Alliance side, 2 Horde side, 3 both */ \
     X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)    /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
     X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \
