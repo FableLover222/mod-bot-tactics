@@ -407,6 +407,36 @@ namespace BrainImpl
                         MoveTo(c, pk->GetPositionX(), pk->GetPositionY(), pk->GetPositionZ(), "peek (into los)");
                     break;
                 }
+                // disc.burn_step (arena R1b): Mana Burn reaches 30 yd and the two healers of a 2v2 stand 30-45 yd apart
+                // (warrior + Disc mirror 2026-11-20/21: 100% of the samples before the first death, rogue mirror 66%), so
+                // disc.mana_eco bit 32 fired 0.09 times per match. Team safe, mana to spend, the enemy healer has mana and
+                // is in sight: step onto the line to it, 26 yd out, when that spot is clear of enemy melee (13 yd) and
+                // still in reach of the partner. Retail 3.3.5: Mana Burn takes 10% of the target's mana per 3 s cast.
+                if (offense && bot->getClass() == CLASS_PRIEST && Pm(c, PRM_DISC_BURN_STEP) > 0.5f && (uint32(Pm(c, PRM_DISC_MANA_ECO)) & 32u) &&
+                    c.allies.size() > 1 && c.enemies.size() > 1 && myMana > Pm(c, PRM_DISC_BURN_MIN_MANA) && !(pk && Hp(pk) < 50.0f))
+                {
+                    Player* eh = nullptr;
+                    for (Player* e : c.enemies)
+                        if (IsHealerP(e) && e->getPowerType() == POWER_MANA && e->GetMaxPower(POWER_MANA) &&
+                            e->GetPower(POWER_MANA) * 100 >= e->GetMaxPower(POWER_MANA) * 12 && !InBreakableCc(e) && !DamageImmune(e))
+                            eh = e;
+                    float de = eh ? bot->GetDistance2d(eh) : 0.0f;
+                    if (eh && de > 27.5f && de < 48.0f && Los(bot, eh))
+                    {
+                        float f = 26.0f / de;
+                        float px = eh->GetPositionX() + (bot->GetPositionX() - eh->GetPositionX()) * f;
+                        float py = eh->GetPositionY() + (bot->GetPositionY() - eh->GetPositionY()) * f;
+                        bool clear = !partner || partner == bot || partner->GetDistance2d(px, py) < 34.0f;
+                        for (Player* e : c.enemies)
+                            if (IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(px, py) < 13.0f)
+                                clear = false;
+                        if (clear)
+                        {
+                            MoveTo(c, px, py, eh->GetPositionZ() + (bot->GetPositionZ() - eh->GetPositionZ()) * f, "step to mana burn range");
+                            break;
+                        }
+                    }
+                }
                 // proactive pillar play while the team is safe: a spot with LOS to the partner and out of the enemy
                 // casters' / healer's LOS (re-evaluated every 2 s, moved to only when clearly better)
                 if (!offense && !lastT && lh > 60.0f && !closeMelee && (!s.losValid || c.now - s.losPickMs > 2000))

@@ -194,6 +194,8 @@ namespace BrainImpl
         uint32 swapBlockSpell = 0;   // ... a swap for this spell expired without the cast: no new swap for it until
         uint32 swapBlockUntil = 0;
         uint32 lastGapMs = 0;
+        uint32 shoutRunUntil = 0;    // team.shout_run: Charge / Intercept onto the enemy healer went out, the Shout follows until then
+        uint32 lastTeamDispelMs = 0; // disc.team_dispel: last offensive Dispel Magic on the kill target
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;

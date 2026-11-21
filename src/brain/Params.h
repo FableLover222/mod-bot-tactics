@@ -271,7 +271,14 @@
     X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)    /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
     X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \
     X(TEAM_DEF_TRADE,           "team.def_trade",               0,   0, 1)     /* arena R1: personal defensive early while our healer is hard-CC'd (Team.h) */ \
-    X(TEAM_DEF_TRADE_HP,        "team.def_trade_hp",           70,   0, 100)   /* ... below this HP with an enemy on us */
+    X(TEAM_DEF_TRADE_HP,        "team.def_trade_hp",           70,   0, 100)   /* ... below this HP with an enemy on us */ \
+    X(TEAM_SHOUT_RUN,           "team.shout_run",               0,   0, 1)     /* arena R1b, warrior (RoleMelee.h HealerCcSwap): the Intimidating Shout on the enemy healer is delivered with Charge / Intercept (8-25 yd) instead of a walk the snared warrior never finishes (1185 walks, 9 Shouts in 192 mirror matches) */ \
+    X(TEAM_SHOUT_HP,            "team.shout_hp",               45,   0, 101)   /* ... kill target below this starts the run (melee.killwindow_hp is 45) */ \
+    X(TEAM_FOCUS_HEALER,        "team.focus_healer",            0,   0, 63)    /* arena R1b, coach kill target = the enemy healer (Team.h TeamCoachAdjust); bits by the class of our brain DPS: 1 warrior, 2 death knight, 4 paladin, 8 rogue, 16 druid / shaman, 32 ranged */ \
+    X(DISC_TEAM_DISPEL,         "disc.team_dispel",             0,   0, 1)     /* arena R1b, Disc: Dispel Magic on the kill target a teammate is hitting when it carries heal buffs (PW:Shield, Renew, Prayer of Mending, Divine Aegis, HoTs, Earth Shield ...) - before: only cooldown buffs */ \
+    X(DISC_TEAM_DISPEL_MANA,    "disc.team_dispel_mana",       35,   0, 100)   /* ... only above this own mana % */ \
+    X(DISC_TEAM_DISPEL_GAP_MS,  "disc.team_dispel_gap_ms",   3000,   0, 20000) /* ... at most one per this many ms */ \
+    X(DISC_BURN_STEP,           "disc.burn_step",               0,   0, 1)     /* arena R1b, Disc with disc.mana_eco bit 32 (RoleHealer.h): team safe - step into Mana Burn range (30 yd) of the enemy healer; the two healers stand 30-45 yd apart, so the burn never had a target in reach */
 // clang-format on
 
 namespace BrainImpl

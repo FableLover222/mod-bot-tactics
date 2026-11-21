@@ -573,6 +573,29 @@ namespace BrainImpl
             }
             return adj;
         }
+        // team.focus_healer (arena R1b): the enemy healer is the kill target for the DPS classes named by the bits
+        // (+60 = the coach's +30 for a non-healer and the reach / sticky margins). Warrior and DK mirrors 2026-11-20/21:
+        // the DPS is on the enemy healer 0.5% of the time before the first death, the healer casts 9.4 Flash Heals per
+        // match and is interrupted 0.0 times.
+        if (uint32 fh = uint32(Pm(c, PRM_TEAM_FOCUS_HEALER)))
+            if (IsHealerP(e) && !c.bot->duel)
+                for (Player* a : c.allies)
+                {
+                    if (IsHealerP(a) || !BrainDriven(a))
+                        continue;
+                    uint32 bit = 32;
+                    if (IsMeleeP(a))
+                        switch (a->getClass())
+                        {
+                            case CLASS_WARRIOR: bit = 1; break;
+                            case CLASS_DEATH_KNIGHT: bit = 2; break;
+                            case CLASS_PALADIN: bit = 4; break;
+                            case CLASS_ROGUE: bit = 8; break;
+                            default: bit = 16; break;
+                        }
+                    if (fh & bit)
+                        return 60.0f;
+                }
         if (!(TeamBits(c) & TB_FOCUS) || !IsHealerP(e))
             return 0.0f;
         if (Hp(e) < 35.0f || HardCcLeft(e) >= 1500)

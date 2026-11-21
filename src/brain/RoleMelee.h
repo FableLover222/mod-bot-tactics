@@ -475,7 +475,9 @@ namespace BrainImpl
         Player* eh = EnemyHealer(c);
         if (!eh && c.enemies.size() == 2)
             eh = c.enemies[0] == tgt ? c.enemies[1] : c.enemies[0];
-        if (!eh || eh == tgt || Controlled(eh) || InBreakableCc(eh) || DamageImmune(eh))
+        // (team.shout_run: our Charge / Intercept stun on the healer is no reason to stop - the Shout goes on top of it)
+        bool shoutRun = c.now < c.s->shoutRunUntil;
+        if (!eh || eh == tgt || (!shoutRun && Controlled(eh)) || InBreakableCc(eh) || DamageImmune(eh))
             return false;
         for (uint32 cc : k.ccHealer)
         {
@@ -485,6 +487,59 @@ namespace BrainImpl
             if (!id || OnCd(bot, id) || !BtPvp::DrAllows(eh, id))
                 continue;
             bool fear = cc == W_INTIMIDATE;
+            // team.shout_run (arena R1b): the Shout is carried to the healer by Charge / Intercept. Before: a walk of up
+            // to 12 yd at Hamstring speed towards a healer that keeps its distance - warrior mirror 2026-11-20/21: 1185
+            // "to enemy healer (cc)" walks and 9 Shouts in 192 matches, each walk taken out of the kill window (target
+            // below 45%, full rage). Retail 3.3.5 Arms: Charge in combat (Juggernaut) / Intercept, Shout, back.
+            if (fear && bot->getClass() == CLASS_WARRIOR && Pm(c, PRM_TEAM_SHOUT_RUN) > 0.5f && !bot->duel && c.allies.size() > 1)
+            {
+                if (FearImmune(eh) || bot->HasAura(A_BLADESTORM))
+                    continue;
+                float d = Dist(bot, eh);
+                // nobody else in the Shout's radius (it would run feared and our hits break it; DamageTarget then has
+                // nothing to hit) - an enemy that is fear immune does not count
+                bool other = false;
+                for (Player* e : c.enemies)
+                    if (e != eh && Dist(bot, e) < 9.0f && !FearImmune(e))
+                        other = true;
+                if (d <= 7.0f && Los(bot, eh))
+                {
+                    if (!other && CastM(c, eh, cc, "shout enemy healer (run)"))
+                    {
+                        c.s->shoutRunUntil = 0;
+                        return true;
+                    }
+                    // not in the Shout's own reach yet (run in progress): the last step
+                    if (!other && c.now < c.s->shoutRunUntil && !bot->IsWithinMeleeRange(eh) && !Rooted(bot))
+                    {
+                        SetState(c, St::HealerCc);
+                        MoveTo(c, eh->GetPositionX(), eh->GetPositionY(), eh->GetPositionZ(), "to enemy healer (shout run)");
+                        return true;
+                    }
+                    continue;
+                }
+                if (c.now < c.s->shoutRunUntil)
+                {
+                    // the gap closer went out and the healer stepped away: the last yards on foot
+                    if (d < 14.0f && !Rooted(bot))
+                    {
+                        SetState(c, St::HealerCc);
+                        MoveTo(c, eh->GetPositionX(), eh->GetPositionY(), eh->GetPositionZ(), "to enemy healer (shout run)");
+                        return true;
+                    }
+                    continue;
+                }
+                if (d >= 8.5f && d <= 24.0f && Dist(eh, tgt) >= 9.0f && Los(bot, eh) && !Rooted(bot) && Hp(tgt) > 20.0f && Hp(bot) > 35.0f &&
+                    bot->GetPower(POWER_RAGE) >= 250)
+                    for (uint32 g : k.gapCloser)
+                        if (g && CastM(c, eh, g, "gap closer to enemy healer (shout run)"))
+                        {
+                            c.s->shoutRunUntil = c.now + 2500;
+                            c.s->lastGapMs = c.now;
+                            return true;
+                        }
+                continue;
+            }
             if (fear && (FearImmune(eh) || Dist(eh, tgt) < 12.0f))
                 continue;  // the shout would fear our kill target too (and our damage breaks it)
             if (CastM(c, eh, cc, "cc enemy healer (kill window)"))
@@ -671,7 +726,11 @@ namespace BrainImpl
             SetState(c, Hp(bot) < 35.0f ? St::Survive : St::Stick);
 
         // kill window: healer CC, burst, immunity break ---------------------------------------------------
-        if (killWindow && HealerCcSwap(c, k, tgt))
+        // team.shout_run: the warrior's Shout run has its own threshold and is finished once the gap closer is out
+        bool ccWindow = killWindow;
+        if (bot->getClass() == CLASS_WARRIOR && Pm(c, PRM_TEAM_SHOUT_RUN) > 0.5f && !bot->duel && c.allies.size() > 1)
+            ccWindow = Hp(tgt) < Pm(c, PRM_TEAM_SHOUT_HP) || c.now < s.shoutRunUntil;
+        if (ccWindow && HealerCcSwap(c, k, tgt))
             return;
         // kill-window stun on the kill target (Hammer of Justice); not into a stun immunity / full DR
         if (killWindow && k.stun && !Controlled(tgt) && !tgt->HasAura(D_IBF) && !PhysImmune(tgt) &&

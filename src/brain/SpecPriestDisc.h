@@ -102,6 +102,60 @@ namespace BrainImpl
         return miss <= 0.5f;
     }
 
+    // disc.team_dispel (arena R1b): the kill target a teammate is hitting carries heal buffs - PW:Shield (its Weakened
+    // Soul blocks the next one for 15 s), Renew, Prayer of Mending, Divine Aegis, druid HoTs, Earth Shield, Riptide. Warrior
+    // + Disc mirror 2026-11-20/21 (384 team games): 6.0 PW:Shield, 4.1 Renew, 7.2 Prayer of Mending per match on the
+    // DPS and 0.1 offensive dispels; the healers are never attacked or CC'd, so the buffs are the only thing to take.
+    // Retail 3.3.5: Dispel Magic takes 2 magic buffs for 12% of base mana, PW:Shield costs 23%. The 50% rule of
+    // EnemyDispelWorth holds (static buffs dilute the picks until they are gone too).
+    bool TeamDispelWorth(Unit* u)
+    {
+        uint32 total = 0;
+        uint32 worth = 0;
+        for (auto const& kv : *u->GetVisibleAuras())
+        {
+            Aura* a = kv.second->GetBase();
+            SpellInfo const* si = a->GetSpellInfo();
+            if (a->IsPassive() || si->Dispel != DISPEL_MAGIC || !kv.second->IsPositive())
+                continue;
+            ++total;
+            if (a->GetDuration() >= 0 && a->GetDuration() < 2500)
+                continue;
+            uint32 first = sSpellMgr->GetFirstSpellInChain(si->Id);
+            switch (first)
+            {
+                case 17:     // Power Word: Shield
+                case 139:    // Renew
+                case 33076:  // Prayer of Mending
+                case 47753:  // Divine Aegis
+                case 33206:  // Pain Suppression
+                case 10060:  // Power Infusion
+                case 774:    // Rejuvenation
+                case 8936:   // Regrowth
+                case 33763:  // Lifebloom
+                case 48438:  // Wild Growth
+                case 974:    // Earth Shield
+                case 61295:  // Riptide
+                case 1044:   // Hand of Freedom
+                case 1022:   // Hand of Protection
+                case 6940:   // Hand of Sacrifice
+                    ++worth;
+                    break;
+                default:
+                    if (si->Id == 41635)  // Prayer of Mending (the aura on the target)
+                        ++worth;
+                    break;
+            }
+        }
+        if (!worth)
+            return false;
+        if (total <= 2)
+            return true;
+        uint32 rest = total - worth;
+        float miss = float(rest * (rest > 0 ? rest - 1 : 0)) / float(total * (total - 1));
+        return miss <= 0.5f;
+    }
+
     bool DispelUseful(Unit* u, bool friendly)
     {
         for (auto const& kv : u->GetAppliedAuras())
@@ -907,6 +961,21 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
+        // disc.team_dispel: heal buffs off the kill target while a teammate is on it (team above 60%, mana above the floor)
+        if (Pm(c, PRM_DISC_TEAM_DISPEL) > 0.5f && !c.world && !bot->duel && c.allies.size() > 1 && dt && !IsHealerP(dt) && lh >= 60.0f &&
+            mana > Pm(c, PRM_DISC_TEAM_DISPEL_MANA) && c.now - c.s->lastTeamDispelMs > uint32(Pm(c, PRM_DISC_TEAM_DISPEL_GAP_MS)) &&
+            !InBreakableCc(dt) && !DamageImmune(dt) && Dist(bot, dt) < 30.0f && Los(bot, dt))
+        {
+            bool mateOn = false;
+            for (Player* a : c.allies)
+                if (a != bot && !IsHealerP(a) && (a->GetVictim() == dt || a->GetTarget() == dt->GetGUID()) && Dist(a, dt) < 36.0f)
+                    mateOn = true;
+            if (mateOn && TeamDispelWorth(dt) && Cast(c, dt, P_DISPEL, "team dispel (kill target heal buffs)"))
+            {
+                c.s->lastTeamDispelMs = c.now;
+                return true;
+            }
+        }
         if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && !SpellStealer(c) && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;
         if (mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && Cast(c, dt, P_FIEND, "shadowfiend"))
