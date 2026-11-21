@@ -572,6 +572,13 @@ namespace BrainImpl
         if ((manaBits & 2u) && lh < 70.0f && bot->HasAura(HL_ILLUM) && CastSafe(c, 2600) &&
             Cast(c, low, HL_HOLYLIGHT, "holy light (illumination)"))
             return true;
+        // hpal.cds bit 8 (arena R1e): Holy Light is the heal under pressure. K7 cell 2026-11-21 (hpal.* + kick_trade on,
+        // 32 matches vs warrior + Disc, 1 win): before the partner's death (56 s) the paladin cast 11.5 Flash of Light,
+        // 6.5 Holy Shock and 3.3 Holy Light on it - about every GCD used, 41% mana left, 100k healing against 146k
+        // damage. Under Mortal Strike a Flash of Light is ~1.3k per 1.5 s; the mana is there for the big heal.
+        if ((uint32(Pm(c, PRM_HPAL_CDS)) & 8u) && !bot->duel && lh < 70.0f && ManaPct(bot) > 25.0f && CastSafe(c, 2600) &&
+            Cast(c, low, HL_HOLYLIGHT, "holy light (pressure)"))
+            return true;
         // healer.kick_trade: uninterruptible (Aura Mastery / Divine Shield) - Holy Light, also with a melee on us
         if ((bot->HasAura(HL_AURAMASTERY) || bot->HasAura(A_DIVINE_SHIELD)) && Pm(c, PRM_HEALER_KICK_TRADE) > 0.5f && lh < 70.0f &&
             Cast(c, low, HL_HOLYLIGHT, "holy light (heal window)"))
