@@ -12,7 +12,7 @@ namespace BrainImpl
     {
         HL_HOLYSHOCK = 20473, HL_HOLYLIGHT = 635, HL_BEACON = 53563, HL_SACREDSHIELD = 53601, HL_DIVFAVOR = 20216,
         HL_ILLUM = 31842, HL_AURAMASTERY = 31821, HL_SEAL_WISDOM = 20166, HL_SEAL_LIGHT = 20165, HL_INFUSION = 54149,
-        HL_CONC_AURA = 19746, HL_JUDGE_WISDOM = 53408
+        HL_CONC_AURA = 19746, HL_JUDGE_WISDOM = 53408, HL_UA = 30108
     };
 
     Kit MakeHolyPaladinKit()
@@ -133,6 +133,139 @@ namespace BrainImpl
                 return false;
         }
         return !tgt->HasAura(ss, me) && Cast(c, tgt, HL_SACREDSHIELD, "sacred shield");
+    }
+
+    // hpal.cleanse: what one Cleanse (1 magic + 1 poison + 1 disease effect) would be spent on
+    struct HPalDeb
+    {
+        bool cc = false;       // stun / fear / polymorph / silence with > 1.5 s left
+        bool root = false;
+        bool snare = false;
+        bool healCut = false;  // Wound Poison
+        bool drain = false;    // Viper Sting
+        bool other = false;    // DoTs and the rest
+        bool ua = false;       // Unstable Affliction is on it (its dispel hits us and silences us for 5 s)
+    };
+    HPalDeb HPalScan(Unit* u, uint32 bits)
+    {
+        HPalDeb d;
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            if (kv.second->IsPositive())
+                continue;
+            Aura const* a = kv.second->GetBase();
+            SpellInfo const* si = a->GetSpellInfo();
+            if (sSpellMgr->GetFirstSpellInChain(si->Id) == HL_UA)
+                d.ua = true;
+            if (si->Dispel >= 32 || !((DM_MAGIC | DM_POISON | DM_DISEASE) & (1u << si->Dispel)))
+                continue;
+            bool root = si->HasAura(SPELL_AURA_MOD_ROOT), snare = si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED);
+            bool hard = si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) ||
+                        si->HasAura(SPELL_AURA_MOD_CONFUSE) || si->HasAura(SPELL_AURA_MOD_SILENCE) ||
+                        si->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE) || si->HasAura(SPELL_AURA_TRANSFORM) ||
+                        (!root && !snare && BtPvp::IsCcSpell(si));
+            if (hard)
+            {
+                if (a->GetDuration() > 1500 || a->GetDuration() < 0)
+                    d.cc = true;
+                continue;
+            }
+            if (root)
+            {
+                d.root = true;
+                continue;
+            }
+            // bit 1: a poison whose owner is still on the target is back with its next hit
+            if ((bits & 1u) && si->Dispel == DISPEL_POISON)
+            {
+                Unit* by = a->GetCaster();
+                if (by && by->IsAlive() && !Controlled(by) && by->GetDistance(u) < 8.0f)
+                    continue;
+            }
+            if (snare)
+                d.snare = true;  // (a chill that also cuts healing is a snare here: back with the next Frostbolt)
+            else if (si->HasAura(SPELL_AURA_MOD_HEALING_PCT))
+                d.healCut = true;
+            else if (si->HasAura(SPELL_AURA_PERIODIC_MANA_LEECH))
+                d.drain = true;
+            else
+                d.other = true;
+        }
+        return d;
+    }
+
+    // hpal.cleanse (Holy paladin R1; replaces HealerDispel for the Holy paladin when any bit is set). Replays
+    // 2026-11-19..20, rogue + Holy paladin vs rogue + Disc: 27 wins of 192, 21.1 Cleanses per 97 s match (17% of base
+    // mana each, ~5% of the pool: a whole mana bar per match) - 8.4 "dispel healing reduction" (Wound Poison, back with
+    // the next hit of the rogue), 5.5 "dispel partner cc" and 4.4 "dispel self" (mostly Crippling Poison: the shared
+    // rule counts a snare as CC) - against 5.3 Flash of Light and 4.4 Holy Shock.
+    //   bit 1: a poison whose owner is still within 8 yd of the target stays on; every non-CC Cleanse at most once per
+    //          hpal.cleanse_gap_s
+    //   bit 2: a snare is the job of Hand of Freedom (6% of base mana, takes all of them): no Cleanse for it; a root
+    //          only while Hand of Freedom is on cooldown
+    //   bit 4: Unstable Affliction on the target: only a hard CC is worth the backlash, and only above 50% own HP
+    // light = the Utility step (team healthy, mana to spare): any other debuff on the low one.
+    bool HPalCleanse(Ctx& c, Player* low, Player* partner, HPalMem& m, uint32 bits, bool light)
+    {
+        Player* bot = c.bot;
+        if (!Rank(c, R_CLEANSE))
+            return false;
+        Player* pt = partner && partner != bot ? partner : nullptr;
+        HPalDeb const me = HPalScan(bot, bits), pd = pt ? HPalScan(pt, bits) : HPalDeb();
+        HPalDeb const ld = low == bot ? me : (low == pt ? pd : HPalScan(low, bits));
+        auto uaOk = [&](HPalDeb const& d, bool hard) { return !(bits & 4u) || !d.ua || (hard && Hp(bot) > 50.0f); };
+        bool gapOk = !(bits & 1u) || c.now - m.cleanseMs >= uint32(Pm(c, PRM_HPAL_CLEANSE_GAP_S) * 1000.0f);
+        bool rootOk = !(bits & 2u) || OnCd(bot, Rank(c, R_HOF));
+        bool snareOk = !(bits & 2u) && gapOk;
+        Player* tgt = nullptr;
+        char const* what = "dispel healing reduction";
+        if (light)
+        {
+            if (gapOk && uaOk(ld, false) && (ld.other || ld.drain || ld.healCut || (ld.snare && !(bits & 2u))))
+                tgt = low;
+            what = "cleanse";
+        }
+        else if (pt && Hp(low) > 25.0f && pd.cc && uaOk(pd, true))
+        {
+            tgt = pt;
+            what = "dispel partner cc";
+        }
+        else if (me.cc && uaOk(me, true))
+        {
+            tgt = bot;
+            what = "dispel self";
+        }
+        else if (pt && Hp(low) > 25.0f && uaOk(pd, false) && !pt->HasAura(A_HOF) &&
+                 ((pd.root && rootOk) || (pd.snare && snareOk)))
+        {
+            tgt = pt;
+            what = "dispel partner cc";
+        }
+        else if (uaOk(me, false) && !bot->HasAura(A_HOF) &&
+                 ((me.root && rootOk) || (me.snare && snareOk && MeleeOn(c, bot, 8.0f))))
+        {
+            tgt = bot;
+            what = "dispel self";
+        }
+        else if (gapOk && me.drain && uaOk(me, false))
+        {
+            tgt = bot;
+            what = "dispel mana drain";
+        }
+        else if (gapOk)
+        {
+            // a healing reduction that stays off (the rogue is away or controlled) on someone who needs heals
+            if (Hp(low) < 80.0f && ld.healCut && uaOk(ld, false))
+                tgt = low;
+            else if (pt && Hp(pt) < 80.0f && pd.healCut && uaOk(pd, false))
+                tgt = pt;
+            else if (Hp(bot) < 80.0f && me.healCut && uaOk(me, false))
+                tgt = bot;
+        }
+        if (!tgt || !Cast(c, tgt, R_CLEANSE, what))
+            return false;
+        m.cleanseMs = c.now;
+        return true;
     }
 
     // A 1v1 (duel / lone world fight) is won by damage, not by topping up. Real Holy paladins walk
@@ -298,7 +431,9 @@ namespace BrainImpl
                 return true;
         }
         // dispel priorities: partner CC, self CC
-        if (HealerDispel(c, R_CLEANSE, DM_MAGIC | DM_POISON | DM_DISEASE, low, partner))
+        uint32 const cleanseBits = uint32(Pm(c, PRM_HPAL_CLEANSE));
+        if (cleanseBits ? HPalCleanse(c, low, partner, hm, cleanseBits, false)
+                        : HealerDispel(c, R_CLEANSE, DM_MAGIC | DM_POISON | DM_DISEASE, low, partner))
             return true;
         // hpal.beacon: Beacon of Light / Sacred Shield are part of the healing (the Utility step is only reached with
         // everybody above 95%) - kept up between heals while nobody is about to die
@@ -380,8 +515,13 @@ namespace BrainImpl
         if (dt && !InBreakableCc(dt) && Dist(bot, dt) < 10.0f && Cast(c, dt, R_LIGHT_J, "judgement of light"))
             return true;
         // enemy buffs off are not ours (no purge); a lighter debuff on the low one
-        if (HarmfulDispellable(low, DM_MAGIC | DM_POISON | DM_DISEASE, false) && Hp(low) > 50.0f && mana > 60.0f &&
-            Cast(c, low, R_CLEANSE, "cleanse"))
+        if (uint32 const cleanseBits = uint32(Pm(c, PRM_HPAL_CLEANSE)))
+        {
+            if (Hp(low) > 50.0f && mana > 60.0f && HPalCleanse(c, low, partner, HPalOf(c), cleanseBits, true))
+                return true;
+        }
+        else if (HarmfulDispellable(low, DM_MAGIC | DM_POISON | DM_DISEASE, false) && Hp(low) > 50.0f && mana > 60.0f &&
+                 Cast(c, low, R_CLEANSE, "cleanse"))
             return true;
         return false;
     }
