@@ -762,6 +762,8 @@ namespace BrainImpl
                 Cast(c, bot, def->melee->kit->antiFear, "anti-fear (break)", true))
                 return true;
             // a stunned mage with an enemy on it Blinks out (Blink removes stuns) before spending the trinket
+            if (MageIceBlockControlled(c))
+                return true;
             if (CasterWhileControlled(c))
                 return true;
             // rogue-priest TEMP arm (disc.team / team bit 262144): Pain Suppression on ourselves inside a stun when the

@@ -143,6 +143,8 @@
     X(MAGE_FABLE_VARIANT,       "mage.fable_variant",           0,   0, 65535) /* mage bits (SpecMageFrost.h MF_*), 0 = off */ \
     X(MAGE_TEAM_CC,             "mage.team_cc",                 0,   0, 3)     /* Frost R2, team fights: 1 = Polymorph the free enemy healer at any time (not only in the kill window), 2 = elemental Freeze + Deep Freeze on the enemy healer, Deep Freeze kept for it */ \
     X(MAGE_COLDSNAP_HOLD,       "mage.coldsnap_hold",           0,   0, 1)     /* Frost R2: Cold Snap is kept for after the first Ice Block (Ice Block -> Cold Snap -> Ice Block), not spent on a Frost Nova at full health */ \
+    X(MAGE_ICEBLOCK_FIX,        "mage.iceblock_fix",            0,   0, 3)     /* Frost R3: 1 = the Ice Block leave-early rules also run while the block (a stun aura) makes us "controlled", 2 = exit sequence after the block (Ice Barrier at once, Cold Snap when Barrier is down, Arcane Explosion pulses for a stealthed enemy, Frost Nova held) */ \
+    X(MAGE_KICK_RESPECT,        "mage.kick_respect",            0,   0, 1)     /* Frost R3: snared with a melee we cannot leave and its Kick ready: a Fireball bait first, then (un-kicked) Frostbolts instead of no cast at all */ \
     X(MAGE_MANA_ECO,            "mage.mana_eco",                0,   0, 3)     /* Frost R2: 1 = no Mana Shield with a healer of ours alive or below 60% mana, 2 = no plain Fire Blast / Ice Lance filler into a target a free enemy healer tops up */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
     X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 65535) /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \

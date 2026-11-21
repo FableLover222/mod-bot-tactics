@@ -53,6 +53,10 @@ namespace BrainImpl
         uint32 aeN = 0;
         uint32 stealthMs = 0;  // when this stealth episode began
         uint32 petMs = 0;  // MF_PET: last attack order to the elemental
+        uint32 ibExitMs = 0;  // mage.iceblock_fix: when we left Ice Block (exit sequence window)
+        uint32 rgateMs = 0;   // mage.kick_respect: since when the "snared under a melee" gate holds
+        uint32 rbaitMs = 0;   // mage.kick_respect: start of the Fireball bait
+        uint32 rokMs = 0;     // mage.kick_respect: last Frostbolt started un-kicked
     };
     std::mutex g_mageLock;
     std::unordered_map<uint64, MageMem> g_mage;
@@ -215,11 +219,50 @@ namespace BrainImpl
     // set by a caster that stands and casts under a melee on purpose (warlock AF_TURRET): only a ready kick stops a cast
     thread_local bool g_castUnderMelee = false;
 
+    // mage.kick_respect (Frost R3): snared under a melee we cannot leave, its Kick ready. Fear of the Kick shut every
+    // cast (0 Frostbolts in 9 duels vs a rogue that never kicked). Now: a Fireball bait (a Fire lock costs only Fire
+    // Blast), un-kicked -> Frostbolts for the next 8 s; kicked -> its cooldown clears the threat (InterruptThreat).
+    bool KickRespectOn(Ctx& c)
+    {
+        return c.bot->getClass() == CLASS_MAGE && Pm(c, PRM_MAGE_KICK_RESPECT) > 0.5f && !MageDruidMelee(c);
+    }
+
+    bool KickRespectGate(Ctx& c)
+    {
+        Player* bot = c.bot;
+        MageMem& m = MageOf(c);
+        bool ok = false;
+        if (KickRespectOn(c) && Hp(bot) >= 30.0f)
+        {
+            Player* on = MeleeOn(c, bot, 8.0f);
+            if (on && !Rooted(on) && !PhysImmune(on) && !on->HasAura(A_BLADESTORM) &&
+                (on->HasAura(A_HOF) || Slowed(bot) || (OnCd(bot, Rank(c, M_NOVA)) && OnCd(bot, Rank(c, M_BLINK)))))
+                ok = true;
+        }
+        if (!ok)
+            m.rgateMs = 0;
+        else if (!m.rgateMs)
+            m.rgateMs = c.now | 1;
+        return ok;
+    }
+
+    // the bait went through (or a Frostbolt started since) and no kick came: Frostbolts are free for a while
+    bool KickRespectFree(Ctx& c)
+    {
+        MageMem& m = MageOf(c);
+        uint32 fbCast = CastMsOf(c, M_FIREBALL);
+        if (m.rbaitMs && c.now - m.rbaitMs >= fbCast + 150 && c.now - m.rbaitMs < 9000)
+            return true;
+        return m.rokMs && c.now - m.rokMs < 8000;
+    }
+
+    bool KickRespectAllows(Ctx& c) { return KickRespectOn(c) && KickRespectGate(c) && KickRespectFree(c); }
+
     bool MageCastOk(Ctx& c, uint32 castMs)
     {
         if (g_castUnderMelee)
             return !KickThreat(c, castMs + 200);
-        if (KickThreat(c, castMs + 200))
+        if (KickThreat(c, castMs + 200) && !KickRespectAllows(c))
             return false;
         return Rooted(c.bot) || MeleeEta(c) > float(castMs) / 1000.0f + 0.3f;
     }
@@ -263,13 +306,13 @@ namespace BrainImpl
     // MF_CAST: stand and cast under the melee on us (see the enum)
     bool MageTurret(Ctx& c)
     {
-        if (!MageFv(c, MF_CAST))
+        if (!MageFv(c, MF_CAST) && !KickRespectOn(c))
             return false;
         Player* bot = c.bot;
         Player* on = MeleeOn(c, bot, 8.0f);
         if (!on || Rooted(on) || Hp(bot) < 30.0f || PhysImmune(on))
             return false;
-        if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200))
+        if (KickThreat(c, CastMsOf(c, M_FROSTBOLT) + 200) && !(KickRespectOn(c) && KickRespectGate(c)))
             return false;
         // (64 MF_CAST2: also a free melee that is simply not slower than us - Pursuit of Justice, a cleansed snare)
         if (MageFv(c, MF_CAST2) && !Slowed(on) && on->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f &&
@@ -538,6 +581,81 @@ namespace BrainImpl
         uint32 armorCaster;  // armor otherwise
     };
 
+    // mage.iceblock_fix (Frost R3): Ice Block is a stun aura, so the brain's Controlled branch returned before the
+    // leave-early rules ran (7 of 7 blocks lasted 10 s). Called from that branch: the same rules, then the exit
+    // sequence (MageIceExit) takes over on the next tick. true = the block was cancelled this tick.
+    bool MageIceBlockControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_MAGE || (uint32(Pm(c, PRM_MAGE_ICEBLOCK_FIX)) & 1u) == 0 || !bot->HasAura(M_ICEBLOCK))
+            return false;
+        Aura* ib = bot->GetAura(M_ICEBLOCK);
+        if (!ib)
+            return false;
+        int32 const left = ib->GetDuration();
+        int32 const elapsed = ib->GetMaxDuration() - left;
+        int attackers = AttackersOf(c, bot);
+        Player* closeBy = MeleeOn(c, bot, 10.0f);
+        uint32 const ibMax = uint32(Pm(c, PRM_MAGE_IB_STEALTH_MS));
+        Unit* duelOpp = bot->duel ? bot->duel->Opponent : nullptr;
+        char const* why = nullptr;
+        if (ibMax && duelOpp && (duelOpp->getClass() == CLASS_ROGUE || duelOpp->getClass() == CLASS_DRUID) && elapsed >= int32(ibMax))
+            why = "cancel ice block (duel vs stealth class)";
+        else if (elapsed >= 2000 && !closeBy && attackers == 0)
+            why = "cancel ice block (safe)";
+        else if (elapsed >= 3000 && closeBy && MageFv(c, MF_BLOCK) && Rank(c, M_NOVA) && !OnCd(bot, Rank(c, M_NOVA)) &&
+                 !closeBy->HasAura(A_HOF) && !closeBy->HasAura(A_BLADESTORM) && !MageSpellWall(closeBy) &&
+                 BtPvp::DrAllows(closeBy, Rank(c, M_NOVA)))
+            why = "cancel ice block (nova ready)";
+        if (!why)
+            return false;
+        bot->RemoveAura(M_ICEBLOCK);
+        MageOf(c).ibExitMs = c.now | 1;
+        MageOf(c).aeN = 0;
+        Act(c, why);
+        return true;
+    }
+
+    // mage.iceblock_fix bit 2: the four seconds after Ice Block ended. Ice Barrier at once; Cold Snap when Barrier is
+    // still on cooldown (it resets Barrier and the next Ice Block); Arcane Explosion pulses when a stealthed enemy can be
+    // next to us. Frost Nova is not spent here: it waits for the re-opener (the Nova rule fires on a visible melee).
+    bool MageIceExit(Ctx& c, bool attacked)
+    {
+        Player* bot = c.bot;
+        MageMem& m = MageOf(c);
+        if ((uint32(Pm(c, PRM_MAGE_ICEBLOCK_FIX)) & 2u) == 0 || !m.ibExitMs)
+            return false;
+        if (c.now - m.ibExitMs > 4000 || bot->HasAura(M_ICEBLOCK))
+        {
+            if (!bot->HasAura(M_ICEBLOCK))
+                m.ibExitMs = 0;
+            return false;
+        }
+        if (Casting(bot))
+            return false;
+        uint32 const barrier = Rank(c, M_BARRIER);
+        if (barrier && !bot->HasAura(barrier) && Cast(c, bot, M_BARRIER, "ice barrier (after ice block)"))
+            return true;
+        if (barrier && !bot->HasAura(barrier) && OnCd(bot, barrier) && Rank(c, M_COLDSNAP) && Ready(c, Rank(c, M_COLDSNAP)) &&
+            Cast(c, bot, M_COLDSNAP, "cold snap (after ice block exit)"))
+            return true;
+        bool reach = false;
+        for (Ctx::Ghost const& g : c.hidden)
+            if (g.p && g.p->IsAlive() && g.p->HasStealthAura() && g.age < 8000 &&
+                bot->GetDistance(g.x, g.y, g.z) <= 10.0f + 9.0f * float(g.age) / 1000.0f)
+                reach = true;
+        if (!reach && bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura())
+            reach = true;
+        if (reach && !attacked && m.aeN < 5 && ManaPct(bot) > 30.0f && c.now - m.aeMs > 1400 &&
+            Cast(c, bot, M_AEXPLOSION, "arcane explosion (after ice block)"))
+        {
+            m.aeMs = c.now;
+            ++m.aeN;
+            return true;
+        }
+        return false;
+    }
+
     // Shared mage reflexes, run as the ranged layer's Maintain hook every tick (also while casting). true = done
     // for this tick (used the GCD, or a cast in flight that should go on).
     bool MageReflexes(Ctx& c, Player* tgt, Player* onMe, float mana, MageFlavor const& fl)
@@ -586,16 +704,21 @@ namespace BrainImpl
                 return true;
         }
 
+        if (MageIceExit(c, attacked))
+            return true;
+
         // cast in flight ------------------------------------------------------------------------------
         if (Spell* cs = CastingNow(bot))
         {
             int32 left = cs->GetCastTimeRemaining();
             bool bait = cs->GetSpellInfo()->GetSchoolMask() != fl.mainSchool && cs->GetSpellInfo()->Id != Rank(c, M_POLY);
-            if (!bait && left > 200 && KickThreat(c, uint32(left)))
+            if (!bait && left > 200 && KickThreat(c, uint32(left)) && !KickRespectAllows(c))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
+            else if (KickRespectOn(c) && KickRespectGate(c) && MageTurret(c))
+                return true;  // mage.kick_respect: bait / Frostbolt under the melee goes on
             else if (Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
                      (MageFv(c, MF_CAST) && (left <= 1200 || MageTurret(c))) || (MageFv(c, MF_OPEN) && left <= 1200))
             {
@@ -1156,14 +1279,32 @@ namespace BrainImpl
         {
             // (v6 tried Fireball into a Frost Ward: 160 slow untalented Fireballs per 35 duels, worse - a ward eats one
             // Frostbolt at most)
-            if (fbOk)
+            // mage.kick_respect: a Kick ready under a melee we cannot leave - Fireball bait first (after a small human
+            // reaction delay), Frostbolts once it went through un-kicked
+            bool respectHold = false;
+            if (fbOk && KickRespectOn(c) && KickRespectGate(c) && KickThreat(c, fbMs + 200) && !KickRespectFree(c))
+            {
+                MageMem& rm = MageOf(c);
+                uint32 const delay = 350 + uint32((bot->GetGUID().GetCounter() * 7 + c.now / 3000) % 350);
+                if (c.now - rm.rgateMs >= delay && c.now - rm.rbaitMs > 2500 && Cast(c, t, M_FIREBALL, "bait cast (kick respect)"))
+                {
+                    rm.rbaitMs = c.now;
+                    return true;
+                }
+                respectHold = true;  // waiting out the delay / the bait: instants below
+            }
+            if (fbOk && !respectHold)
             {
                 if (MageRangedBait(c, t, fbMs, FLAVOR_FROST.baitSpell))
                     return true;
                 if (MageToRange(c, t, M_FROSTBOLT))
                     return true;
                 if (Cast(c, t, M_FROSTBOLT, frozen ? "frostbolt (shatter)" : "frostbolt"))
+                {
+                    if (KickRespectOn(c))
+                        MageOf(c).rokMs = c.now;
                     return true;
+                }
                 // Frost locked out (a kick landed): Fireball until it is back
                 if (Ready(c, Rank(c, M_FROSTBOLT)) && Cast(c, t, M_FIREBALL, "fireball (frost locked)"))
                     return true;
