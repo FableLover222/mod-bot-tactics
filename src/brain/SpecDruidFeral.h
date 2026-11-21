@@ -166,6 +166,10 @@ namespace BrainImpl
             for (uint32 id : {uint32(A_DIVINE_SHIELD), uint32(A_ICE_BLOCK), uint32(A_DETERRENCE)})
                 if (Aura* a = e->GetAura(id))
                     l = std::max(l, a->GetDuration());
+            // druid.feral bit 16: a Cyclone on the enemy is the same window
+            if (FeralBits(c) & FR_CYCLONE_HEAL)
+                if (Aura* a = e->GetAura(FD_CYCLONE))
+                    l = std::max(l, a->GetDuration());
             if (l > 0)
                 left = std::max(left, l);
             else if (!Controlled(e) && !InBreakableCc(e) && Dist(bot, e) < 40.0f)
@@ -199,6 +203,40 @@ namespace BrainImpl
     }
 
     bool InCat(Player* bot) { return bot->GetShapeshiftForm() == FORM_CAT; }
+
+    int32 FeralRootLeft(Unit* u)
+    {
+        int32 best = 0;
+        for (AuraEffect const* eff : u->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+            best = std::max(best, eff->GetBase()->GetDuration());
+        return best;
+    }
+
+    // druid.feral bit 32, called from the Controlled branch of the brain tick (BrainImpl.h) ahead of the trinket:
+    // Barkskin is usable while stunned / feared / frozen (1 min cooldown; the kit only cast it below melee.defminor_hp
+    // and never inside a CC, i.e. after the stun burst); Berserk breaks a fear and keeps the medallion for a stun.
+    bool FeralControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_DRUID || AiFactory::GetPlayerSpecTab(bot) != 1 || !(FeralBits(c) & FR_STUN_DEF))
+            return false;
+        int32 left = HardCcLeft(bot);
+        if (left < 2000)
+            return false;
+        bool attacked = false;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && Dist(e, bot) < 30.0f)
+                attacked = true;
+        if (!attacked)
+            return false;
+        uint32 bark = Rank(c, FD_BARKSKIN);
+        if (bark && Hp(bot) < 85.0f && !bot->HasAura(bark) && Cast(c, bot, FD_BARKSKIN, "barkskin (in cc)", true))
+            return true;
+        if (left >= 3000 && bot->HasAuraType(SPELL_AURA_MOD_FEAR) && InCat(bot) &&
+            Cast(c, bot, FD_BERSERK, "berserk (fear break)", true))
+            return true;
+        return false;
+    }
 
     // Out of the current form and straight back into Cat Form: drops roots / snares (shapeshift immunity)
     bool Powershift(Ctx& c, char const* why)
@@ -252,7 +290,11 @@ namespace BrainImpl
             return true;
         }
         float d = Dist(bot, t);
-        if (d > 8.0f && d < 25.0f && Cast(c, t, FD_CHARGE, "feral charge (opener)"))
+        // druid.feral bit 2: the target cannot see us - walk in and keep Feral Charge (30 s) for the Blink / Disengage /
+        // knockback after the opener (vs Frost mage it went out on 0.37 approaches per duel, then the first pet Freeze
+        // was trinketed); still used on a target that runs from us far away
+        bool keepCharge = (FeralBits(c) & FR_KEEP_CHARGE) && !(d > 15.0f && t->isMoving() && !t->HasInArc(float(M_PI), bot));
+        if (!keepCharge && d > 8.0f && d < 25.0f && Cast(c, t, FD_CHARGE, "feral charge (opener)"))
             return true;
         if (bot->IsWithinMeleeRange(t))
         {
@@ -302,6 +344,27 @@ namespace BrainImpl
             return false;
         float d = Dist(bot, t);
         bool inMelee = bot->IsWithinMeleeRange(t);
+        uint32 bits = FeralBits(c);
+        // druid.feral bit 4: a root with the target out of reach is always shifted off. When Cat Form is still on the
+        // GCD we wait for it (Faerie Fire meanwhile) instead of falling through to the role layer, which spent the
+        // medallion on the root (vs Frost mage 0.9 per duel, mostly on the pet Freeze right after the opener - the Deep
+        // Freeze that followed was then eaten in full).
+        if ((bits & FR_ROOT_SHIFT) && !inMelee && Rooted(bot) && FeralRootLeft(bot) > 800)
+        {
+            uint32 cat = Rank(c, FD_CAT);
+            SpellInfo const* ci = cat ? sSpellMgr->GetSpellInfo(cat) : nullptr;
+            if (ci && int32(bot->GetPower(POWER_MANA)) >= ci->CalcPowerCost(bot, ci->GetSchoolMask()) && !bot->HasSpellCooldown(cat))
+            {
+                if (Powershift(c, "powershift (root)"))
+                    return true;
+                if (bot->GetGlobalCooldownMgr().HasGlobalCooldown(ci))
+                {
+                    if (Rank(c, FD_FFF) && !DamageImmune(t) && !InBreakableCc(t))
+                        Cast(c, t, FD_FFF, "faerie fire (rooted)");
+                    return true;
+                }
+            }
+        }
         // powershift out of roots / snares when they cost us the target
         // ml3: only when the snare costs us the target (out of reach); in contact the warrior just re-Hamstrings
         if (!inMelee && d > 5.0f && Slowed(bot))
@@ -312,6 +375,11 @@ namespace BrainImpl
         // Retaliation counters attacks from the front only: no swing from the front, walk behind
         if (t->HasAura(W_RETALIATION) && !t->isInBack(bot) && d < 8.0f && !Controlled(t))
         {
+            // druid.feral bit 8: a stunned warrior does not retaliate - Maim at any combo points, then Shred from behind
+            // (FeralWantsBehind). Without it the cat walked after the warrior's back for 4-5 s per duel doing nothing.
+            if ((bits & FR_RETAL) && InCat(bot) && inMelee && bot->GetComboPoints(t) >= 1 && !PhysImmune(t) &&
+                Cast(c, t, FD_MAIM, "maim (retaliation)"))
+                return true;
             if (bot->GetVictim())
                 bot->AttackStop();
             if (!Rooted(bot))
@@ -360,7 +428,29 @@ namespace BrainImpl
                 BtPvp::DrAllows(t, FD_ROOTS) && SwiftCast(c, t, FD_ROOTS, "entangling roots (swiftness)"))
                 return true;
         }
-        if (!t || !InCat(bot))
+        // druid.feral bit 16 (1v1 only): hurt, the target sits in our stun (Maim / Pounce) and cannot interrupt - leave
+        // the form and cast Cyclone so that it lands as the stun ends; FeralImmuneHeal then casts Rejuvenation /
+        // Regrowth / Nourish while it lasts and Maintain shifts back before it ends. Not on a target we are about to kill.
+        if (t && (FeralBits(c) & FR_CYCLONE_HEAL) && c.enemies.size() == 1 && hp < 60.0f && Hp(t) > 30.0f &&
+            ManaPct(bot) > 30.0f && !bot->HasAura(FD_BERSERK) && !Casting(bot) && !t->HasAura(FD_CYCLONE))
+        {
+            uint32 cyc = Rank(c, FD_CYCLONE);
+            SpellInfo const* si = cyc ? sSpellMgr->GetSpellInfo(cyc) : nullptr;
+            int32 stun = FeralStunLeft(t);
+            if (si && stun > 0 && Ready(c, cyc))
+            {
+                int32 castMs = bot->HasAura(FD_PREDSWIFT) ? 0 : int32(si->CalcCastTime(bot));
+                if (stun >= castMs - 200 && stun <= castMs + 600 && Dist(bot, t) < si->GetMaxRange(false, bot) - 0.5f &&
+                    Los(bot, t) && !t->IsImmunedToSpell(si, bot) && BtPvp::DrAllows(t, cyc))
+                {
+                    if (bot->GetShapeshiftForm() != FORM_NONE)
+                        bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
+                    if (Cast(c, t, FD_CYCLONE, "cyclone (under our stun, to heal)"))
+                        return true;
+                }
+            }
+        }
+        if (!t || !InCat(bot) || ((FeralBits(c) & FR_CYCLONE_HEAL) && t->HasAura(FD_CYCLONE)))
             return false;
         if (FeralBerserk(c, t, killWindow))
             return true;
@@ -388,6 +478,8 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!t || InBreakableCc(t) || DamageImmune(t) || !InCat(bot))
             return false;
+        if ((FeralBits(c) & FR_CYCLONE_HEAL) && t->HasAura(FD_CYCLONE))
+            return false;  // immune to everything: keep the energy
         uint8 cp = bot->GetComboPoints(t);
         int32 stun = FeralStunLeft(t);
         uint32 maim = Rank(c, FD_MAIM);

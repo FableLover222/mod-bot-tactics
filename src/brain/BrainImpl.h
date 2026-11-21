@@ -780,6 +780,9 @@ namespace BrainImpl
                 return true;
             if (CasterWhileControlled(c))
                 return true;
+            // druid.feral bit 32 (Feral R1): Barkskin inside a stun / fear, Berserk out of a long fear (SpecDruidFeral.h)
+            if (FeralControlled(c))
+                return true;
             // rogue-priest TEMP arm (disc.team / team bit 262144): Pain Suppression on ourselves inside a stun when the
             // core marks it usable while stunned (owner, live13: Disc priests "stood and took" a rogue's stun chain)
             if (bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (DiscTeamX(c) & 262144u) &&
