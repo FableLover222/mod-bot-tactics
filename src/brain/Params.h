@@ -166,6 +166,7 @@
     X(FURY_ZERKER_RAGE,         "fury.zerker_rage",            25,   0, 100) \
     X(FURY_THROW_MIN_YD,        "fury.throw_min_yd",            8,   5, 30) \
     X(FURY_EXECUTE_HP,          "fury.execute_hp",             20,   0, 20) \
+    X(FURY_FABLE,               "fury.fable",                   0,   0, 63)    /* Fury R1 bits (SpecWarriorFury.h FF_*, FABLE_FURY_R1.md): 1 battle stance (+ Bloodrage) for Shattering Throw on Divine Shield / Ice Block, 2 Heroic Fury only on a root or to reset Intercept and no medallion on a mage root (kept for Deep Freeze), 4 Intimidating Shout on a caster we cannot reach inside 8 yd, 8 Recklessness only in the kill window and berserker stance right after the Charge, 16 Berserker Rage as rage when no fear class is around, 32 no Disarm into Evasion / on a shapeshifted druid */ \
     /* mage layer (SpecMageFrost.h MageReflexes) */ \
     X(MAGE_PEEL_FIRST,          "mage.peel_first",              1,   0, 1)     /* instant peel before Blink */ \
     X(MAGE_ROOT_BLINK_MELEE,    "mage.root_blink_melee",        0,   0, 1)     /* out-of-root Blink only vs melee */ \

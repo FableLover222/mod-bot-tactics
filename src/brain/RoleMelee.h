@@ -155,6 +155,15 @@ namespace BrainImpl
         return true;
     }
 
+    // fury.fable bits (Fury R1, SpecWarriorFury.h FF_*); 0 for every other spec
+    uint32 FuryBits(Ctx& c)
+    {
+        uint32 v = uint32(Pm(c, PRM_FURY_FABLE));
+        if (!v || c.bot->getClass() != CLASS_WARRIOR || AiFactory::GetPlayerSpecTab(c.bot) != 1)
+            return 0;
+        return v;
+    }
+
     // Warrior stances: a stance-bound spell switches to a stance it allows first (battle > berserker > defensive).
     bool StanceFor(Ctx& c, uint32 id, Unit* t = nullptr)
     {
@@ -742,6 +751,10 @@ namespace BrainImpl
             }
             else if (!Rooted(bot))
                 s.deadZoneSince = 0;
+            // fury.fable bit 2: a Frost mage's root is not trinketed (Fury R1: in 16 of 16 duels the medallion went on a
+            // Frost Nova inside the first 8 s and the 5 s Deep Freeze 2 s later was sat out); Heroic Fury is the root break
+            if (held && (FuryBits(c) & 2u) && tgt->getClass() == CLASS_MAGE)
+                held = false;
             if (held && !DkKeepMedallion(c) && UseMedallion(c, "snare / root vs kiting target"))
             {
                 s.deadZoneSince = 0;
@@ -799,6 +812,9 @@ namespace BrainImpl
                 // arms.dodge_play bit 2: no Bladestorm into Evasion / Hand of Protection (6 s of dodged / immune hits)
                 if (b == W_BLADESTORM && (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 2u) &&
                     (tgt->HasAura(5277) || tgt->HasAura(26669) || PhysImmune(tgt)))
+                    continue;
+                // fury.fable bit 8: Recklessness (+20% damage taken, 3 charges) only in the kill window, not on contact
+                if (b == W_RECKLESS && (FuryBits(c) & 8u) && !killWindow)
                     continue;
                 // arms.ms_uptime: no berserker swap for Recklessness (rage drops to 25) with Mortal Strike coming up
                 if (b == W_RECKLESS && bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE && ArmsMsReserve(c, tgt, 1000))
