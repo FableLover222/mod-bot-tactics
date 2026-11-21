@@ -26,6 +26,9 @@ namespace BrainImpl
 
     bool CastSafe(Ctx& c, uint32 castMs)
     {
+        // healer.kick_trade: the kick is taken (or we are immune to it) - see HealerTick
+        if (c.now < c.s->kickTradeUntil)
+            return true;
         // a melee next to us whose interrupt is on cooldown cannot stop the cast: heal through it
         return !InterruptThreat(c, castMs, true);  // v122: melee kicks only
     }
@@ -202,7 +205,7 @@ namespace BrainImpl
             int32 left = cs->GetCastTimeRemaining();
             // a bait-school cast is the fake cast: let them kick it, it only locks that school
             bool bait = sp.baitSchoolMask && cs->GetSpellInfo()->GetSchoolMask() == sp.baitSchoolMask;
-            if (!bait && left > 250 && InterruptThreat(c, uint32(left), true))
+            if (!bait && left > 250 && c.now >= s.kickTradeUntil && InterruptThreat(c, uint32(left), true))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
@@ -256,6 +259,30 @@ namespace BrainImpl
                 low = a;
         float lh = Hp(low);
         Player* lastT = LastHealerLeft(c) ? DamageTarget(c) : nullptr;
+
+        // healer.kick_trade (arena R1c). A melee with a ready kick next to the healer blocked every cast-time heal: the
+        // cast was not started (CastSafe) or cancelled at once. Warrior + Holy paladin vs warrior + Disc 2026-11-21 with
+        // the hpal.* mana switches on (32 matches, 3 wins): the warrior died at 39 s with the paladin at 60% mana, 4.2
+        // "cancel cast (interrupt threat)" and 4.3 fake casts per match, 5.1 Flash of Light and 0.3 Holy Light on the
+        // partner. Retail 3.3.5: Pummel / Kick / Mind Freeze have a 10 s cooldown and lock the school for 4-5 s - a kick
+        // taken leaves about 6 s of free casting; Aura Mastery (Concentration Aura) and Divine Shield make the cast
+        // uninterruptible. Bit 1: the lowest ally is below healer.kick_trade_hp and the kick has blocked us for 0.4 s:
+        // cast through it.
+        if (uint32 kt = uint32(Pm(c, PRM_HEALER_KICK_TRADE)); kt && !bot->duel && c.allies.size() > 1)
+        {
+            bool need = lh < Pm(c, PRM_HEALER_KICK_TRADE_HP);
+            bool immune = bot->HasAura(A_DIVINE_SHIELD) || bot->HasAura(31821);
+            Player* thr = (need && !immune) ? InterruptThreat(c, 1500, true) : nullptr;
+            if (thr)
+            {
+                if (!s.kickDenySince)
+                    s.kickDenySince = c.now;
+            }
+            else
+                s.kickDenySince = 0;
+            if (immune || ((kt & 1u) && thr && c.now - s.kickDenySince >= 400))
+                s.kickTradeUntil = c.now + 600;
+        }
 
         // state ---------------------------------------------------------------------------------------
         Player* casterOnMe = nullptr;

@@ -412,6 +412,19 @@ namespace BrainImpl
         // snared / rooted while trained: Hand of Freedom
         if (onMe && Slowed(bot) && !bot->HasAura(A_HOF) && Cast(c, bot, R_HOF, "hand of freedom self"))
             return true;
+        // healer.kick_trade bits 2 / 4 (arena R1c): a ready melee kick stands on us and a heal is needed - Aura Mastery
+        // (6 s without interrupts / silences under Concentration Aura), else Divine Shield as the heal window for a
+        // partner below healer.kick_shield_hp (the paladin's partner died with Divine Shield ready in 88 of 89 matches,
+        // Aura Mastery in 89 of 89, replays 2026-11-20/21)
+        if (uint32 kt = uint32(Pm(c, PRM_HEALER_KICK_TRADE)); (kt & 6u) && !bot->duel && lh < Pm(c, PRM_HEALER_KICK_TRADE_HP) && !bubbled &&
+            !bot->HasAura(HL_AURAMASTERY) && InterruptThreat(c, 1500, true))
+        {
+            if ((kt & 2u) && bot->HasAura(HL_CONC_AURA) && Cast(c, bot, HL_AURAMASTERY, "aura mastery (heal window)", true))
+                return true;
+            if ((kt & 4u) && low != bot && lh < Pm(c, PRM_HEALER_KICK_SHIELD_HP) && !forb && !bot->HasAura(61987) &&
+                Cast(c, bot, R_BUBBLE, "divine shield (heal window)"))
+                return true;
+        }
         // the partner under pressure
         if (partner && partner != bot)
         {
@@ -526,6 +539,10 @@ namespace BrainImpl
         bool thrifty = (manaBits & 4u) && ManaPct(bot) < Pm(c, PRM_HPAL_TOPUP_MANA);
         if ((manaBits & 2u) && lh < 70.0f && bot->HasAura(HL_ILLUM) && CastSafe(c, 2600) &&
             Cast(c, low, HL_HOLYLIGHT, "holy light (illumination)"))
+            return true;
+        // healer.kick_trade: uninterruptible (Aura Mastery / Divine Shield) - Holy Light, also with a melee on us
+        if ((bot->HasAura(HL_AURAMASTERY) || bot->HasAura(A_DIVINE_SHIELD)) && Pm(c, PRM_HEALER_KICK_TRADE) > 0.5f && lh < 70.0f &&
+            Cast(c, low, HL_HOLYLIGHT, "holy light (heal window)"))
             return true;
         if (lh < 50.0f && wantStill && CastSafe(c, 2600) && !onMe && Cast(c, low, HL_HOLYLIGHT, "holy light"))
             return true;

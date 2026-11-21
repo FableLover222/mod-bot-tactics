@@ -196,6 +196,9 @@ namespace BrainImpl
         uint32 lastGapMs = 0;
         uint32 shoutRunUntil = 0;    // team.shout_run: Charge / Intercept onto the enemy healer went out, the Shout follows until then
         uint32 lastTeamDispelMs = 0; // disc.team_dispel: last offensive Dispel Magic on the kill target
+        uint32 kickDenySince = 0;    // healer.kick_trade: a needed heal has been blocked by a ready kick since (0 = not)
+        uint32 discMs[3] = {0, 0, 0}; // core.shared_cd_fix: our last Recklessness / Retaliation / Shield Wall
+        uint32 kickTradeUntil = 0;   // ... casts are not held / cancelled for a kick until then
         uint32 lastPeelMs = 0;
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;
@@ -552,8 +555,36 @@ namespace BrainImpl
 
     bool OnCd(Player* bot, uint32 id) { return !id || bot->HasSpellCooldown(id); }
 
+    // core.shared_cd_fix (arena R1c, default 0). Recklessness, Retaliation and Shield Wall have a 5 min cooldown of
+    // their own and share a 12 s category cooldown (Spell.dbc: RecoveryTime 300000, category 132, CategoryRecoveryTime
+    // 12000). The core writes the 12 s over the other two spells' running cooldown (Player::AddSpellAndCategoryCooldowns
+    // -> _AddSpellCooldown replaces the entry), so each cast makes the others ready again 12 s later. Arena replays
+    // 2026-11-20/21: 1743 re-casts of Recklessness / Retaliation inside one match, every one less than 80 s after the
+    // previous (Retaliation 10.6 s, Recklessness 29.2, Retaliation 42.4, Recklessness 58.1 ...). Retail 3.3.5: 5 min
+    // each. With the switch on the brain keeps the real cooldown itself (per fight).
+    int SharedCdSlot(uint32 id)
+    {
+        uint32 first = sSpellMgr->GetFirstSpellInChain(id);
+        if (!first)
+            first = id;
+        return first == 1719 ? 0 : first == 20230 ? 1 : first == 871 ? 2 : -1;
+    }
+
+    bool SharedCdHeld(Ctx& c, uint32 id)
+    {
+        int slot = SharedCdSlot(id);
+        if (slot < 0 || Pm(c, PRM_CORE_SHARED_CD_FIX) < 0.5f || !c.s->discMs[slot])
+            return false;
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        int32 rec = si ? int32(si->RecoveryTime) : 300000;
+        c.bot->ApplySpellMod(id, SPELLMOD_COOLDOWN, rec);
+        return c.now - c.s->discMs[slot] < uint32(std::max(rec, 0));
+    }
+
     bool Ready(Ctx& c, uint32 id)
     {
+        if (SharedCdHeld(c, id))
+            return false;
         if (!id)
             return false;
         SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
@@ -870,6 +901,8 @@ namespace BrainImpl
         SpellCastResult r = bot->CastSpell(tgt, id, false);
         if (r == SPELL_CAST_OK)
         {
+            if (int slot = SharedCdSlot(id); slot >= 0)
+                c.s->discMs[slot] = c.now ? c.now : 1;
             TeamOnCast(c, tgt, id, si);
             Act(c, what);
             return true;

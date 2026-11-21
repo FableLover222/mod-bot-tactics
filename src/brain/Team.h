@@ -573,6 +573,27 @@ namespace BrainImpl
             }
             return adj;
         }
+        // team.focus_sync (arena R1c, 3v3 / 5v5): score bonus for an enemy melee that sits on one of our ranged DPS.
+        // Rogue + mage + priest mirror 2026-11-21 (16 matches, before the first death): the two DPS hit the same enemy
+        // 54% of the time - the rogue is on the enemy mage (Mutilate 9.1 vs 2.6 on the rogue), the mage fights the rogue
+        // that is on it (Ice Lance 4.7 vs 2.7, Deep Freeze 1.9 vs 0.2). With the bonus the coach names that melee: our
+        // melee comes back to it (focus and peel in one).
+        float sync = 0.0f;
+        if (float fs = Pm(c, PRM_TEAM_FOCUS_SYNC); fs > 0.5f && !c.bot->duel && IsMeleeP(e) && !IsHealerP(e) && !Controlled(e))
+        {
+            int dps = 0;
+            bool on = false;
+            for (Player* a : c.allies)
+            {
+                if (IsHealerP(a))
+                    continue;
+                ++dps;
+                if (!IsMeleeP(a) && BrainDriven(a) && Dist(e, a) <= 8.0f && (e->GetVictim() == a || e->GetTarget() == a->GetGUID()))
+                    on = true;
+            }
+            if (dps >= 2 && on)
+                sync = fs;
+        }
         // team.focus_healer (arena R1b): the enemy healer is the kill target for the DPS classes named by the bits
         // (+60 = the coach's +30 for a non-healer and the reach / sticky margins). Warrior and DK mirrors 2026-11-20/21:
         // the DPS is on the enemy healer 0.5% of the time before the first death, the healer casts 9.4 Flash Heals per
@@ -597,7 +618,7 @@ namespace BrainImpl
                         return 60.0f;
                 }
         if (!(TeamBits(c) & TB_FOCUS) || !IsHealerP(e))
-            return 0.0f;
+            return sync;
         if (Hp(e) < 35.0f || HardCcLeft(e) >= 1500)
             return 0.0f;
         return -25.0f;

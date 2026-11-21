@@ -246,7 +246,7 @@ namespace BrainImpl
     bool CastM(Ctx& c, Unit* t, uint32 first, char const* what)
     {
         uint32 id = Rank(c, first);
-        if (!id || c.bot->HasSpellCooldown(id))
+        if (!id || c.bot->HasSpellCooldown(id) || SharedCdHeld(c, id))
             return false;
         if (TeamHold(c, t ? t : c.bot, id, sSpellMgr->GetSpellInfo(id)))  // no stance swap for a held cast
             return false;

@@ -1011,6 +1011,27 @@ namespace BrainImpl
                 continue;
             if (poor && e != dt)
                 continue;
+            // team.no_offdot (arena R1c): a teammate with a breakable CC (mage, rogue, hunter, warlock, Ret, shaman, druid)
+            // needs the off-targets clean - Polymorph is not cast on a target with a DoT (rogue + mage + Disc mirror
+            // 2026-11-21: SW:Pain on the enemy healer 1.5 and on both enemy DPS 5.9 per match, Polymorph on the healer 0.1;
+            // with mage.team_cc=1 2.4)
+            if (e != dt && Pm(c, PRM_TEAM_NO_OFFDOT) > 0.5f && !bot->duel && !lastOne)
+            {
+                bool ccMate = false;
+                for (Player* a : c.allies)
+                    if (a != bot && !IsHealerP(a))
+                        switch (a->getClass())
+                        {
+                            case CLASS_MAGE: case CLASS_ROGUE: case CLASS_HUNTER: case CLASS_WARLOCK: case CLASS_PALADIN:
+                            case CLASS_SHAMAN: case CLASS_DRUID:
+                                ccMate = true;
+                                break;
+                            default:
+                                break;
+                        }
+                if (ccMate)
+                    continue;
+            }
             if (c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500)
                 continue;
             // v114: never a DoT on a melee while our Scream is close to ready, the last enemy too (a DoT breaks the fear, and
@@ -1030,7 +1051,7 @@ namespace BrainImpl
         // R1: the enemy priest is dry at ~80 s on its own, and the filler (Smite 0.9-5.5, Holy Fire 1.1-3.5, Mind Blast
         // 5-5.8 per match = 30-54% of our bar) bought 22-41k damage a healer tops up. A kick on it locks Shadow only.
         if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 32u) && !lastOne && c.allies.size() > 1 && wantStill && lh >= 75.0f &&
-            !(dt && Hp(dt) < 50.0f) && CastSafe(c, 3000))
+            !(dt && Hp(dt) < 50.0f) && (Pm(c, PRM_DISC_BURN_STEP) > 0.5f || CastSafe(c, 3000)))  // (burn_step: a kick on it locks Shadow only - no hold)
             for (Player* e : c.enemies)
             {
                 if (!IsHealerP(e) || InBreakableCc(e) || DamageImmune(e) || !e->GetMaxPower(POWER_MANA) || e->getPowerType() != POWER_MANA)
