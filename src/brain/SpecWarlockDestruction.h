@@ -112,9 +112,15 @@ namespace BrainImpl
                 StopMove(c);
             if (!Casting(bot))
             {
-                g_castUnderMelee = true;
-                DestroRotation(c, tgt, mana, false);
-                g_castUnderMelee = false;
+                // warlock.r1 LR_KICK: its kick is ready and no fake cast was shown - the Shadow Bolt fake cast first (the
+                // instants until it can go out), then the fire casts are free for 9 s
+                bool const baitFirst = LockR1(c, LR_KICK) && KickThreat(c, 1700) && !LockKickFree(c);
+                if (!baitFirst || !LockKickBait(c, tgt, FLAVOR_DESTRO.baitSpell))
+                {
+                    g_castUnderMelee = true;
+                    DestroRotation(c, tgt, mana, baitFirst);
+                    g_castUnderMelee = false;
+                }
             }
             return true;
         }

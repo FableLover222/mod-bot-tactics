@@ -48,6 +48,9 @@ namespace BrainImpl
         bool hitThrough = false;
         // warlock.fable_variant: when the opener last waited for the Succubus' Seduction
         uint32 sedHoldMs = 0;
+        // warlock.r1 LR_KICK: the fake cast shown to a ready kick in melee (start, its cast time)
+        uint32 kbaitMs = 0;
+        uint32 kbaitCastMs = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -114,6 +117,71 @@ namespace BrainImpl
         return false;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // warlock.r1 (Warlock R1, all three trees; bits, 0 = off; E:\WoW\build\FABLE_WARLOCK_R1.md)
+    //   LR_KICK      the stand-and-cast rule (AF_TURRET / Destruction 4096) no longer waits for "no kick ready": a rogue
+    //                kicked 0.3x, a death knight 0.2x per duel, and the warlock stood 16 of 24 free seconds within 5 yd of
+    //                the death knight with 0.3 Unstable Afflictions and 0 Drain Lifes. A fake cast of the other school
+    //                first (Searing Pain; Destruction: Shadow Bolt); un-kicked -> the real casts are free for 9 s, kicked
+    //                -> the kick's cooldown clears the threat. Fear on the melee on us in that time too.
+    //   LR_CHAIN     Fear is cast inside our own Death Coil / Howl of Terror on the target, to land as it ends (0 Fear casts
+    //                in 448 Affliction duels vs rogue / death knight / Protection warrior; the 3 s Coil was used to run).
+    //   LR_STUNWIN   our stun on the target (Shadowfury, Felguard Intercept) is a cast window: stand, Immolate / Conflagrate
+    //                / Chaos Bolt (the Destruction warlock walked "out of dead zone" for the 3 s, 0 casts).
+    //   LR_HEALERPET Felhunter, not Succubus, when the enemy team has a healer (Spell Lock, Devour Magic).
+    //   LR_TONGUES   Curse of Tongues, not Curse of Agony, on an enemy healer that is not the kill target.
+    //   LR_STONE     a healthstone is made before the fight (arena preparation, duel countdown when the buffs are up).
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32 { LR_KICK = 1, LR_CHAIN = 2, LR_STUNWIN = 4, LR_HEALERPET = 8, LR_TONGUES = 16, LR_STONE = 32 };
+
+    inline bool LockR1(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R1)) & bit) != 0;
+    }
+
+    // (no Ctx, or a Ctx without a param row: bench prep, arena preparation, the duel countdown)
+    inline bool LockR1Row(Player* bot, uint32 bit)
+    {
+        return (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_WARLOCK, AiFactory::GetPlayerSpecTab(bot))[PRM_WARLOCK_R1].load(
+                    std::memory_order_relaxed)) & bit) != 0;
+    }
+
+    // the melee's free fear break (Berserker Rage, Lichborne) is ready: a cast Fear would be wasted
+    inline bool LockFreeBreak(Player* m)
+    {
+        for (uint32 id : {uint32(A_BERSERKER_RAGE), uint32(A_LICHBORNE)})
+            if (m->HasSpell(id) && m->GetSpellCooldownDelay(id) == 0)
+                return true;
+        return false;
+    }
+
+    // LR_KICK: the fake cast went through un-kicked - the real casts are free for a while
+    bool LockKickFree(Ctx& c)
+    {
+        if (!LockR1(c, LR_KICK))
+            return false;
+        LockMem& lm = LockOf(c);
+        return lm.kbaitMs && c.now - lm.kbaitMs >= lm.kbaitCastMs + 150 && c.now - lm.kbaitMs < 9000;
+    }
+
+    // LR_KICK: the fake cast into a ready kick in melee reach (other school: a kick on it costs us nothing we need)
+    bool LockKickBait(Ctx& c, Unit* t, uint32 flavorBait)
+    {
+        LockMem& lm = LockOf(c);
+        if (lm.kbaitMs && c.now - lm.kbaitMs < 9000)
+            return false;
+        uint32 const bait = c.s->tab != 2 && Rank(c, L_SEARING) ? uint32(L_SEARING) : flavorBait;
+        if (!Rank(c, bait) || t->HasAura(A_SPELLREFLECT) || t->HasAura(A_AMS) || t->HasAura(A_CLOAK))
+            return false;
+        if (Cast(c, t, bait, "bait cast (kick respect)"))
+        {
+            lm.kbaitMs = c.now;
+            lm.kbaitCastMs = CastMsOf(c, bait);
+            return true;
+        }
+        return false;
+    }
+
     // AF_TURRET (see the enum)
     bool LockTurret(Ctx& c)
     {
@@ -125,7 +193,8 @@ namespace BrainImpl
         Player* on = MeleeOn(c, bot, 8.0f);
         if (!on || Rooted(on) || PhysImmune(on) || Hp(bot) < 25.0f || on->HasAura(A_BLADESTORM))
             return false;
-        if (KickThreat(c, 1700))
+        // (LR_KICK: a ready kick gets the fake cast - the turret callers do that - instead of ending the turret)
+        if (KickThreat(c, 1700) && !LockR1(c, LR_KICK))
             return false;
         return Slowed(bot) || on->HasAura(A_HOF) || (!Slowed(on) && on->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f);
     }
@@ -472,12 +541,17 @@ namespace BrainImpl
             bool const keepKick = stand && ((!BtPvp::IsCcSpell(cs->GetSpellInfo()) && cs->GetCastTime() <= 1600) ||
                                             (lm.baitMs && c.now - lm.baitMs < 10000));
             Unit* const ct = cs->m_targets.GetUnitTarget();
+            // warlock.r1: LR_KICK - the fake cast was shown, the real casts are not dropped for the kick; LR_CHAIN - the
+            // Fear started inside our own control on the target is kept (it cannot kick out of a horror / fear)
+            bool const keepR1 = LockKickFree(c) ||
+                                (LockR1(c, LR_CHAIN) && cs->GetSpellInfo()->Id == Rank(c, L_FEAR) && ct &&
+                                 lm.winTgt == ct->GetGUID().GetRawValue() && c.now - lm.winCastMs < 3000);
             if (left > 200 && ct && ct != bot && AffV(c, AF_REFLECT) && ct->HasAura(A_SPELLREFLECT))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (spell reflection)");
             }
-            else if (!bait && !keepKick && left > 200 && KickThreat(c, uint32(left)))
+            else if (!bait && !keepKick && !keepR1 && left > 200 && KickThreat(c, uint32(left)))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
@@ -496,7 +570,7 @@ namespace BrainImpl
             // Drain Life / Drain Soul: through a melee only when we are rooted anyway; an interrupt in reach ends it
             // a kick in reach ends it (KickThreat: <= 10 yd, the kicker has the mana; a ranged silence only locks a school)
             // (AF_STAND: Drain Life / Drain Mana are channelled under the melee - Fel Concentration)
-            if (!stand && (KickThreat(c, 600) || (MeleeEta(c) < 0.6f && !Rooted(bot) && !LockTurret(c))))
+            if (!stand && ((KickThreat(c, 600) && !LockKickFree(c)) || (MeleeEta(c) < 0.6f && !Rooted(bot) && !LockTurret(c))))
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, "cancel channel (threat)");
@@ -610,7 +684,9 @@ namespace BrainImpl
             }
         }
         else if (onMe && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && c.now - lm.fearMs > 2000 &&
-            BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) && !InterruptThreat(c, CastMsOf(c, L_FEAR) + 200) &&
+            BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) &&
+            (!InterruptThreat(c, CastMsOf(c, L_FEAR) + 200) ||
+             (LockKickFree(c) && !LockFreeBreak(onMe) && !AffNoTarget(onMe) && !onMe->HasAura(A_CLOAK))) &&
             (Rooted(onMe) || Hp(onMe) > 20.0f) && Cast(c, onMe, L_FEAR, "fear (melee on us)"))
         {
             lm.fearMs = c.now;
@@ -672,7 +748,9 @@ namespace BrainImpl
     // a cast-time spell when it can finish (walks into range first)
     bool LockCast(Ctx& c, Unit* t, uint32 first, char const* what)
     {
-        if (!Rank(c, first) || !Ready(c, Rank(c, first)) || !MageCastOk(c, CastMsOf(c, first)))
+        // (LR_KICK: standing under the melee with the fake cast shown, a ready kick does not hold the cast)
+        if (!Rank(c, first) || !Ready(c, Rank(c, first)) ||
+            (!MageCastOk(c, CastMsOf(c, first)) && !(g_castUnderMelee && LockKickFree(c))))
             return false;
         if (MageToRange(c, t, first))
             return true;
@@ -1208,9 +1286,14 @@ namespace BrainImpl
                 StopMove(c);
             if (!Casting(bot))
             {
-                g_castUnderMelee = true;
-                AffRotation(c, tgt, mana, false);
-                g_castUnderMelee = false;
+                // LR_KICK: its kick is ready and no fake cast was shown - the fake cast, the instants until it can go out
+                bool const baitFirst = LockR1(c, LR_KICK) && KickThreat(c, 1700) && !LockKickFree(c);
+                if (!baitFirst || !LockKickBait(c, tgt, FLAVOR_AFF.baitSpell))
+                {
+                    g_castUnderMelee = true;
+                    AffRotation(c, tgt, mana, baitFirst);
+                    g_castUnderMelee = false;
+                }
             }
             return true;
         }
