@@ -45,6 +45,7 @@
 #include "brain/SpecPriestHoly.h"
 #include "brain/SpecWarlockDestruction.h"
 #include "brain/SpecShamanEle.h"
+#include "brain/SpecShamanResto.h"
 #include "brain/SpecDruidResto.h"
 #include "brain/SpecPaladinHoly.h"
 #include "brain/SpecWarriorProt.h"
@@ -101,6 +102,7 @@ namespace BrainImpl
         {CLASS_PRIEST, 2, Role::Ranged, 1, &SPEC_PRIEST_SHADOW, nullptr, nullptr},
         {CLASS_WARLOCK, 2, Role::Ranged, 1, &SPEC_WARLOCK_DESTRO, nullptr, nullptr},
         {CLASS_SHAMAN, 0, Role::Ranged, 1, &SPEC_SHAMAN_ELE, nullptr, nullptr},
+        {CLASS_SHAMAN, 2, Role::Healer, 1, nullptr, &SPEC_SHAMAN_RESTO, nullptr},  // staged: FindSpecFor (shaman.resto_brain)
         {CLASS_DRUID, 2, Role::Healer, 1, nullptr, &SPEC_DRUID_RESTO, nullptr},
         {CLASS_PALADIN, 0, Role::Healer, 1, nullptr, &SPEC_PALADIN_HOLY, nullptr},
         {CLASS_PRIEST, 1, Role::Healer, 1, nullptr, &SPEC_PRIEST_HOLY, nullptr},
@@ -116,6 +118,18 @@ namespace BrainImpl
             if (d.cls == cls && d.tab == tab)
                 return &d;
         return nullptr;
+    }
+
+    // The spec row of this bot. Restoration shaman is staged behind shaman.resto_brain (default 0; per spec in
+    // BotTactics.Brain.Params "shaman:2/shaman.resto_brain=1", on the bench pA= / pB=): while it is off the bot has
+    // no row, so it plays the playerbots AI exactly as before the row existed.
+    SpecDef const* FindSpecFor(Player* bot, uint8 cls, uint8 tab)
+    {
+        SpecDef const* d = FindSpec(cls, tab);
+        if (d && d->healer == &SPEC_SHAMAN_RESTO &&
+            PrmRow(bot->GetGUID().GetRawValue(), cls, tab)[PRM_SHAMAN_RESTO_BRAIN].load(std::memory_order_relaxed) < 0.5f)
+            return nullptr;
+        return d;
     }
 
     // Brain on for this bot and this spec stage? ov: bench override (-1 = follow config, 0 = off, 1 = stage 1
@@ -135,7 +149,7 @@ namespace BrainImpl
         PlayerbotAI* ai = GET_PLAYERBOT_AI(p);
         if (!ai || ai->IsLegacyPvp())
             return false;
-        SpecDef const* d = FindSpec(p->getClass(), AiFactory::GetPlayerSpecTab(p));
+        SpecDef const* d = FindSpecFor(p, p->getClass(), AiFactory::GetPlayerSpecTab(p));
         return StageOn(d, OverrideOf(p->GetGUID().GetRawValue()));
     }
 
@@ -431,7 +445,7 @@ namespace BrainImpl
                 bot->IsAlive())
             {
                 int ovp = g_anyOverride.load(std::memory_order_relaxed) ? OverrideOf(bot->GetGUID().GetRawValue()) : -1;
-                SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+                SpecDef const* d0 = FindSpecFor(bot, bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
                 if (d0 && (ovp > 0 || (ovp < 0 && g_duelOn.load(std::memory_order_relaxed))) && !ai->IsLegacyPvp() &&
                     (d0->stage < 2 || ovp >= 2 || (ovp < 0 && g_meleeEnabled.load(std::memory_order_relaxed))))
                 {
@@ -531,7 +545,7 @@ namespace BrainImpl
         }
         // outside arenas the spec must be ours (stage 2 = melee needs Brain.Melee or bench override 2)
         auto specOk = [&]() {
-            SpecDef const* d0 = FindSpec(bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
+            SpecDef const* d0 = FindSpecFor(bot, bot->getClass(), AiFactory::GetPlayerSpecTab(bot));
             return d0 && (d0->stage < 2 || ov >= 2 || (ov < 0 && g_meleeEnabled.load(std::memory_order_relaxed)));
         };
         if (where == Where::Duel && !specOk())
@@ -692,7 +706,7 @@ namespace BrainImpl
             s.tab = AiFactory::GetPlayerSpecTab(bot);
             s.accum = TICK_MS;
         }
-        SpecDef const* def = FindSpec(s.cls, s.tab);
+        SpecDef const* def = FindSpecFor(bot, s.cls, s.tab);
         // Resto druid: duel / arena only - in the open world it lost to the old AI (world 1040: warrior 0-32 vs 4-28, hunter 4-28 vs 16-16)
         if (where == Where::World && def && def->healer == &SPEC_DRUID_RESTO)
             return Off(bot);

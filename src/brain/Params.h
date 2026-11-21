@@ -125,6 +125,7 @@
     X(SHAMAN_CURE,              "shaman.cure",                  0,   0, 3)     /* Shaman R1 bits: 1 Cure Toxins when Cleanse Spirit is not known (Elemental): a CC poison / disease on a teammate at once, any other one on ourselves at most every 10 s, 2 Cleansing Totem while a poison or disease sits on a teammate within 30 yd */ \
     X(SHAMAN_ELE_FIRE_ELE,      "shaman.fire_elemental",        0,   0, 1)     /* Shaman R1: Elemental drops Fire Elemental Totem once the fight is on (target below 85% or we are attacked), never next to a breakable CC of ours */ \
     X(SHAMAN_TEAM_HEX,          "shaman.team_hex",              0,   0, 1)     /* Shaman R1, team fights: Hex the free enemy healer (else the free off-target) at any time when the cast is safe, not only while the kill target is below 50% */ \
+    X(SHAMAN_RESTO_BRAIN,       "shaman.resto_brain",           0,   0, 1)     /* Shaman R1: 1 = the brain drives a Restoration shaman (SpecShamanResto.h); 0 = no spec row, it plays the playerbots AI as before. Per spec: "shaman:2/shaman.resto_brain=1" */ \
     X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 65535) /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
