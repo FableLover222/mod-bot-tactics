@@ -143,7 +143,7 @@ namespace BrainImpl
         }
         // Ghost Wolf to close a long gap on a runner (the form drops in reach, above)
         if (t && !bot->HasAura(SH_GHOSTWOLF) && Dist(bot, t) > 18.0f && t->isMoving() && !Rooted(bot) &&
-            Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gap)"))
+            (!(fb & EF_WOLF) || c.now - em.wolfOffMs > 4000) && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gap)"))
         {
             em.wolfMs = c.now;
             return true;
