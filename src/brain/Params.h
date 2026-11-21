@@ -287,7 +287,8 @@
     X(TEAM_NO_OFFDOT,           "team.no_offdot",               0,   0, 1)     /* arena R1c, Disc (SpecPriestDisc.h DiscDamage): no SW:Pain on an enemy that is not the kill target while a teammate has a breakable CC (mage, rogue, hunter, warlock, Ret, shaman, druid) */ \
     X(TEAM_BURST_HOLD,          "team.burst_hold",              0,   0, 100)   /* arena R1d, melee (RoleMelee.h): the kit's burst cooldowns wait while the enemy healer is free and above this mana % (0 = off; before: on contact, Bladestorm 11 s into the fight) */ \
     X(TEAM_BURST_HOLD_HP,       "team.burst_hold_hp",          30,   0, 100)   /* ... released when the kill target is below this */ \
-    X(TEAM_BURST_HOLD_S,        "team.burst_hold_s",           80,   0, 600)   /* ... or this many seconds after the first melee contact */
+    X(TEAM_BURST_HOLD_S,        "team.burst_hold_s",           80,   0, 600)   /* ... or this many seconds after the first melee contact */ \
+    X(HPAL_CDS,                 "hpal.cds",                     0,   0, 7)     /* arena R1e, Holy paladin bits (owner's guide): 1 Divine Sacrifice while the partner is attacked below 60% (85% under a burst cooldown), 2 Righteous Fury kept up (Improved Righteous Fury), 4 Avenging Wrath as a healing cooldown once Divine Shield is used up */
 // clang-format on
 
 namespace BrainImpl

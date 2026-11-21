@@ -412,6 +412,14 @@ namespace BrainImpl
         // snared / rooted while trained: Hand of Freedom
         if (onMe && Slowed(bot) && !bot->HasAura(A_HOF) && Cast(c, bot, R_HOF, "hand of freedom self"))
             return true;
+        // hpal.cds bit 2: Righteous Fury kept up (Improved Righteous Fury 3/3: 6% less damage taken); a dispelled one
+        // is re-bought after 30 s at the earliest
+        if ((uint32(Pm(c, PRM_HPAL_CDS)) & 2u) && !bot->duel && !bot->HasAura(25780) && lh > 60.0f &&
+            (!c.s->lastRfMs || c.now - c.s->lastRfMs > 30000) && Cast(c, bot, 25780, "righteous fury"))
+        {
+            c.s->lastRfMs = c.now;
+            return true;
+        }
         // healer.kick_trade bits 2 / 4 (arena R1c): a ready melee kick stands on us and a heal is needed - Aura Mastery
         // (6 s without interrupts / silences under Concentration Aura), else Divine Shield as the heal window for a
         // partner below healer.kick_shield_hp (the paladin's partner died with Divine Shield ready in 88 of 89 matches,
@@ -435,6 +443,30 @@ namespace BrainImpl
             if (ph < 30.0f && onP && !partner->HasAura(R_FORBEARANCE) && !partner->HasAura(A_DIVINE_SHIELD) &&
                 Cast(c, partner, R_HOP, "hand of protection partner"))
                 return true;
+            // hpal.cds (arena R1e; owner's guide "PvP Holy Paladin Rotation, Cooldowns & Abilities", WotLK 3.3.5): the
+            // cooldowns of the standard 52/19 build that the brain never pressed. Replays 2026-11-20/21: Divine Sacrifice
+            // ready at the partner's death in 89 of 89 matches, Avenging Wrath cast only in duels, Righteous Fury never.
+            //   bit 1: Divine Sacrifice (30% of the partner's damage to us for 10 s, Divine Guardian) while the partner is
+            //          attacked below 60%, or below 85% under an enemy burst cooldown, and we are above 50%
+            //   bit 4: Avenging Wrath (+20% healing, 20 s) for a partner below 50% once Divine Shield is used up
+            //          (Forbearance / on cooldown - the two lock each other for 30 s)
+            if (uint32 cds = uint32(Pm(c, PRM_HPAL_CDS)); cds && !bot->duel)
+            {
+                bool pressed = false, burst = false;
+                for (Player* e : c.enemies)
+                {
+                    if (Controlled(e) || IsHealerP(e) || (e->GetVictim() != partner && e->GetTarget() != partner->GetGUID()))
+                        continue;
+                    pressed = true;
+                    if (EnemyBursting(e))
+                        burst = true;
+                }
+                if ((cds & 1u) && pressed && (ph < 60.0f || (burst && ph < 85.0f)) && hp > 50.0f && !bubbled &&
+                    Cast(c, bot, 64205, "divine sacrifice (partner pressed)", true))
+                    return true;
+                if ((cds & 4u) && pressed && ph < 50.0f && (forb || OnCd(bot, Rank(c, R_BUBBLE))) && !bot->HasAura(R_AVENGING))
+                    Cast(c, bot, R_AVENGING, "avenging wrath (healing)", true);
+            }
             // hpal.guard (Holy paladin R1): the saves by what is coming, not only by HP. In 796 of 819 lost 2v2 replays
             // (2026-11-18..20) the partner died first with the paladin at 49-98% HP; Hand of Sacrifice (0.6-0.9 per
             // match) waited for 45%, Hand of Protection (0.1-0.7) for 30%, the Hammer of Justice peel for 60%.
