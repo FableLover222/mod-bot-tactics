@@ -861,11 +861,32 @@ namespace BrainImpl
         // v116: the hold for an unused immunity is dropped (bench: warrior vs Ret world 31-1 -> 26-6, Bladestorm went out at
         // 18.6 s instead of 10.1 s; the old Ret bubbles low, a burst on a healthy paladin is not wasted)
         (void)immUp;
+        // team.burst_hold (arena R1d, default 0 = off; value = enemy healer mana %). The burst went out on contact (v78:
+        // "a 2v2 melee fight lasts ~40 s"). Now a healer fight lasts ~110 s and is decided when a healer runs dry -
+        // warrior + Disc mirror 2026-11-20/21 (218 first deaths): the killer's first Bladestorm came 11 s after the first
+        // hit (p25 10, p75 13) and was running in the 12 s before the kill in 5% of them; 1.05 Bladestorms per match.
+        // With the switch the cooldowns of the kit wait while the enemy healer is free and above that mana, until: the
+        // kill target is below team.burst_hold_hp, the healer is hard-CC'd / our target / dead, we are below 40%, or
+        // team.burst_hold_s seconds after the first contact (never lost to the timer).
+        if (inMelee && !s.engageMs)
+            s.engageMs = c.now ? c.now : 1;
+        bool burstHold = false;
+        if (float lim = Pm(c, PRM_TEAM_BURST_HOLD); lim > 0.5f && !bot->duel && !c.world && c.allies.size() > 1 && s.engageMs &&
+            c.now - s.engageMs < uint32(Pm(c, PRM_TEAM_BURST_HOLD_S) * 1000.0f) && Hp(tgt) >= Pm(c, PRM_TEAM_BURST_HOLD_HP) && Hp(bot) >= 40.0f)
+            for (Player* e : c.enemies)
+                if (IsHealerP(e) && e != tgt && e->getPowerType() == POWER_MANA && e->GetMaxPower(POWER_MANA) && HardCcLeft(e) < 1500 &&
+                    float(e->GetPower(POWER_MANA)) * 100.0f > lim * float(e->GetMaxPower(POWER_MANA)))
+                    burstHold = true;
         if (inMelee && !DamageImmune(tgt) && (killWindow || Hp(tgt) < Pm(c, PRM_MELEE_BURST_TGT_HP)))
             for (uint32 b : k.burst)
             {
                 if (!b)
                     continue;
+                if (burstHold)
+                {
+                    Act(c, "team: hold burst (enemy healer has mana)");
+                    break;
+                }
                 if ((b == W_BLADESTORM) && OurCcNear(c, 10.0f))
                     continue;
                 // arms.dodge_play bit 2: no Bladestorm into Evasion / Hand of Protection (6 s of dodged / immune hits)

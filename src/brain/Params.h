@@ -284,7 +284,10 @@
     X(HEALER_KICK_SHIELD_HP,    "healer.kick_shield_hp",       40,   0, 100)   /* ... bit 4: partner below this */ \
     X(CORE_SHARED_CD_FIX,       "core.shared_cd_fix",           0,   0, 1)     /* arena R1c: the brain keeps the real 5 min cooldown of Recklessness / Retaliation / Shield Wall (the core resets each to the 12 s shared category cooldown when another one is cast; Core.h SharedCdHeld) */ \
     X(TEAM_FOCUS_SYNC,          "team.focus_sync",              0,   0, 100)   /* arena R1c, teams with two DPS (3v3 / 5v5): coach score bonus for an enemy melee that sits on one of our ranged DPS - our melee comes back to it, both hit the same enemy (Team.h TeamCoachAdjust); 40 = more than the sticky term */ \
-    X(TEAM_NO_OFFDOT,           "team.no_offdot",               0,   0, 1)     /* arena R1c, Disc (SpecPriestDisc.h DiscDamage): no SW:Pain on an enemy that is not the kill target while a teammate has a breakable CC (mage, rogue, hunter, warlock, Ret, shaman, druid) */
+    X(TEAM_NO_OFFDOT,           "team.no_offdot",               0,   0, 1)     /* arena R1c, Disc (SpecPriestDisc.h DiscDamage): no SW:Pain on an enemy that is not the kill target while a teammate has a breakable CC (mage, rogue, hunter, warlock, Ret, shaman, druid) */ \
+    X(TEAM_BURST_HOLD,          "team.burst_hold",              0,   0, 100)   /* arena R1d, melee (RoleMelee.h): the kit's burst cooldowns wait while the enemy healer is free and above this mana % (0 = off; before: on contact, Bladestorm 11 s into the fight) */ \
+    X(TEAM_BURST_HOLD_HP,       "team.burst_hold_hp",          30,   0, 100)   /* ... released when the kill target is below this */ \
+    X(TEAM_BURST_HOLD_S,        "team.burst_hold_s",           80,   0, 600)   /* ... or this many seconds after the first melee contact */
 // clang-format on
 
 namespace BrainImpl

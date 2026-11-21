@@ -197,6 +197,7 @@ namespace BrainImpl
         uint32 shoutRunUntil = 0;    // team.shout_run: Charge / Intercept onto the enemy healer went out, the Shout follows until then
         uint32 lastTeamDispelMs = 0; // disc.team_dispel: last offensive Dispel Magic on the kill target
         uint32 kickDenySince = 0;    // healer.kick_trade: a needed heal has been blocked by a ready kick since (0 = not)
+        uint32 engageMs = 0;         // team.burst_hold: first melee contact with a target in this fight
         uint32 discMs[3] = {0, 0, 0}; // core.shared_cd_fix: our last Recklessness / Retaliation / Shield Wall
         uint32 kickTradeUntil = 0;   // ... casts are not held / cancelled for a kick until then
         uint32 lastPeelMs = 0;
