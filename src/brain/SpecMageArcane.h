@@ -10,23 +10,39 @@ namespace BrainImpl
     Kit MakeMageArcaneKit()
     {
         Kit k = MakeMageKit();
+        k.interrupt[0] = 0;  // Counterspell goes out from AfKick (SpecMageFire.h; the spec reflex, same place in the tick)
         return k;
     }
     Kit const KIT_MAGE_ARCANE = MakeMageArcaneKit();
 
     MageFlavor const FLAVOR_ARCANE = {SPELL_SCHOOL_MASK_ARCANE, M_FROSTBOLT, M_MAGEARMOR, M_MAGEARMOR};
 
+    bool ArcaneRotation(Ctx& c, Unit* t, float mana, bool moving);
+
+    // mage.af (SpecMageFire.h): AF_MANA, AF_STAND, AF_DISPEL here; AF_KICK is the spec reflex AfKick
     bool ArcaneMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
+        Player* bot = c.bot;
+        AfManaShield(c, mana);
+        if (AfHoldCast(c, SPELL_SCHOOL_MASK_ARCANE))
+            return true;
         if (MageReflexes(c, tgt, onMe, mana, FLAVOR_ARCANE))
             return true;
-        Player* bot = c.bot;
         // Slow every free enemy melee in reach (a cheap instant: the kite then wins)
-        for (Player* e : c.enemies)
-            if (IsMeleeP(e) && !Slowed(e) && !Controlled(e) && !InBreakableCc(e) && Dist(bot, e) < 30.0f &&
-                !e->HasAura(A_HOF) && Cast(c, e, M_SLOW, "slow melee"))
-                return true;
-        return false;
+        // (AF_DISPEL: at most every 8 s - Hand of Freedom, a powershift or Cleanse takes it off at once: 5.3 Slows per
+        // duel vs Ret, 1.9 vs Feral)
+        bool const slowOk = !AfOn(c, AF_DISPEL) || c.now - AfOf(c).slowMs > 8000;
+        if (slowOk)
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Slowed(e) && !Controlled(e) && !InBreakableCc(e) && Dist(bot, e) < 30.0f &&
+                    !e->HasAura(A_HOF) && Cast(c, e, M_SLOW, "slow melee"))
+                {
+                    AfOf(c).slowMs = c.now;
+                    return true;
+                }
+        // AF_STAND: Arcane Blasts under the melee (Scorch is the bait: a Fire lock costs Arcane only Fire Blast)
+        return AfStand(c, tgt, onMe, mana, Rank(c, M_SCORCH) ? uint32(M_SCORCH) : uint32(M_FROSTBOLT),
+                       CastMsOf(c, M_ABLAST), &ArcaneRotation);
     }
 
     bool ArcaneRotation(Ctx& c, Unit* t, float mana, bool moving)
@@ -63,9 +79,11 @@ namespace BrainImpl
                 Cast(c, t, M_AMISSILES, "arcane missiles (barrage)"))
                 return true;
             uint32 ms = CastMsOf(c, M_ABLAST);
-            if (MageCastOk(c, ms) && (stacks < 3 || mana > 40.0f))
+            // (g_afStand: AF_STAND decided the cast under the melee - SpecMageFire.h AfStand)
+            bool const stand = g_afStand;
+            if ((stand || MageCastOk(c, ms)) && (stacks < 3 || mana > 40.0f))
             {
-                if (MageRangedBait(c, t, ms, FLAVOR_ARCANE.baitSpell))
+                if (!stand && MageRangedBait(c, t, ms, FLAVOR_ARCANE.baitSpell))
                     return true;
                 if (MageToRange(c, t, M_ABLAST))
                     return true;
@@ -75,7 +93,7 @@ namespace BrainImpl
                 if (Ready(c, Rank(c, M_ABLAST)) && (Cast(c, t, M_FROSTBOLT, "frostbolt (arcane locked)") || Cast(c, t, M_FIREBALL, "fireball (arcane locked)")))
                     return true;
             }
-            else if (!MageCastOk(c, ms) && MageBait(c, t, FLAVOR_ARCANE.baitSpell))
+            else if (!stand && !MageCastOk(c, ms) && MageBait(c, t, FLAVOR_ARCANE.baitSpell))
                 return true;
         }
         if (Cast(c, t, M_ABARRAGE, moving ? "arcane barrage (moving)" : "arcane barrage"))
@@ -90,5 +108,5 @@ namespace BrainImpl
         return false;
     }
 
-    RangedSpec const SPEC_MAGE_ARCANE = {&KIT_MAGE_ARCANE, &ArcaneRotation, nullptr, &ArcaneMaintain, &MageWand, &MageKick};
+    RangedSpec const SPEC_MAGE_ARCANE = {&KIT_MAGE_ARCANE, &ArcaneRotation, nullptr, &ArcaneMaintain, &MageWand, &AfKick};
 }  // namespace BrainImpl
