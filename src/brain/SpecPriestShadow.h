@@ -22,7 +22,7 @@ namespace BrainImpl
     //               it and cast the whole rotation (vs rogue: 29 kite moves and 0.07 Mind Flay / 0.07 Vampiric Touch per
     //               duel; rooted, the layer swung the staff). A target inside 6 yd is no dead zone either (a priest has
     //               no minimum range: the 3 s of our Psychic Horror went into a step back).
-    //   SF_NOWASTE  nothing into Cloak of Shadows / Anti-Magic Shell / Spell Reflection (4 of 7 Devouring Plagues in the
+    //   SF_NOWASTE  nothing into Cloak of Shadows / Anti-Magic Shell / Spell Reflection (4 of 6 Devouring Plagues in the
     //               owner's duels went into the Cloak)
     //   SF_SHIELD   PW:Shield before the hits, not after them: attacked at any HP, a melee coming at us, a stealthed
     //               opponent we wait for (the owner opened on a priest whose shield had run out 24 s earlier)
