@@ -117,6 +117,17 @@
     X(RET_SACRIFICE_ALLY_HP,    "ret.sacrifice_ally_hp",       35,   0, 100) \
     X(RET_SACRIFICE_SELF_HP,    "ret.sacrifice_self_hp",       60,   0, 100) \
     X(RET_HAMMER_HP,            "ret.hammer_hp",               20,   0, 20) \
+    /* Holy paladin R1 (SpecPaladinHoly.h, FABLE_HPAL_R1.md), all off until A/B */ \
+    X(HPAL_BEACON,              "hpal.beacon",                  0,   0, 7)     /* Holy paladin R1 bits: 1 a Beacon of Light that was stripped (Dispel Magic / Purge) is not re-bought for hpal.beacon_lock_s, 2 in a 2v2 Beacon only while both of us are under pressure, on the one with more HP (heals go to the other), 4 Sacred Shield on whoever is attacked, re-cast 10 s after a strip at the earliest, kept up between heals */ \
+    X(HPAL_BEACON_LOCK_S,       "hpal.beacon_lock_s",          40,   0, 120)   /* ... bit 1: seconds without a new Beacon after a strip */ \
+    X(HPAL_CLEANSE,             "hpal.cleanse",                 0,   0, 7)     /* Holy paladin R1 bits: 1 a poison whose owner is still on the target (Wound / Crippling / Deadly Poison of a rogue in reach) stays on, any other non-CC Cleanse at most every hpal.cleanse_gap_s, 2 snares are Hand of Freedom's job (no Cleanse for a snare; a root only while Hand of Freedom is down), 4 Unstable Affliction on the target: Cleanse only a hard CC and only above 50% own HP */ \
+    X(HPAL_CLEANSE_GAP_S,       "hpal.cleanse_gap_s",           6,   0, 60)    /* ... bit 1 */ \
+    X(HPAL_MANA,                "hpal.mana",                    0,   0, 7)     /* Holy paladin R1 bits: 1 Divine Plea early (below hpal.plea_mana, team above hpal.plea_safe_hp, no enemy burst cooldown), 2 Divine Illumination when the healing starts, Holy Light under it, 4 below hpal.topup_mana no top-up Flash of Light above 85% and no damage spells (target above 25%) */ \
+    X(HPAL_PLEA_MANA,           "hpal.plea_mana",              80,   0, 100)   /* ... bit 1 */ \
+    X(HPAL_PLEA_SAFE_HP,        "hpal.plea_safe_hp",           65,   0, 100)   /* ... bit 1: lowest ally above this */ \
+    X(HPAL_TOPUP_MANA,          "hpal.topup_mana",             60,   0, 100)   /* ... bit 4 */ \
+    X(HPAL_GUARD,               "hpal.guard",                   0,   0, 7)     /* Holy paladin R1 bits (an enemy with a burst cooldown is on the partner, partner below hpal.guard_hp): 1 Hand of Sacrifice at once (not only below 45%), 4 Hammer of Justice on the burster; 2 Hand of Protection on a hard-CC'd partner below 50% with only physical attackers on it (not only below 30%) */ \
+    X(HPAL_GUARD_HP,            "hpal.guard_hp",               85,   0, 100)   /* ... bits 1 and 4 */ \
     /* unused-abilities audit 2026-11-17 (UNUSED_ABILITIES.md): 1 = cast it, 0 = the behaviour before (off until A/B) */ \
     X(ARCANE_POM,               "arcane.pom",                   0,   0, 1)     /* Presence of Mind -> instant Arcane Blast */ \
     X(ENH_FIRE_ELE,             "enh.fire_elemental",           0,   0, 1)     /* Fire Elemental Totem as burst */ \

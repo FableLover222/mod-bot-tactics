@@ -47,6 +47,94 @@ namespace BrainImpl
         return false;
     }
 
+    struct HPalMem
+    {
+        uint32 beaconSeenMs = 0;  // last tick our Beacon of Light was on somebody, and what it had left then
+        int32 beaconLeft = 0;
+        uint32 beaconLockMs = 0;  // hpal.beacon bit 1: no new Beacon before this time (it was stripped)
+        uint32 ssSeenMs = 0;      // the same for Sacred Shield (hpal.beacon bit 4)
+        int32 ssLeft = 0;
+        uint32 ssLockMs = 0;
+        uint32 cleanseMs = 0;     // last Cleanse (hpal.cleanse bit 1)
+    };
+    std::mutex g_hpalLock;
+    std::unordered_map<uint64, HPalMem> g_hpal;
+    HPalMem& HPalOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_hpalLock);
+        return g_hpal[c.bot->GetGUID().GetRawValue()];
+    }
+
+    // hpal.beacon: our aura was on a teammate a moment ago with time left and is gone now = stripped (Dispel Magic,
+    // Purge, Devour Magic; its holder dying counts too). lockS > 0: no new one for that long.
+    void HPalTrackAura(Ctx& c, uint32 first, uint32& seenMs, int32& left, uint32& lockMs, float lockS)
+    {
+        uint32 id = Rank(c, first);
+        if (!id)
+            return;
+        Aura* au = nullptr;
+        for (Player* a : c.allies)
+            if ((au = a->GetAura(id, c.bot->GetGUID())))
+                break;
+        if (au)
+        {
+            seenMs = c.now;
+            left = au->GetDuration();
+            return;
+        }
+        if (seenMs && lockS > 0.0f && c.now - seenMs < 4000 && left > int32(c.now - seenMs) + 1500)
+            lockMs = c.now + uint32(lockS * 1000.0f);
+        seenMs = 0;
+    }
+
+    // hpal.beacon (Holy paladin R1). Replays 2026-11-18..20, warrior + Holy paladin vs warrior + Disc: 3 wins of 256,
+    // the paladin at 4% mana when its warrior died (below 15% in 227 of 249 such losses), itself at 77% HP. The Disc's
+    // Dispel Magic took Beacon of Light off the warrior and the paladin bought it back at once: 5.7 Beacons per 74 s
+    // match (35% of base mana each, ~10% of its pool: half a mana bar per match), 4 of them in the first 12 s.
+    //   bit 1: a stripped Beacon is not re-bought for hpal.beacon_lock_s
+    //   bit 2: in a 2v2 Beacon only pays while both of us take damage (it copies a heal to the other one): cast it only
+    //          then, on the one with more HP - the heals go to the lower one, and the enemy's dispels sit on its kill
+    //          target
+    //   bit 4: Sacred Shield on whoever is attacked (us when only we are), re-cast 10 s after a strip at the earliest
+    // pt = the partner (not us) or nullptr. true = used the GCD.
+    bool HPalUpkeep(Ctx& c, Player* onMe, Player* pt, HPalMem& m)
+    {
+        Player* bot = c.bot;
+        uint32 bits = uint32(Pm(c, PRM_HPAL_BEACON));
+        ObjectGuid me = bot->GetGUID();
+        uint32 bl = Rank(c, HL_BEACON);
+        if (bl && pt && c.now >= m.beaconLockMs && !bot->HasAura(bl, me) && !pt->HasAura(bl, me))
+        {
+            Player* tgt = pt;
+            bool want = true;
+            if ((bits & 2u) && c.allies.size() == 2)
+            {
+                bool selfPress = onMe || AttackersOf(c, bot) > 0 || Hp(bot) < 80.0f;
+                bool ptPress = AttackersOf(c, pt) > 0 || Hp(pt) < 80.0f;
+                want = selfPress && ptPress && ManaPct(bot) > 15.0f;
+                tgt = Hp(bot) >= Hp(pt) ? bot : pt;
+            }
+            if (want && Cast(c, tgt, HL_BEACON, "beacon of light"))
+                return true;
+        }
+        uint32 ss = Rank(c, HL_SACREDSHIELD);
+        if (!ss)
+            return false;
+        Player* tgt = pt ? pt : bot;
+        if ((bits & 4u) && pt)
+        {
+            if (c.now < m.ssLockMs)
+                return false;
+            int aMe = AttackersOf(c, bot) + (onMe ? 1 : 0), aPt = AttackersOf(c, pt);
+            tgt = (aMe > 0 && aPt == 0) ? bot : pt;
+            Player* other = tgt == bot ? pt : bot;
+            // it sits on the other one: move it only when that one is left alone and the new target is hurt
+            if (other->HasAura(ss, me) && !(Hp(tgt) < 80.0f && (other == bot ? aMe : aPt) == 0))
+                return false;
+        }
+        return !tgt->HasAura(ss, me) && Cast(c, tgt, HL_SACREDSHIELD, "sacred shield");
+    }
+
     // A 1v1 (duel / lone world fight) is won by damage, not by topping up. Real Holy paladins walk
     // into the enemy, Judge, Holy Shock, Exorcism, Hammer of Justice into damage, Hammer of Wrath, Avenging Wrath when
     // ahead, and heal themselves in short bursts below ~60%. Before: ladder 2 Holy pal 14% (0-16 vs 19 of 26 specs),
@@ -166,6 +254,14 @@ namespace BrainImpl
             return HPalSolo(c, c.enemies[0], onMe);
         float hp = Hp(bot), lh = Hp(low);
         int onMeN = AttackersOf(c, bot);
+        HPalMem& hm = HPalOf(c);
+        uint32 const beaconBits = uint32(Pm(c, PRM_HPAL_BEACON));
+        if (beaconBits)
+        {
+            HPalTrackAura(c, HL_BEACON, hm.beaconSeenMs, hm.beaconLeft, hm.beaconLockMs,
+                          (beaconBits & 1u) ? Pm(c, PRM_HPAL_BEACON_LOCK_S) : 0.0f);
+            HPalTrackAura(c, HL_SACREDSHIELD, hm.ssSeenMs, hm.ssLeft, hm.ssLockMs, (beaconBits & 4u) ? 10.0f : 0.0f);
+        }
         bool forb = bot->HasAura(R_FORBEARANCE);
         bool bubbled = bot->HasAura(A_DIVINE_SHIELD);
         // our own survival
@@ -203,6 +299,10 @@ namespace BrainImpl
         }
         // dispel priorities: partner CC, self CC
         if (HealerDispel(c, R_CLEANSE, DM_MAGIC | DM_POISON | DM_DISEASE, low, partner))
+            return true;
+        // hpal.beacon: Beacon of Light / Sacred Shield are part of the healing (the Utility step is only reached with
+        // everybody above 95%) - kept up between heals while nobody is about to die
+        if (beaconBits && lh > 40.0f && HPalUpkeep(c, onMe, partner && partner != bot ? partner : nullptr, hm))
             return true;
         // Divine Favor + Holy Shock in an emergency
         if (lh < 35.0f)
@@ -255,12 +355,21 @@ namespace BrainImpl
         Player* bot = c.bot;
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         Player* pt = partner && partner != bot ? partner : bot;
-        uint32 bl = Rank(c, HL_BEACON);
-        if (bl && pt != bot && !pt->HasAura(bl, bot->GetGUID()) && Cast(c, pt, HL_BEACON, "beacon of light"))
-            return true;
-        uint32 ss = Rank(c, HL_SACREDSHIELD);
-        if (ss && !pt->HasAura(ss, bot->GetGUID()) && Cast(c, pt, HL_SACREDSHIELD, "sacred shield"))
-            return true;
+        if (uint32(Pm(c, PRM_HPAL_BEACON)))
+        {
+            // hpal.beacon: strip lock, placement, Sacred Shield target (HPalUpkeep)
+            if (HPalUpkeep(c, MeleeOn(c, bot, 7.0f), pt != bot ? pt : nullptr, HPalOf(c)))
+                return true;
+        }
+        else
+        {
+            uint32 bl = Rank(c, HL_BEACON);
+            if (bl && pt != bot && !pt->HasAura(bl, bot->GetGUID()) && Cast(c, pt, HL_BEACON, "beacon of light"))
+                return true;
+            uint32 ss = Rank(c, HL_SACREDSHIELD);
+            if (ss && !pt->HasAura(ss, bot->GetGUID()) && Cast(c, pt, HL_SACREDSHIELD, "sacred shield"))
+                return true;
+        }
         // Divine Plea: mana while the team is fine
         if (mana < 65.0f && Hp(low) > 60.0f && Cast(c, bot, R_PLEA, "divine plea"))
             return true;
