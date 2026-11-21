@@ -111,6 +111,7 @@
     X(UDK_COIL_RANGE_RP,        "udk.coil_range_rp",           40,  40, 130)   /* ... or this, out of melee */ \
     X(UDK_COIL_DUMP_RP,         "udk.coil_dump_rp",            40,  40, 130)   /* filler dump */ \
     X(DK_FABLE_VARIANT,         "dk.fable_variant",             0,   0, 511)   /* Fable variant: 0 off, 1 all, else bits (SpecDkUnholy.h UF_*) */ \
+    X(DK_R1,                    "dk.r1",                        0,   0, 127)   /* Death knight R1 bits (SpecDkUnholy.h DR_*, FABLE_DK_R1.md): 1 Death Grip kept while Chains of Ice can do the job (not as the opener vs a caster / hunter), pull when rooted, 2 no medallion on a root / snare, 4 Anti-Magic Shell when frozen by a mage with Deep Freeze ready, 8 Unholy: Summon Gargoyle at the first 60 runic power (no Death Coil before it), 16 Icebound Fortitude inside a stun, 32 Unholy: ghoul Leap + Gnaw on casts, 64 Frost: Death Strike below 85% */ \
     /* Retribution paladin (SpecPaladinRet.h) */ \
     X(RET_PLEA_MANA,            "ret.plea_mana",               35,   0, 100)   /* Divine Plea below this mana % */ \
     X(RET_FLASH_AOW_HP,         "ret.flash_aow_hp",            60,   0, 100)   /* Art of War Flash of Light below */ \
