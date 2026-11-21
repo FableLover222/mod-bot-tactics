@@ -586,6 +586,10 @@ namespace BrainImpl
         return false;
     }
 
+    // dk.r1 (SpecDkUnholy.h): Death Grip kept for the Blink / root, the medallion kept for a stun
+    bool DkGripHold(Ctx& c, Player* tgt);
+    bool DkKeepMedallion(Ctx& c);
+
     void MeleeTick(Ctx& c, MeleeSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -683,7 +687,7 @@ namespace BrainImpl
                     return;
                 }
             // Death Grip: the target runs (unslowed, not on us) or sits out of our reach
-            if (k.gapPull && d > 9.0f && (!Slowed(tgt) || d > 15.0f) && !tgt->HasAura(A_DETERRENCE) &&
+            if (k.gapPull && d > 9.0f && (!Slowed(tgt) || d > 15.0f) && !tgt->HasAura(A_DETERRENCE) && !DkGripHold(c, tgt) &&
                 Cast(c, tgt, k.gapPull, "death grip (stick)"))
             {
                 s.lastGapMs = c.now;
@@ -738,7 +742,7 @@ namespace BrainImpl
             }
             else if (!Rooted(bot))
                 s.deadZoneSince = 0;
-            if (held && UseMedallion(c, "snare / root vs kiting target"))
+            if (held && !DkKeepMedallion(c) && UseMedallion(c, "snare / root vs kiting target"))
             {
                 s.deadZoneSince = 0;
                 return;

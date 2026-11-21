@@ -31,6 +31,8 @@ namespace BrainImpl
     bool DkBloodMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        if (DkMaintainR1(c, t))  // dk.r1 (SpecDkUnholy.h): Anti-Magic Shell when frozen, Death Grip out of a root
+            return true;
         if (!bot->HasAura(D_UNHOLY_PRES) && !bot->HasAura(48266) && !bot->HasAura(48263) && Cast(c, bot, 48266, "blood presence"))
             return true;
         uint32 horn = Rank(c, D_HORN);

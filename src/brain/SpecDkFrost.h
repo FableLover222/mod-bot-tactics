@@ -40,6 +40,8 @@ namespace BrainImpl
     bool DkFrostMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        if (DkMaintainR1(c, t))  // dk.r1 (SpecDkUnholy.h): Anti-Magic Shell when frozen, Death Grip out of a root
+            return true;
         if (!bot->HasAura(D_UNHOLY_PRES) && !bot->HasAura(48266) && !bot->HasAura(48263) && Cast(c, bot, DF_BLOOD_PRES, "blood presence"))
             return true;
         uint32 horn = Rank(c, D_HORN);
@@ -98,7 +100,8 @@ namespace BrainImpl
             return true;
         // Death Strike instead of Obliterate when hurt (same runes, heals 5% per disease): brain mirror, 32 duels per
         // arm, vs Arms 41% -> 91%, vs Feral 34% -> 78%
-        if (ff && bp && Hp(bot) < 65.0f && Cast(c, t, D_DEATHSTRIKE, "death strike (heal)"))
+        // dk.r1 DR_FROST_DS: from 85% (R1 replays: 2.7-4.6 Death Strikes per won duel, 0.2-0.7 per lost one)
+        if (ff && bp && Hp(bot) < ((DkR1(c) & DR_FROST_DS) ? 85.0f : 65.0f) && Cast(c, t, D_DEATHSTRIKE, "death strike (heal)"))
             return true;
         if (Cast(c, t, D_OBLITERATE, "obliterate"))
             return true;

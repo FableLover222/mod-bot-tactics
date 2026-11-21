@@ -38,6 +38,150 @@ namespace BrainImpl
         return v == 1 ? uint32(UF_ALL) : (v & ~1u);
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // Death knight R1 (FABLE_DK_R1.md, 2026-11-21). Switch: dk.r1 (Params.h), bits, default 0 = nothing below runs.
+    // Works with and without dk.fable_variant. Bits 1, 2, 4, 16 are for all three specs, 8 / 32 Unholy, 64 Frost.
+    // What the replays showed (mask 816 duels): vs a Frost mage Death Grip was the first action of 100% of the duels
+    // and on cooldown at 83-88% of the Blinks; the medallion went on a root / snare in 98% of its uses (at 7.6 s) and was
+    // gone at 86% of the Deep Freezes, which land 1.4 s after the root with Anti-Magic Shell ready at 46% of them;
+    // Icebound Fortitude was cast inside a stun 0.03-0.39 times per duel (17-37% HP lost in stuns per lost duel);
+    // Summon Gargoyle came out at 14-32 s and in only 40-47% of the lost duels vs warrior / rogue / mage (Death Coil
+    // had spent the 60 runic power); Frost: Death Strike 2.7-4.6 per won duel, 0.2-0.7 per lost one.
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32
+    {
+        DR_GRIP = 1,      // vs a caster / hunter: no Death Grip while Chains of Ice can do the job (not as the opener);
+                          // rooted: Death Grip pulls the target into melee
+        DR_MEDAL = 2,     // no medallion on a root / snare (Grip, Chains, Death Coil reach); it stays for stuns / Polymorph
+        DR_AMS = 4,       // frozen by a mage with Deep Freeze ready: Anti-Magic Shell at once
+        DR_GARG = 8,      // Unholy: Summon Gargoyle at the first 60 runic power, also from range; no Death Coil before it
+        DR_STUN = 16,     // Icebound Fortitude inside a stun (2.5+ s left, an enemy on us, below 90%)
+        DR_GHOUL = 32,    // Unholy: ghoul Leap to a target that got away, Gnaw on a cast our Mind Freeze cannot stop
+        DR_FROST_DS = 64  // Frost: Death Strike instead of Obliterate below 85% (not 65%)
+    };
+    constexpr uint32 D_LEAP = 47482, D_DEEP_FREEZE = 44572;
+
+    uint32 DkR1(Ctx& c) { return c.bot->getClass() == CLASS_DEATH_KNIGHT ? uint32(Pm(c, PRM_DK_R1)) : 0u; }
+
+    // RoleMelee.h, Death Grip rule: true = keep it. A target that does not kite yet is chained first (same tick, the
+    // snare rule further down); the Grip is for the Blink / Disengage that follows, a root on us, a long cast.
+    bool DkGripHold(Ctx& c, Player* tgt)
+    {
+        if (!(DkR1(c) & DR_GRIP) || !tgt || IsMeleeP(tgt))
+            return false;
+        Player* bot = c.bot;
+        if (Slowed(bot) || Slowed(tgt) || tgt->HasAura(A_HOF))
+            return false;
+        if (Spell* sp = tgt->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            if (sp->GetCastTime() >= 1500 && sp->GetCastTimeRemaining() > 400)
+                return false;
+        uint32 chains = Rank(c, D_CHAINS);
+        return chains && Ready(c, chains) && !SnareImmune(c, tgt, D_CHAINS);
+    }
+
+    // RoleMelee.h, "snare / root vs kiting target": true = the medallion is not spent on it.
+    bool DkKeepMedallion(Ctx& c) { return (DkR1(c) & DR_MEDAL) != 0; }
+
+    // Start of every DK Maintain hook (it runs before the role layer's grip / medallion / snare rules).
+    bool DkMaintainR1(Ctx& c, Player* t)
+    {
+        uint32 r = DkR1(c);
+        if (!r)
+            return false;
+        Player* bot = c.bot;
+        // frozen by a mage (Frost Nova, Freeze, Frostbite, Shattered Barrier) whose Deep Freeze is ready: the shell
+        // makes the stun fail and takes 75% of the Ice Lance / Frostbolt that comes with it
+        if ((r & DR_AMS) && !bot->HasAura(D_AMS))
+        {
+            bool frozen = false;
+            for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+                if ((eff->GetSpellInfo()->GetSchoolMask() & SPELL_SCHOOL_MASK_FROST) && eff->GetBase()->GetDuration() > 1000)
+                    frozen = true;
+            if (frozen)
+                for (Player* e : c.enemies)
+                    if (e->getClass() == CLASS_MAGE && e->HasSpell(D_DEEP_FREEZE) && SeenCdLeft(e, D_DEEP_FREEZE) == 0 &&
+                        !Controlled(e) && Dist(bot, e) < 36.0f && Los(bot, e) && Cast(c, bot, D_AMS, "anti-magic shell (frozen)"))
+                        return true;
+        }
+        // rooted with a caster / hunter out of reach: pull it to us (the role rule wants it unsnared or beyond 15 yd)
+        if ((r & DR_GRIP) && t && !IsMeleeP(t) && Rooted(bot) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 7.0f &&
+            !t->HasAura(A_DETERRENCE) && !DamageImmune(t) && !InBreakableCc(t) && Cast(c, t, D_GRIP, "death grip (rooted: pull)"))
+        {
+            c.s->lastGapMs = c.now;
+            return true;
+        }
+        return false;
+    }
+
+    // BrainImpl.h, Controlled branch: Icebound Fortitude is usable while stunned (the core decides; with the immunity
+    // purge it also ends the stun). Before the medallion.
+    bool DkControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!(DkR1(c) & DR_STUN) || !bot->HasAuraType(SPELL_AURA_MOD_STUN) || bot->HasAura(D_IBF))
+            return false;
+        if (HardCcLeft(bot) < 2500 || Hp(bot) > 90.0f)
+            return false;
+        bool attacked = false;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && Dist(e, bot) < 36.0f)
+                attacked = true;
+        return attacked && Cast(c, bot, D_IBF, "icebound fortitude (in a stun)", true);
+    }
+
+    // Summon Gargoyle is ready and the target can take it: runic power is not spent on Death Coil until it is out.
+    bool DkGargSave(Ctx& c, Player* t)
+    {
+        if (!(DkR1(c) & DR_GARG) || !t)
+            return false;
+        uint32 g = Rank(c, D_GARGOYLE);
+        return g && !OnCd(c.bot, g) && !DamageImmune(t) && Hp(t) > 20.0f;
+    }
+
+    bool DkGargEarly(Ctx& c, Player* t)
+    {
+        return DkGargSave(c, t) && !InBreakableCc(t) && Cast(c, t, D_GARGOYLE, "summon gargoyle (early)");
+    }
+
+    // Ghoul vs a target that kites / casts: Leap closes the gap, Gnaw is the interrupt where Mind Freeze does not reach.
+    void DkGhoulR1(Ctx& c, Player* t)
+    {
+        if (!(DkR1(c) & DR_GHOUL) || !t)
+            return;
+        Player* bot = c.bot;
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive() || Controlled(pet))
+            return;
+        if (pet->HasSpell(D_GNAW) && !pet->HasSpellCooldown(D_GNAW))
+            for (Player* e : c.enemies)
+            {
+                Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                bool channel = false;
+                if (!sp)
+                {
+                    sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                    channel = sp != nullptr;
+                }
+                if (!sp || Controlled(e) || InBreakableCc(e) || e->HasAura(D_IBF) || pet->GetDistance(e) > 5.0f)
+                    continue;
+                if (!channel && (sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 300))
+                    continue;
+                // our own interrupt is in reach and ready: the role layer takes it
+                if (bot->IsWithinMeleeRange(e) && !OnCd(bot, Rank(c, D_FREEZE)))
+                    continue;
+                if (BtPvp::DrAllows(e, D_GNAW) && pet->CastSpell(e, D_GNAW, false) == SPELL_CAST_OK)
+                {
+                    Act(c, "ghoul gnaw (cast)");
+                    return;
+                }
+            }
+        float pd = pet->GetDistance(t);
+        if (pd > 8.0f && pd < 28.0f && pet->GetVictim() == t && !Rooted(pet) && !InBreakableCc(t) && !DamageImmune(t) &&
+            pet->HasSpell(D_LEAP) && !pet->HasSpellCooldown(D_LEAP) && pet->IsWithinLOSInMap(t) &&
+            pet->CastSpell(t, D_LEAP, false) == SPELL_CAST_OK)
+            Act(c, "ghoul leap");
+    }
+
     bool FableMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
@@ -63,6 +207,9 @@ namespace BrainImpl
         if (!pet || !pet->IsAlive() || Controlled(pet))
             return;
         bool free1v1 = (fv & UF_GNAW) && c.enemies.size() == 1;
+        // dk.r1 DR_GHOUL: vs a caster / hunter the stun is kept for a cast (DkGhoulR1) and the kill window
+        if ((DkR1(c) & DR_GHOUL) && t && !IsMeleeP(t))
+            free1v1 = false;
         bool gnawUp = pet->HasSpell(D_GNAW) && !pet->HasSpellCooldown(D_GNAW);
         if (gnawUp)
         {
@@ -202,7 +349,8 @@ namespace BrainImpl
         uint32 capRp = bank ? maxRp - 10 : uint32(Pm(c, PRM_UDK_COIL_CAP_RP));
         uint32 rangeRp = bank ? std::max<uint32>(80, uint32(Pm(c, PRM_UDK_COIL_RANGE_RP))) : uint32(Pm(c, PRM_UDK_COIL_RANGE_RP));
         uint32 dumpRp = bank ? maxRp - 10 : uint32(Pm(c, PRM_UDK_COIL_DUMP_RP));
-        bool shell = t->HasAura(D_AMS);
+        // dk.r1 DR_GARG: the 60 runic power of a ready Summon Gargoyle are not spent on Death Coil
+        bool shell = t->HasAura(D_AMS) || DkGargSave(c, t);
         if (!shell && (rp >= capRp || (rp >= rangeRp && !inMelee)) && Cast(c, t, D_COIL, "death coil"))
             return true;
         if (!ff && Cast(c, t, D_ICY, "icy touch"))
@@ -248,6 +396,8 @@ namespace BrainImpl
 
     bool UnholyMaintain(Ctx& c, Player* t)
     {
+        if (DkMaintainR1(c, t))
+            return true;
         if (UdkFable(c) & UF_ROT)
             return FableMaintain(c, t);
         Player* bot = c.bot;
@@ -296,6 +446,10 @@ namespace BrainImpl
 
     bool UnholyTricks(Ctx& c, Player* t, bool killWindow)
     {
+        // dk.r1: ghoul Leap / Gnaw on a cast (DR_GHOUL), Summon Gargoyle as soon as it can be paid (DR_GARG)
+        DkGhoulR1(c, t);
+        if (DkGargEarly(c, t))
+            return true;
         if (uint32 fv = UdkFable(c))
             return FableTricks(c, t, killWindow, fv);
         Player* bot = c.bot;
@@ -333,8 +487,9 @@ namespace BrainImpl
         bool ff = t->HasAura(D_FROST_FEVER, bot->GetGUID());
         bool bp = t->HasAura(D_BLOOD_PLAGUE, bot->GetGUID());
         uint32 rp = bot->GetPower(POWER_RUNIC_POWER) / 10;
+        bool gargSave = DkGargSave(c, t);  // dk.r1 DR_GARG
         // Death Coil when runic power caps / the target is out of reach
-        if ((rp >= uint32(Pm(c, PRM_UDK_COIL_CAP_RP)) || (rp >= uint32(Pm(c, PRM_UDK_COIL_RANGE_RP)) && !bot->IsWithinMeleeRange(t))) && Cast(c, t, D_COIL, "death coil"))
+        if (!gargSave && (rp >= uint32(Pm(c, PRM_UDK_COIL_CAP_RP)) || (rp >= uint32(Pm(c, PRM_UDK_COIL_RANGE_RP)) && !bot->IsWithinMeleeRange(t))) && Cast(c, t, D_COIL, "death coil"))
             return true;
         if (!ff && Cast(c, t, D_ICY, "icy touch"))
             return true;
@@ -352,7 +507,7 @@ namespace BrainImpl
             return true;
         if (Cast(c, t, D_BLOODSTRIKE, "blood strike"))
             return true;
-        if (rp >= uint32(Pm(c, PRM_UDK_COIL_DUMP_RP)) && Cast(c, t, D_COIL, "death coil (dump)"))
+        if (!gargSave && rp >= uint32(Pm(c, PRM_UDK_COIL_DUMP_RP)) && Cast(c, t, D_COIL, "death coil (dump)"))
             return true;
         if (!ff || !bp)
             return false;
