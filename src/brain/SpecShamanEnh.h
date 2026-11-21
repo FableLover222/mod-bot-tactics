@@ -171,18 +171,44 @@ namespace BrainImpl
                 return true;
         }
         // Tremor Totem: a fear class close (priest / warlock), or a feared teammate
-        bool fear = false;
+        bool fear = false, feared = false;
         for (Player* e : c.enemies)
             if ((e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_WARLOCK) && Dist(bot, e) < 20.0f && !Controlled(e))
                 fear = true;
         for (Player* a : c.allies)
             if (a->HasAuraType(SPELL_AURA_MOD_FEAR) && Dist(bot, a) < 25.0f)
-                fear = true;
-        if (fear && !TotemNear(c, SH_TREMOR, 25.0f) && Cast(c, bot, SH_TREMOR, "tremor totem"))
+                fear = feared = true;
+        // EF_EARTH: a warrior next to us whose Intimidating Shout we have not seen on cooldown (2 min): Tremor stands
+        // before the shout (R1: 0.8 shouts and 6.2 s of fear on us per Arms duel, Tremor 0.0). Once it is used the slot
+        // goes back to Strength of Earth.
+        if (fb & EF_EARTH)
+            for (Player* e : c.enemies)
+                if (e->getClass() == CLASS_WARRIOR && Dist(bot, e) < 15.0f && !Controlled(e) && e->HasSpell(5246) &&
+                    SeenCdLeft(e, 5246) == 0)
+                    fear = true;
+        // EF_EARTH: a Tremor that was just replaced / left behind comes back after 8 s at the earliest unless somebody is
+        // feared right now (R1 vs Shadow priest: 4.6 Tremor + 1.9 Strength of Earth per 25 s duel, each replacing the other)
+        bool const tremorOk = !(fb & EF_EARTH) || feared || c.now - em.tremorMs > 8000;
+        if (fear && tremorOk && !TotemNear(c, SH_TREMOR, 25.0f) && Cast(c, bot, SH_TREMOR, "tremor totem"))
+        {
+            em.tremorMs = c.now;
             return true;
+        }
         if (!t)
             return false;
         float d = Dist(bot, t);
+        // EF_EARTH: Earthbind Totem at our feet against our own snares. Earthen Power (2/2 in the PvP build): each pulse
+        // (on the drop, then every 3 s) takes all snares off party members within reach of the totem. Only when a snare
+        // really sits on us, we are not rooted, and the target is out of reach; not while the slot is Tremor's.
+        // R1 vs a brain Frost mage: 150 s of snare auras summed per 47 s duel, 75% of the duel at 5.5-20 yd.
+        if ((fb & EF_EARTH) && !fear && (bot->HasSpell(51524) || bot->HasSpell(51523)) &&
+            bot->HasAuraWithMechanic(1 << MECHANIC_SNARE) && !Rooted(bot) && !bot->IsWithinMeleeRange(t) && d > 5.0f &&
+            d < 30.0f && c.now - em.bindMs > 4000 && !TotemNear(c, SH_EARTHBIND, 8.0f))
+        {
+            em.bindMs = c.now;
+            if (Cast(c, bot, SH_EARTHBIND, "earthbind totem (earthen power)"))
+                return true;
+        }
         // Earthbind vs a target that kites us (in reach of the totem)
         if (d > 5.0f && d < 10.0f && !Slowed(t) && !t->HasAura(A_HOF) && t->isMoving() && !TotemNear(c, SH_EARTHBIND, 15.0f) &&
             Cast(c, bot, SH_EARTHBIND, "earthbind totem"))
@@ -200,7 +226,9 @@ namespace BrainImpl
         // totems for the fight once in melee and the fight stands (both standing)
         if (bot->IsWithinMeleeRange(t) && !t->isMoving() && Hp(t) > 40.0f)
         {
-            if (!TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
+            // EF_EARTH: not over a Tremor we want, nor (vs a ranged target) over the Earthbind that keeps our snares off
+            bool const earthBusy = (fb & EF_EARTH) && (fear || (!IsMeleeP(t) && c.now - em.bindMs < 15000));
+            if (!earthBusy && !TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
                 return true;
             // EF_GROUND: vs a caster / hunter target the air slot is Grounding's (each Windfury Totem would be replaced
             // 15 s later, a GCD each way)
