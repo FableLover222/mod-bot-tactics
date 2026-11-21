@@ -447,19 +447,38 @@ namespace BrainImpl
                         if (IsHealerP(e) && e->getPowerType() == POWER_MANA && e->GetMaxPower(POWER_MANA) &&
                             e->GetPower(POWER_MANA) * 100 >= e->GetMaxPower(POWER_MANA) * 12 && !InBreakableCc(e) && !DamageImmune(e))
                             eh = e;
-                    float de = eh ? bot->GetDistance2d(eh) : 0.0f;
-                    if (eh && de > 27.5f && de < 48.0f && Los(bot, eh))
+                    // (R1c: the range test is the cast's own - Dist - and the spot is searched on a 25 yd circle around the
+                    // healer, nearest walk first: clear of enemy melee by 10 yd, in sight of the healer and of our partner.
+                    // R1b took only the point on the straight line; with the melee fight on that line the priest stopped
+                    // 30.4 yd out - side B of the smoke run: 0 Mana Burns in 8 matches, side A 2.5 per match.)
+                    if (eh && Dist(bot, eh) > 28.5f && bot->GetDistance2d(eh) < 50.0f)
                     {
-                        float f = 26.0f / de;
-                        float px = eh->GetPositionX() + (bot->GetPositionX() - eh->GetPositionX()) * f;
-                        float py = eh->GetPositionY() + (bot->GetPositionY() - eh->GetPositionY()) * f;
-                        bool clear = !partner || partner == bot || partner->GetDistance2d(px, py) < 34.0f;
-                        for (Player* e : c.enemies)
-                            if (IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(px, py) < 13.0f)
-                                clear = false;
-                        if (clear)
+                        float base = std::atan2(bot->GetPositionY() - eh->GetPositionY(), bot->GetPositionX() - eh->GetPositionX());
+                        float bx = 0.0f, by = 0.0f, bz = 0.0f, bestWalk = 24.0f;
+                        for (float off : {0.0f, 0.35f, -0.35f, 0.7f, -0.7f, 1.05f, -1.05f, 1.4f, -1.4f})
                         {
-                            MoveTo(c, px, py, eh->GetPositionZ() + (bot->GetPositionZ() - eh->GetPositionZ()) * f, "step to mana burn range");
+                            float px = eh->GetPositionX() + 25.0f * std::cos(base + off);
+                            float py = eh->GetPositionY() + 25.0f * std::sin(base + off);
+                            float pz = bot->GetPositionZ();
+                            float walk = bot->GetDistance2d(px, py);
+                            if (walk >= bestWalk || !PointOk(bot, px, py, pz) || !LosFromPoint(eh, px, py, pz))
+                                continue;
+                            if (partner && partner != bot && (partner->GetDistance2d(px, py) > 34.0f || !LosFromPoint(partner, px, py, pz)))
+                                continue;
+                            bool clear = true;
+                            for (Player* e : c.enemies)
+                                if (IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(px, py) < 10.0f)
+                                    clear = false;
+                            if (!clear)
+                                continue;
+                            bestWalk = walk;
+                            bx = px;
+                            by = py;
+                            bz = pz;
+                        }
+                        if (bestWalk < 24.0f)
+                        {
+                            MoveTo(c, bx, by, bz, "step to mana burn range");
                             break;
                         }
                     }
