@@ -145,6 +145,12 @@ namespace BrainImpl
             }
             case CLASS_PALADIN:
             {
+                // ret.fable bit 32 (Ret R1): Sacred Shield inside the duel countdown (vs a Frost mage the Ret never cast
+                // it: the rule asked for a melee on us). (the countdown Ctx has no param row)
+                if (tab == 2 && !prep && Rank(c, PB_SACREDSHIELD) && !bot->HasAura(Rank(c, PB_SACREDSHIELD), bot->GetGUID()) &&
+                    (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_PALADIN, tab)[PRM_RET_FABLE].load(std::memory_order_relaxed)) & 32u) != 0 &&
+                    Cast(c, bot, PB_SACREDSHIELD, "prebuff sacred shield"))
+                    return true;
                 if (tab != 0)
                     return false;
                 if (Rank(c, PB_SACREDSHIELD) && !bot->HasAura(Rank(c, PB_SACREDSHIELD), bot->GetGUID()) &&
