@@ -35,6 +35,28 @@ namespace BrainImpl
         return bot->GetMaxPower(POWER_MANA) ? 100.0f * bot->GetPower(POWER_MANA) / bot->GetMaxPower(POWER_MANA) : 100.0f;
     }
 
+    // hunter.r1 (Params.h; all three hunter specs; 0 = the rules before). Found in the replays of 11-15..18
+    // (E:\WoW\build\FABLE_HUNTER_R1.md; per duel, MM hunter):
+    //   HR_VIPER   the duel target is a healer: Viper Sting is the sting. One sting per hunter and target - 2.9 of 3.3
+    //              Viper Stings per Disc duel were overwritten by our own Serpent Sting within 8 s (17 of 26 sting
+    //              seconds), the priest won 108 of 112 with 25% mana left. Now: Viper Sting first, no Serpent Sting
+    //              while it runs or is about to be ready, Chimera Shot late in it (it refreshes the sting and gives us
+    //              60% of the drained mana) as long as Aimed / Arcane Shot fill the GCD.
+    //   HR_SILENCE duel vs a healer below 60%: Silencing Shot waits for the heal (3.6 shots per Disc duel: 2.6 on Mind
+    //              Blast, 0.6 on one of the 24 heals). CC casts and Mana Burn are always stopped.
+    //   HR_FIEND   Freezing Arrow on a priest's Shadowfiend once it stands in melee (it gave the priest ~15% mana back).
+    //   HR_DETFACE Deterrence parries / deflects only from the front (core: HasInArc). With a melee within 7 yd that
+    //              we cannot outrun the hunter kept running: back turned in 2.2 of 2.4 s near a Feral (3.2 of 3.2 s
+    //              near a rogue), 21% health lost inside Deterrence vs Feral. Now it stops and faces the melee.
+    //   HR_READY   Readiness ("spacing tools down") not while Deterrence is still running and not above 70% health.
+    //   HR_WCLIP   no Wing Clip over our own Wing Clip (Dash / Sprint keep the melee above the "slowed" speed, so it
+    //              was re-cast every GCD: 4.7 of 5.6 per Feral duel, 2.6 of 3.7 per rogue duel).
+    enum : uint32 { HR_VIPER = 1, HR_SILENCE = 2, HR_FIEND = 4, HR_DETFACE = 8, HR_READY = 16, HR_WCLIP = 32 };
+    inline bool HunterR1(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_R1)) & bit) != 0;
+    }
+
     // Interrupt reflex shared by every role: any enemy healer cast, or a CC / long cast by anyone, in reach of one of
     // the kit's interrupts. Returns true when one went out.
     bool InterruptReflex(Ctx& c, Kit const& k, char const* what)
@@ -54,6 +76,10 @@ namespace BrainImpl
                 continue;
             // the healer: any real cast; others: CC or long casts
             if (!IsHealerP(e) && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
+                continue;
+            // hunter.r1 HR_SILENCE: the lone healer is in reach of a kill - the shot waits for its heal
+            if (IsHealerP(e) && c.enemies.size() == 1 && Hp(e) < 60.0f && Hp(c.bot) > 35.0f && !esi->IsPositive() &&
+                !BtPvp::IsCcSpell(esi) && sSpellMgr->GetFirstSpellInChain(esi->Id) != 8129 && HunterR1(c, HR_SILENCE))
                 continue;
             for (uint32 id : k.interrupt)
                 if (id && Cast(c, e, id, what, true))
@@ -191,7 +217,9 @@ namespace BrainImpl
                 }
             }
         // Cooldown reset only when the immunity, the escape and the short CC are all on cooldown
+        // (hunter.r1 HR_READY: not into a Deterrence that still runs, not above 70% health)
         if (k.reset && onMe && OnCd(bot, Rank(c, k.immune)) && OnCd(bot, Rank(c, k.escape)) && OnCd(bot, Rank(c, k.ccShort)) &&
+            !(HunterR1(c, HR_READY) && (bot->HasAura(Rank(c, k.immune)) || Hp(bot) > 70.0f)) &&
             Cast(c, bot, k.reset, "readiness (spacing tools down)", true))
             return;
 
@@ -263,7 +291,12 @@ namespace BrainImpl
             if (!immuneUp)
             {
                 // contact only to land the melee snare, then escape and kite
-                if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && Cast(c, onMe, k.slowMelee, "wing clip"))
+                // hunter.r1 HR_WCLIP: our Wing Clip is on it already (Dash / Sprint: still above the "slowed" speed)
+                bool clipOn = false;
+                if (k.slowMelee && HunterR1(c, HR_WCLIP))
+                    if (Aura* wc = onMe->GetAura(Rank(c, k.slowMelee), bot->GetGUID()))
+                        clipOn = wc->GetDuration() > 2000;
+                if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && !clipOn && Cast(c, onMe, k.slowMelee, "wing clip"))
                     return;
                 // (warlock.fable_variant AF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
                 bool const affStand = bot->getClass() == CLASS_WARLOCK && s.tab == 0 &&
@@ -374,6 +407,22 @@ namespace BrainImpl
                     else if (meleeFree || d >= (Rooted(onMe) ? 11.0f : 18.0f))
                         s.kiteRun = false;
                     run = run || s.kiteRun || (immuneUp && d < 28.0f);
+                }
+                // hunter.r1 HR_DETFACE: Deterrence works from the front only. A melee next to us that is at least as fast
+                // as we are hits our back all the way - stand and face it for these 5 s (no attack possible anyway).
+                if (immuneUp && HunterR1(c, HR_DETFACE) && d <= 7.0f && !Rooted(onMe) && !Controlled(onMe) &&
+                    bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f)
+                {
+                    if (MovingNow(bot))
+                        StopMove(c);
+                    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    if (!bot->HasInArc(float(M_PI) * 0.5f, onMe))
+                    {
+                        Face(bot, onMe);
+                        Act(c, "face the melee (deterrence)");
+                    }
+                    return;
                 }
                 // HF_MELEE: the melee is in reach and at least as fast as we are (we are snared, it is not): the run gains
                 // nothing and shows it our back (no dodge / parry, no shot: 57 kite moves and ~3 damage shots per rogue duel).

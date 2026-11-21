@@ -96,13 +96,30 @@ namespace BrainImpl
                 BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter healer (kill window)"))
                 return true;
         Player* tp = t->ToPlayer();
+        // hunter.r1 HR_VIPER: the target is a healer with mana - Viper Sting is our one sting on it (a hunter has one
+        // sting per target: Serpent Sting replaced 2.9 of 3.3 Viper Stings per Disc duel within 8 s)
+        uint32 const vs = Rank(c, H_VIPERSTING);
+        bool const drain = vs && tp && HunterR1(c, HR_VIPER) && IsHealerP(tp) && tp->GetMaxPower(POWER_MANA) > 0 &&
+                           tp->GetPower(POWER_MANA) * 100 / tp->GetMaxPower(POWER_MANA) > 8;
+        Aura* const vsOn = drain ? t->GetAura(vs, bot->GetGUID()) : nullptr;
+        if (drain && !vsOn && mana > 8.0f && Cast(c, t, H_VIPERSTING, "viper sting (drain target)"))
+            return true;
         bool stingOk = tp && !IsMeleeP(tp) && !t->HasAura(Rank(c, H_SERPENT), bot->GetGUID());
+        if (drain && (vsOn || bot->GetSpellCooldownDelay(vs) < 6000))
+            stingOk = false;
+        // ... and Chimera Shot refreshes it (and returns 60% of the drained mana to us): late in the sting, while
+        // Aimed / Arcane Shot fill the GCD and the target is not in reach of a kill
+        bool const holdChimera = vsOn && vsOn->GetDuration() > 3500 && th > 35.0f &&
+                                 (Ready(c, Rank(c, H_AIMED)) || Ready(c, Rank(c, H_ARCANE)));
         // variant: the sting first, so Chimera Shot has it to work with
         if (stingOk && HunterFv(c, HF_STING) && Cast(c, t, H_SERPENT, kiting ? "serpent sting (moving)" : "serpent sting"))
             return true;
-        if (Cast(c, t, H_CHIMERA, kiting ? "chimera shot (moving)" : "chimera shot"))
+        if (!holdChimera && Cast(c, t, H_CHIMERA, kiting ? "chimera shot (moving)" : "chimera shot"))
             return true;
         if (Cast(c, t, H_AIMED, kiting ? "aimed shot (moving)" : "aimed shot"))
+            return true;
+        // (HR_VIPER: Chimera Shot held for the sting - Arcane Shot fills this GCD, the sting loop below is not for it)
+        if (holdChimera && Cast(c, t, H_ARCANE, kiting ? "arcane shot (moving)" : "arcane shot"))
             return true;
         // Viper Sting the enemy healer (no damage: never breaks CC)
         for (Player* e : c.enemies)
@@ -213,6 +230,22 @@ namespace BrainImpl
                      !OnCd(bot, Rank(c, H_FREEZEARROW)) && Cast(c, e, H_SCATTER, "scatter (melee on us, trap next)"))
                 return true;
         }
+        // hunter.r1 HR_FIEND: a priest's Shadowfiend (entry 19668) standing in melee - Freezing Arrow on it. It gives
+        // the priest 5% mana per hit for 15 s; frozen it gives nothing (our pet and shots stay on the priest).
+        if (HunterR1(c, HR_FIEND) && !Casting(bot) && Ready(c, Rank(c, H_FREEZEARROW)))
+            for (Player* e : c.enemies)
+            {
+                if (e->getClass() != CLASS_PRIEST)
+                    continue;
+                for (Unit* m : e->m_Controlled)
+                {
+                    if (!m || m->GetEntry() != 19668 || !m->IsAlive() || InBreakableCc(m) || Controlled(m))
+                        continue;
+                    Unit* mv = m->GetVictim();
+                    if (mv && m->IsWithinMeleeRange(mv) && CastAt(c, m, H_FREEZEARROW, "freezing arrow (shadowfiend)"))
+                        return true;
+                }
+            }
         // Frost Nova / root: free ourselves when it keeps us in the dead zone or out of range / LOS of the target
         if (Rooted(bot) && !onMe && tgt && (Dist(bot, tgt) < 8.0f || Dist(bot, tgt) > 35.0f || !Los(bot, tgt)) &&
             Cast(c, bot, H_MASTERSCALL, "master's call (root)", true))
