@@ -29,10 +29,15 @@ namespace BrainImpl
     //   SF_DISP     Dispersion inside a stun (it is usable there) with a melee on us below 70% - before the medallion; and
     //               silenced below 50%. The owner's second duel: Cheap Shot + Kidney Shot took the bot from 95% to 10%,
     //               Dispersion came after the stun (bench vs rogue: 28% of the fight stunned, Dispersion at 25% HP).
+    //   SF_BAIT     every cast of ours is Shadow, so one Kick / Counterspell shuts the whole kit (vs Frost mage: 1.33 of 3.1
+    //               Vampiric Touch casts per duel cut, each an 8 s Shadow lock; under a rogue the ready Kick stops every
+    //               cast). A Holy fake cast first - Mass Dispel at the kicker, stopped after ~0.9 s: a kick into it locks
+    //               Holy (PW:Shield, dispels) and leaves Shadow free; no kick -> the next 5 s are cast through.
+    //   SF_MASSDISPEL  Mass Dispel on Divine Shield / Ice Block (the kit lists it, the ranged layer never cast it)
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
-        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -40,6 +45,9 @@ namespace BrainImpl
     struct ShadowMem
     {
         bool standing = false;  // SF_STAND: for the one "stand" line in the replay
+        uint32 baitMs = 0;      // SF_BAIT: start of the last fake cast (0 = none / a real Mass Dispel)
+        uint32 baitStopMs = 0;  // ... it is stopped this long after its start
+        uint32 freeUntil = 0;   // ... un-kicked fake: casts under the melee go through until then
     };
     std::mutex g_shadowLock;
     std::unordered_map<uint64, ShadowMem> g_shadowMem;
@@ -85,7 +93,7 @@ namespace BrainImpl
     {
         if (!g_shadowStand)
             return MageCastOk(c, castMs);
-        return !KickThreat(c, castMs + 200);
+        return c.now < ShadowOf(c).freeUntil || !KickThreat(c, castMs + 200);
     }
 
     // a cast-time spell when it can finish (LockCast; standing under a melee we do not walk for range)
@@ -103,10 +111,11 @@ namespace BrainImpl
     int ShadowStandInFlight(Ctx& c, float hp)
     {
         Player* bot = c.bot;
+        bool const freeWin = c.now < ShadowOf(c).freeUntil;  // SF_BAIT: the fake drew no kick - cast through
         if (Spell* cs = CastingNow(bot))
         {
             int32 left = cs->GetCastTimeRemaining();
-            if (left > 200 && KickThreat(c, uint32(left)))
+            if (!freeWin && left > 200 && KickThreat(c, uint32(left)))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
@@ -120,7 +129,7 @@ namespace BrainImpl
             uint32 const sh = Rank(c, P_SHIELD);
             bool const urgent = (hp < 28.0f && Ready(c, Rank(c, S_DISPERSION))) ||
                                 (sh && !bot->HasAura(P_WEAKSOUL) && !bot->HasAura(sh) && Ready(c, sh));
-            if (urgent || KickThreat(c, 600))
+            if (urgent || (!freeWin && KickThreat(c, 600)))
             {
                 bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
                 Act(c, urgent ? "clip channel (defensive)" : "cancel channel (threat)");
@@ -139,6 +148,58 @@ namespace BrainImpl
                 return true;
         Player* bot = c.bot;
         return bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura();
+    }
+
+    // SF_BAIT: the fake cast. Standing under a melee: its kick is ready (once per kick cooldown). At range: a mage with
+    // Counterspell ready (Silence / Silencing Shot silence every school - nothing to gain from a Holy fake there).
+    bool ShadowBait(Ctx& c)
+    {
+        if (!ShadowFv(c, SF_BAIT) || !Rank(c, P_MASSDISPEL))
+            return false;
+        Player* bot = c.bot;
+        ShadowMem& m = ShadowOf(c);
+        if (c.now < m.freeUntil || bot->HasAuraType(SPELL_AURA_MOD_SILENCE))
+            return false;
+        Player* k = nullptr;
+        uint32 gap = 9000;
+        if (g_shadowStand)
+            k = KickThreat(c, 1700);
+        else if (MeleeEta(c) > 2.0f)
+        {
+            gap = 12000;
+            for (Player* e : c.enemies)
+                if (!Controlled(e) && e->HasSpell(2139) && e->GetSpellCooldownDelay(2139) == 0 && Dist(bot, e) <= 29.0f &&
+                    Los(bot, e))
+                    k = e;
+        }
+        if (!k || (m.baitMs && c.now - m.baitMs < gap))
+            return false;
+        if (!CastAt(c, k, P_MASSDISPEL, "bait cast (fake mass dispel)"))
+            return false;
+        m.baitMs = c.now ? c.now : 1;
+        m.baitStopMs = 800 + c.now % 300;
+        return true;
+    }
+
+    // SF_BAIT, our fake cast in flight: true = keep it going this tick. Stopped before it ends (no mana spent); a kick
+    // that came has put the kicker's interrupt on cooldown, one that did not come opens the cast-through window.
+    bool ShadowBaitInFlight(Ctx& c)
+    {
+        if (!ShadowFv(c, SF_BAIT))
+            return false;
+        Player* bot = c.bot;
+        Spell* cs = CastingNow(bot);
+        if (!cs || cs->GetSpellInfo()->Id != Rank(c, P_MASSDISPEL))
+            return false;
+        ShadowMem& m = ShadowOf(c);
+        if (!m.baitMs || c.now - m.baitMs > 3000)
+            return false;  // a real Mass Dispel
+        if (c.now - m.baitMs < m.baitStopMs)
+            return true;
+        bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+        m.freeUntil = c.now + 5000;
+        Act(c, "fake cast: stop (no interrupt came)");
+        return false;
     }
 
     // SF_DISP: called for a hard-controlled bot (BrainImpl.h Hook, before the trinket). true = Dispersion went out.
@@ -166,6 +227,8 @@ namespace BrainImpl
         int attackers = AttackersOf(c, bot);
         bool attacked = attackers > 0 || onMe;
         bool const stand = ShadowStand(c, tgt, onMe);
+        if (ShadowBaitInFlight(c))
+            return true;
         if (stand ? ShadowStandInFlight(c, hp) != 0 : CasterInFlight(c, 0) != 0)
             return true;
         RacialSustain(c, attacked);
@@ -225,6 +288,16 @@ namespace BrainImpl
                 if (e != tgt && IsHealerP(e) && !InBreakableCc(e) && !Controlled(e) && BtPvp::DrAllows(e, Rank(c, S_HORROR)) &&
                     Cast(c, e, S_HORROR, "psychic horror (healer)"))
                     return true;
+        // SF_MASSDISPEL: Divine Shield / Ice Block with time left on it
+        if (ShadowFv(c, SF_MASSDISPEL) && !KickThreat(c, CastMsOf(c, P_MASSDISPEL) + 200))
+            for (Player* e : c.enemies)
+                for (uint32 imm : {uint32(A_DIVINE_SHIELD), uint32(A_ICE_BLOCK)})
+                    if (Aura* a = e->GetAura(imm))
+                        if (a->GetDuration() > 2500 && CastAt(c, e, P_MASSDISPEL, "mass dispel immunity"))
+                        {
+                            ShadowOf(c).baitMs = 0;
+                            return true;
+                        }
         // teammate CC off, enemy buffs off
         for (Player* a : c.allies)
             if (a != bot && DispelUseful(a, true) && Cast(c, a, P_DISPEL, "dispel teammate cc"))
@@ -292,6 +365,8 @@ namespace BrainImpl
                 return true;
             if (!moving)
             {
+                if (ShadowBait(c))
+                    return true;
                 if (vt && !t->HasAura(vt, bot->GetGUID()) && ShadowCast(c, t, S_VT, "vampiric touch"))
                     return true;
                 if (ShadowCast(c, t, P_MINDBLAST, "mind blast"))
