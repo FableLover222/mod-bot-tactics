@@ -91,11 +91,32 @@ namespace BrainImpl
     bool EnhMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        uint32 const fb = uint32(Pm(c, PRM_ENH_FABLE));
+        EnhMem& em = EnhOf(c);
         // out of Ghost Wolf once in reach (no attack / spell in the form)
-        if (bot->HasAura(SH_GHOSTWOLF) && t && Dist(bot, t) < 8.0f)
+        if (bot->HasAura(SH_GHOSTWOLF) && t)
         {
-            bot->RemoveAurasDueToSpell(SH_GHOSTWOLF);
-            Act(c, "cancel ghost wolf");
+            bool leave = Dist(bot, t) < 8.0f;
+            // EF_WOLF: also out when the form does nothing for us (rooted, 6 s without getting there, we need a heal)
+            // or when a cast in Wind Shear range wants the interrupt (no spell in the form)
+            if ((fb & EF_WOLF) && !leave)
+            {
+                if (Rooted(bot) || c.now - em.wolfMs > 6000 || Hp(bot) < 35.0f)
+                    leave = true;
+                if (!OnCd(bot, SH_WINDSHEAR))
+                    for (Player* e : c.enemies)
+                    {
+                        Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        if (sp && sp->GetCastTime() >= 1000 && sp->GetCastTimeRemaining() > 300 && Dist(bot, e) < 24.0f)
+                            leave = true;
+                    }
+            }
+            if (leave)
+            {
+                bot->RemoveAurasDueToSpell(SH_GHOSTWOLF);
+                em.wolfOffMs = c.now;
+                Act(c, "cancel ghost wolf");
+            }
         }
         float mana = ManaPct(bot);
         uint32 ls = Rank(c, SH_LSHIELD), ws = Rank(c, SH_WSHIELD);
@@ -107,10 +128,25 @@ namespace BrainImpl
             if (Cast(c, bot, SH_LSHIELD, "lightning shield"))
                 return true;
         }
+        // EF_WOLF: instant Ghost Wolf (Improved Ghost Wolf 2/2, +40% speed) on a ranged target that keeps us out: only
+        // between shocks (Frost Shock on cooldown, or the target is slowed already), not with 5 Maelstrom stacks (the
+        // instant bolt / heal comes first), at most every 4 s. R1: 0.02 Ghost Wolves per Frost mage duel, 75% of the
+        // duel spent at 5.5-20 yd.
+        if ((fb & EF_WOLF) && t && !bot->HasAura(SH_GHOSTWOLF) && bot->HasSpell(16287) && !IsMeleeP(t) && !InBreakableCc(t) &&
+            Dist(bot, t) > 11.0f && !Rooted(bot) && Hp(bot) >= 35.0f && MaelstromStacks(bot) < 5 &&
+            c.now - em.wolfOffMs > 4000 && (OnCd(bot, Rank(c, SH_FROSTSHOCK)) || Slowed(t)) &&
+            Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (kiter)"))
+        {
+            em.wolfMs = c.now;
+            return true;
+        }
         // Ghost Wolf to close a long gap on a runner (the form drops in reach, above)
         if (t && !bot->HasAura(SH_GHOSTWOLF) && Dist(bot, t) > 18.0f && t->isMoving() && !Rooted(bot) &&
             Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gap)"))
+        {
+            em.wolfMs = c.now;
             return true;
+        }
         return false;
     }
 
