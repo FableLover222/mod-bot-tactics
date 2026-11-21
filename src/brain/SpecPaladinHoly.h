@@ -422,7 +422,7 @@ namespace BrainImpl
             if (ph < 30.0f && onP && !partner->HasAura(R_FORBEARANCE) && !partner->HasAura(A_DIVINE_SHIELD) &&
                 Cast(c, partner, R_HOP, "hand of protection partner"))
                 return true;
-            // hpal.guard (Holy paladin R1): the saves by what is coming, not only by HP. In 667 of 689 lost 2v2 replays
+            // hpal.guard (Holy paladin R1): the saves by what is coming, not only by HP. In 796 of 819 lost 2v2 replays
             // (2026-11-18..20) the partner died first with the paladin at 49-98% HP; Hand of Sacrifice (0.6-0.9 per
             // match) waited for 45%, Hand of Protection (0.1-0.7) for 30%, the Hammer of Justice peel for 60%.
             //   bit 1: an enemy with a burst cooldown up is on the partner (below hpal.guard_hp): Hand of Sacrifice now
@@ -441,7 +441,8 @@ namespace BrainImpl
                         !(e->GetTarget() == partner->GetGUID() && Dist(e, partner) < (IsMeleeP(e) ? 8.0f : 40.0f)))
                         continue;
                     uint8 cls = e->getClass();
-                    if (cls == CLASS_WARRIOR || cls == CLASS_ROGUE || cls == CLASS_HUNTER || (cls == CLASS_DRUID && IsMeleeP(e)))
+                    if (cls == CLASS_WARRIOR || cls == CLASS_ROGUE || cls == CLASS_HUNTER ||
+                        (cls == CLASS_DRUID && IsMeleeP(e)))
                         physOn = true;
                     else
                         magicOn = true;
@@ -477,10 +478,10 @@ namespace BrainImpl
         // everybody above 95%) - kept up between heals while nobody is about to die
         if (beaconBits && lh > 40.0f && HPalUpkeep(c, onMe, partner && partner != bot ? partner : nullptr, hm))
             return true;
-        // hpal.mana (Holy paladin R1). Replays 2026-11-18..20: in 603 of 667 lost 2v2 matches where the partner died
+        // hpal.mana (Holy paladin R1). Replays 2026-11-18..20: in 696 of 796 lost 2v2 matches where the partner died
         // first the paladin was below 15% mana at that moment (average 1-4% vs warrior / DK / Ret + Disc, itself at
-        // 77-98% HP), out of mana for 37-64% of the match. Divine Plea 0.9-1.3 per match (it waited for the Utility
-        // step = everybody above 95%), Divine Illumination 0.0 (no rule), 5-13 Flash of Light top-ups above 85%.
+        // 77-98% HP), out of mana for 20-64% of the match. Divine Plea 0.9-1.8 per match (it waited for the Utility
+        // step = everybody above 95%), Divine Illumination 0.0 (no rule), 1-13 Flash of Light top-ups above 85%.
         //   bit 1: Divine Plea as soon as mana is below hpal.plea_mana while nobody is below hpal.plea_safe_hp and no
         //          enemy has a burst cooldown up (it halves our healing for 15 s)
         //   bit 2: Divine Illumination (mana costs halved for 15 s) when real healing starts; Holy Light under it
@@ -601,7 +602,8 @@ namespace BrainImpl
         if (!dt || InBreakableCc(dt))
             return false;
         // hpal.mana bit 4: short of mana - Holy Shock / Exorcism only into a target that is about to die
-        bool thrifty = (uint32(Pm(c, PRM_HPAL_MANA)) & 4u) && ManaPct(bot) < Pm(c, PRM_HPAL_TOPUP_MANA) && Hp(dt) >= 25.0f;
+        bool thrifty = (uint32(Pm(c, PRM_HPAL_MANA)) & 4u) && ManaPct(bot) < Pm(c, PRM_HPAL_TOPUP_MANA) &&
+                       Hp(dt) >= 25.0f;
         if (!thrifty && lh > 85.0f && Cast(c, dt, HL_HOLYSHOCK, "holy shock (damage)"))
             return true;
         if (Dist(bot, dt) < 10.0f && Cast(c, dt, R_LIGHT_J, "judgement"))
