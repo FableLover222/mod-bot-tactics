@@ -915,6 +915,27 @@ namespace BrainImpl
                 return true;
             }
         }
+        // warlock.r1 LR_CHAIN: Fear is cast inside our own control on the target, to land as it ends. A Death Coil (3 s) is
+        // one global cooldown + the Fear cast; in a Howl of Terror the first DoT goes on, then the Fear starts once no
+        // further global cooldown fits before the expected end. Not into a ready Berserker Rage / Lichborne, not with the
+        // fear DR used up (DrAllows: full or half duration only).
+        if (LockR1(c, LR_CHAIN) && Rank(c, L_FEAR) && Ready(c, Rank(c, L_FEAR)) && !FearImmune(t) && !LockFreeBreak(t) &&
+            !AffNoTarget(t) && !t->HasAura(A_CLOAK) && Hp(t) > 20.0f && BtPvp::DrAllows(t, Rank(c, L_FEAR)) &&
+            c.now - lm.fearMs > 2000)
+        {
+            int32 const fearCast = int32(CastMsOf(c, L_FEAR));
+            if (w.endMs <= fearCast + 1500 && (w.leftMs + 300 >= fearCast || MageCastOk(c, uint32(fearCast))))
+            {
+                if (MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                if (Cast(c, t, L_FEAR, "fear (chained into our control)"))
+                {
+                    lm.fearMs = c.now;
+                    mark();
+                    return true;
+                }
+            }
+        }
         bool melee = IsMeleeP(t);
         // AF_DOTS: the window is for the DoTs first - Corruption, the curse, Unstable Affliction, Haunt - and only then for
         // distance / a bandage. Before: Howl of Terror on a rogue at 98% -> "make distance" -> bandage, first Corruption
