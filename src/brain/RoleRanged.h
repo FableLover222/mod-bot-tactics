@@ -304,7 +304,7 @@ namespace BrainImpl
                         clipOn = wc->GetDuration() > 2000;
                 if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && !clipOn && Cast(c, onMe, k.slowMelee, "wing clip"))
                     return;
-                // (warlock.fable_variant AF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
+                // (warlock.fable_variant WAF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
                 bool const affStand = bot->getClass() == CLASS_WARLOCK && s.tab == 0 &&
                                       ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1u) != 0 ||
                                        ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 1024u) != 0 &&
