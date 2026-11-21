@@ -14,7 +14,41 @@ namespace BrainImpl
         S_DISPERSION = 47585, S_FORM = 15473, S_VE = 15286, S_FADE = 586
     };
 
+    // ------------------------------------------------------------------------------------------------
+    // shadow.fable (Shadow R1, bits; 0 = the rules before). Found in the owner's duels vs the bot Alentine (rogue, 2 of 2
+    // lost by the bot with 3369 and 948 damage done and 89% / 71% mana left) and in the bench cells
+    // (E:\WoW\build\FABLE_SPRIEST_R1.md):
+    //   SF_STAND    a melee we cannot leave (we are snared / rooted, or it is not slower than us): no kite - stand, face
+    //               it and cast the whole rotation (vs rogue: 29 kite moves and 0.07 Mind Flay / 0.07 Vampiric Touch per
+    //               duel; rooted, the layer swung the staff). A target inside 6 yd is no dead zone either (a priest has
+    //               no minimum range: the 3 s of our Psychic Horror went into a step back).
+    //   SF_NOWASTE  nothing into Cloak of Shadows / Anti-Magic Shell / Spell Reflection (4 of 7 Devouring Plagues in the
+    //               owner's duels went into the Cloak)
+    //   SF_SHIELD   PW:Shield before the hits, not after them: attacked at any HP, a melee coming at us, a stealthed
+    //               opponent we wait for (the owner opened on a priest whose shield had run out 24 s earlier)
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32
+    {
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4
+    };
 
+    inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
+
+    struct ShadowMem
+    {
+        bool standing = false;  // SF_STAND: for the one "stand" line in the replay
+    };
+    std::mutex g_shadowLock;
+    std::unordered_map<uint64, ShadowMem> g_shadowMem;
+
+    ShadowMem& ShadowOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_shadowLock);
+        return g_shadowMem[c.bot->GetGUID().GetRawValue()];
+    }
+
+    // set while the rotation runs for a priest that stands under a melee on purpose (SF_STAND)
+    thread_local bool g_shadowStand = false;
 
     Kit MakeShadowKit()
     {
@@ -27,13 +61,93 @@ namespace BrainImpl
     }
     Kit const KIT_SHADOW = MakeShadowKit();
 
+    // SF_STAND: the kite gains nothing - the melee on us is in reach and we cannot open a gap (Mind Flay is our only snare
+    // and it needs the channel), or the target stands inside the layer's 6 yd "dead zone"
+    bool ShadowStand(Ctx& c, Player* tgt, Player* onMe)
+    {
+        if (!ShadowFv(c, SF_STAND))
+            return false;
+        Player* bot = c.bot;
+        if (onMe)
+        {
+            if (PhysImmune(onMe))
+                return false;
+            return Slowed(bot) || (!Rooted(onMe) && onMe->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f);
+        }
+        return tgt && Dist(bot, tgt) < 6.0f;
+    }
+
+    // a cast of castMs may start: standing under the melee only its ready kick stops it
+    bool ShadowCastOk(Ctx& c, uint32 castMs)
+    {
+        if (!g_shadowStand)
+            return MageCastOk(c, castMs);
+        return !KickThreat(c, castMs + 200);
+    }
+
+    // a cast-time spell when it can finish (LockCast; standing under a melee we do not walk for range)
+    bool ShadowCast(Ctx& c, Unit* t, uint32 first, char const* what)
+    {
+        if (!g_shadowStand)
+            return LockCast(c, t, first, what);
+        if (!Rank(c, first) || !Ready(c, Rank(c, first)) || !ShadowCastOk(c, CastMsOf(c, first)))
+            return false;
+        return Cast(c, t, first, what);
+    }
+
+    // SF_STAND, a cast / channel in flight while we stand under the melee: 1 = keep it going, 0 = go on with the tick
+    // (CasterInFlight would drop every cast "because the melee arrives")
+    int ShadowStandInFlight(Ctx& c, float hp)
+    {
+        Player* bot = c.bot;
+        if (Spell* cs = CastingNow(bot))
+        {
+            int32 left = cs->GetCastTimeRemaining();
+            if (left > 200 && KickThreat(c, uint32(left)))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "cancel cast (interrupt threat)");
+                return 0;
+            }
+            return 1;
+        }
+        if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+        {
+            // Mind Flay is clipped for a defensive: Dispersion when low, PW:Shield the moment Weakened Soul is gone
+            uint32 const sh = Rank(c, P_SHIELD);
+            bool const urgent = (hp < 28.0f && Ready(c, Rank(c, S_DISPERSION))) ||
+                                (sh && !bot->HasAura(P_WEAKSOUL) && !bot->HasAura(sh) && Ready(c, sh));
+            if (urgent || KickThreat(c, 600))
+            {
+                bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
+                Act(c, urgent ? "clip channel (defensive)" : "cancel channel (threat)");
+                return 0;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    // SF_SHIELD: an opponent in stealth that has not opened yet (seen before, or the duel opponent)
+    bool ShadowStealthNear(Ctx& c)
+    {
+        for (Ctx::Ghost const& g : c.hidden)
+            if (g.age <= 15000 && g.p->IsAlive() && g.p->HasStealthAura())
+                return true;
+        Player* bot = c.bot;
+        return bot->duel && bot->duel->Opponent && bot->duel->Opponent->IsAlive() && bot->duel->Opponent->HasStealthAura();
+    }
+
+    bool ShadowRotation(Ctx& c, Unit* t, float mana, bool moving);
+
     bool ShadowMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         Player* bot = c.bot;
         float hp = Hp(bot);
         int attackers = AttackersOf(c, bot);
         bool attacked = attackers > 0 || onMe;
-        if (CasterInFlight(c, 0))
+        bool const stand = ShadowStand(c, tgt, onMe);
+        if (stand ? ShadowStandInFlight(c, hp) != 0 : CasterInFlight(c, 0) != 0)
             return true;
         RacialSustain(c, attacked);
         // Dispersion: low, or out of mana with nothing else to do
@@ -52,10 +166,32 @@ namespace BrainImpl
             return true;
         // Psychic Horror on the melee on us (Scream down / it is fear-immune)
         if (onMe && !Controlled(onMe) && !InBreakableCc(onMe) && hp < 75.0f && BtPvp::DrAllows(onMe, Rank(c, S_HORROR)) &&
-            Cast(c, onMe, S_HORROR, "psychic horror (self-peel)"))
+            !(ShadowFv(c, SF_NOWASTE) && MageSpellWall(onMe)) && Cast(c, onMe, S_HORROR, "psychic horror (self-peel)"))
             return true;
         // PW:Shield while attacked
-        if (attacked && hp < 95.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
+        if (ShadowFv(c, SF_SHIELD))
+        {
+            // before the hits: at any HP once something is on us or comes for us, and while we wait for a stealth opener
+            bool want = attacked;
+            char const* why = "pw:shield self";
+            if (!want)
+                for (Player* e : c.enemies)
+                    if (IsMeleeP(e) && !Controlled(e) && Dist(bot, e) <= 20.0f &&
+                        (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
+                    {
+                        want = true;
+                        why = "pw:shield self (melee coming)";
+                    }
+            if (!want && mana > 30.0f && ShadowStealthNear(c))
+            {
+                want = true;
+                why = "pw:shield self (stealth opener)";
+            }
+            uint32 const sh = Rank(c, P_SHIELD);
+            if (want && sh && !bot->HasAura(sh) && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, why))
+                return true;
+        }
+        else if (attacked && hp < 95.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;
         if (onMe && onMe->getClass() == CLASS_WARRIOR && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) &&
             Cast(c, bot, P_FEARWARD, "fear ward self"))
@@ -85,6 +221,31 @@ namespace BrainImpl
             return true;
         if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && !onMe && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;
+        // SF_STAND: hold the position and cast under the melee (the layer would kite with the instants only, or swing the
+        // staff while we are rooted). The tick ends here, so the kite / dead-zone step of the layer does not run.
+        if (ShadowFv(c, SF_STAND))
+        {
+            ShadowMem& m = ShadowOf(c);
+            if (stand)
+            {
+                if (!m.standing)
+                    Act(c, "stand and cast (no kite to win)");
+                m.standing = true;
+                if (MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                Unit* t = tgt;
+                if (onMe && (!t || Dist(bot, t) > 34.0f || !Los(bot, t)))
+                    t = onMe;
+                if (t && !Casting(bot))
+                {
+                    g_shadowStand = true;
+                    ShadowRotation(c, t, mana, false);
+                    g_shadowStand = false;
+                }
+                return true;
+            }
+            m.standing = false;
+        }
         return false;
     }
 
@@ -93,30 +254,41 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!t || InBreakableCc(t) || DamageImmune(t))
             return false;
-        float th = Hp(t);
-        if (th < 25.0f && Hp(bot) > 30.0f && Cast(c, t, S_SWD, "sw:death (execute)"))
-            return true;
+        // SF_NOWASTE: nothing into Cloak of Shadows / Anti-Magic Shell / Spell Reflection (other enemies still get SW:Pain)
+        bool const noWaste = ShadowFv(c, SF_NOWASTE);
+        bool const walled = noWaste && MageSpellWall(t);
         uint32 dp = Rank(c, S_DP), swp = Rank(c, P_SWP), vt = Rank(c, S_VT);
-        if (dp && !t->HasAura(dp, bot->GetGUID()) && Cast(c, t, S_DP, "devouring plague"))
-            return true;
-        if (swp && !t->HasAura(swp, bot->GetGUID()) && Cast(c, t, P_SWP, "sw:pain"))
-            return true;
-        if (!moving)
+        if (!walled)
         {
-            if (vt && !t->HasAura(vt, bot->GetGUID()) && LockCast(c, t, S_VT, "vampiric touch"))
+            float th = Hp(t);
+            if (th < 25.0f && Hp(bot) > 30.0f && Cast(c, t, S_SWD, "sw:death (execute)"))
                 return true;
-            if (LockCast(c, t, P_MINDBLAST, "mind blast"))
+            if (dp && !t->HasAura(dp, bot->GetGUID()) && Cast(c, t, S_DP, "devouring plague"))
                 return true;
-            // Mind Flay: its slow is the kite - a melee in it stays away while we channel
-            if (MageCastOk(c, 1200) && !MageToRange(c, t, S_FLAY) && Cast(c, t, S_FLAY, "mind flay"))
+            if (swp && !t->HasAura(swp, bot->GetGUID()) && Cast(c, t, P_SWP, "sw:pain"))
                 return true;
+            if (!moving)
+            {
+                if (vt && !t->HasAura(vt, bot->GetGUID()) && ShadowCast(c, t, S_VT, "vampiric touch"))
+                    return true;
+                if (ShadowCast(c, t, P_MINDBLAST, "mind blast"))
+                    return true;
+                // Mind Flay: its slow is the kite - a melee in it stays away while we channel
+                if (ShadowCastOk(c, 1200) && !(!g_shadowStand && MageToRange(c, t, S_FLAY)) && Cast(c, t, S_FLAY, "mind flay"))
+                    return true;
+            }
         }
         // the other enemies get SW:Pain on the move
         for (Player* e : c.enemies)
-            if (e != t && swp && !InBreakableCc(e) && !DamageImmune(e) && !e->HasAura(swp, bot->GetGUID()) &&
-                Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, P_SWP, "sw:pain (2nd)"))
+            if (e != t && swp && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
+                !e->HasAura(swp, bot->GetGUID()) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, P_SWP, "sw:pain (2nd)"))
                 return true;
+        if (walled)
+            return false;
         if (moving && Hp(bot) > 50.0f && Cast(c, t, S_SWD, "sw:death (moving)"))
+            return true;
+        // standing under a melee with its kick ready: the instant goes out instead of nothing
+        if (g_shadowStand && Hp(bot) > 50.0f && Cast(c, t, S_SWD, "sw:death (standing)"))
             return true;
         return false;
     }

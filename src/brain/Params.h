@@ -238,6 +238,8 @@
     X(DISC_FOCUS_SCREAM_HP,     "disc.focus_scream_hp",        75,   0, 101)   /* ... bit 1 */ \
     X(DISC_FOCUS_DESPERATE_HP,  "disc.focus_desperate_hp",     60,   0, 100)   /* ... bit 2 */ \
     X(DISC_FOCUS_PS_HP,         "disc.focus_ps_hp",            55,   0, 100)   /* ... bit 4 */ \
+    /* Shadow priest R1 (SpecPriestShadow.h, FABLE_SPRIEST_R1.md), off until A/B */ \
+    X(SHADOW_FABLE,             "shadow.fable",                 0,   0, 63)    /* Shadow R1 bits (SF_*): 1 stand and cast under a melee we cannot leave (snared / rooted / it is as fast) and no dead-zone step, 2 no spell into Cloak of Shadows / Anti-Magic Shell / Spell Reflection, 4 PW:Shield up before the hits (any HP, and while a stealthed opponent is around), 8 Dispersion inside a stun under attack (below 70%) and silenced below 50%, 16 Holy fake cast (Mass Dispel, stopped) into a ready Kick / Counterspell, 32 Mass Dispel on Divine Shield / Ice Block */ \
     X(BG_FOCUS,                 "bg.focus",                     0,   0, 3)     /* BG R1: objective-aware focus in battlegrounds (Core.h BgFocusTarget); team mask 1 Alliance side, 2 Horde side, 3 both */ \
     X(TEAM_KILL_WINDOW,         "team.kill_window",             0,   0, 1)    /* arena R1: CC the enemy healer when the kill target is low, burst while it is CC'd (Team.h) */ \
     X(TEAM_WINDOW_HP,           "team.window_hp",              50,   0, 100)   /* kill target below this opens the window */ \
