@@ -41,6 +41,9 @@ namespace BrainImpl
         uint32 selfHealMs = 0;
         uint32 cleanseMs = 0;
         uint32 cleanseTotemMs = 0;  // last Cleansing Totem (shaman.cure bit 2)
+        uint32 esMs = 0;      // Restoration: last Earth Shield cast (shaman.resto bit 1)
+        uint32 tremorMs = 0;  // Restoration: last Tremor Totem dropped ahead of a fear (shaman.resto bit 4)
+        uint32 wolfMs = 0;    // Restoration: last Ghost Wolf (shaman.resto bit 16)
     };
     std::mutex g_shamLock;
     std::unordered_map<uint64, ShamMem> g_sham;

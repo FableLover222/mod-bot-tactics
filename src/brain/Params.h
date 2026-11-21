@@ -126,6 +126,9 @@
     X(SHAMAN_ELE_FIRE_ELE,      "shaman.fire_elemental",        0,   0, 1)     /* Shaman R1: Elemental drops Fire Elemental Totem once the fight is on (target below 85% or we are attacked), never next to a breakable CC of ours */ \
     X(SHAMAN_TEAM_HEX,          "shaman.team_hex",              0,   0, 1)     /* Shaman R1, team fights: Hex the free enemy healer (else the free off-target) at any time when the cast is safe, not only while the kill target is below 50% */ \
     X(SHAMAN_RESTO_BRAIN,       "shaman.resto_brain",           0,   0, 1)     /* Shaman R1: 1 = the brain drives a Restoration shaman (SpecShamanResto.h); 0 = no spec row, it plays the playerbots AI as before. Per spec: "shaman:2/shaman.resto_brain=1" */ \
+    X(SHAMAN_RESTO,             "shaman.resto",                15,   0, 31)    /* Restoration bits (SpecShamanResto.h RS_*; only with shaman.resto_brain=1): 1 Earth Shield with one holder and re-cast limits, 2 heal choice (Riptide early, Healing Wave on Tidal Waves, Chain Heal only when it can jump, Wind Shear on any heal), 4 totems by comp (Tremor ahead of a warlock / priest fear, Grounding for a long cast at us), 8 mana (Mana Tide at shaman.resto_tide_mana, Cleanse Spirit and shock limits, Water Shield upkeep), 16 Ghost Wolf away from a slowed melee. 0 = the file as recovered from 136f586 */ \
+    X(SHAMAN_RESTO_NS_HP,       "shaman.resto_ns_hp",          35,   0, 100)   /* Restoration: Nature's Swiftness + Healing Wave on an ally below this HP */ \
+    X(SHAMAN_RESTO_TIDE_MANA,   "shaman.resto_tide_mana",      50,   0, 100)   /* Restoration, shaman.resto bit 8: Mana Tide Totem below this mana (without the bit: 35) */ \
     X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 65535) /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \

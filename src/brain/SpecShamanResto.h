@@ -4,10 +4,26 @@
  * Frost Shock self-peel, Hex on the melee on us, Nature's Swiftness + Healing Wave, Riptide, Earth Shield on the
  * partner under pressure, Chain Heal when both are hurt, Lesser Healing Wave, Mana Tide, Cleanse Spirit, Purge,
  * fake cast (Lesser Healing Wave started and cancelled).
+ *
+ * Staged: the SPECS[] row is hidden while shaman.resto_brain is 0 (BrainImpl.h FindSpecFor), so the bot plays the
+ * playerbots AI. The rules added on top of the file recovered from 136f586 sit behind the bits of shaman.resto
+ * (RS_*, default 15 = all but Ghost Wolf); shaman.resto=0 is the recovered file (FABLE_SHAMAN_R1.md, Restoration).
  */
 
 namespace BrainImpl
 {
+    enum : uint32
+    {
+        RS_ES = 1,     // Earth Shield: one holder (whoever is trained), re-cast limits instead of a cast per missing aura
+        RS_HEAL = 2,   // heal choice: Riptide early, Healing Wave on Tidal Waves, Chain Heal only when it can jump, no Chain Heal top-ups
+        RS_TOTEM = 4,  // totems by enemy comp: Tremor kept up vs a warlock / priest, Grounding also for a long cast at us
+        RS_MANA = 8,   // mana: Mana Tide at shaman.resto_tide_mana, Cleanse Spirit / offense limits, Water Shield kept up
+        RS_WOLF = 16,  // Ghost Wolf away from a slowed melee while the team is healthy (needs the instant Ghost Wolf talent)
+        E_TIDALWAVES = 53390  // Tidal Waves buff: Healing Wave cast time -30% (2 charges, from Riptide / Chain Heal)
+    };
+
+    bool RShamBit(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO)) & bit) != 0; }
+
     Kit MakeRestoShamanKit()
     {
         Kit k;
@@ -19,16 +35,86 @@ namespace BrainImpl
     }
     Kit const KIT_SHAMAN_RESTO = MakeRestoShamanKit();
 
+    // RS_WOLF: in Ghost Wolf nothing can be cast, so this owns the tick while the form is up: run from the melee for at
+    // most 5 s, back out as soon as someone needs a heal or the gap is open. true = keep running.
+    bool RShamWolfRun(Ctx& c, Player* low, Player* partner)
+    {
+        Player* bot = c.bot;
+        if (!bot->HasAura(SH_GHOSTWOLF))
+            return false;
+        Player* m = MeleeOn(c, bot, 20.0f);
+        float x, y, z;
+        if (m && Hp(low) >= 70.0f && Dist(bot, m) < 16.0f && c.now - ShamOf(c).wolfMs < 5000 && !Rooted(bot) &&
+            AwayPoint(c, m, 10.0f, partner, x, y, z))
+        {
+            MoveTo(c, x, y, z, "ghost wolf (kite)");
+            return true;
+        }
+        bot->RemoveAurasDueToSpell(SH_GHOSTWOLF);
+        Act(c, "leave ghost wolf");
+        return false;
+    }
+
+    // RS_ES: Earth Shield has one holder. It goes to whoever a melee is on (we first: a dead healer heals nobody), in a
+    // duel always to us. A missing shield comes back after 4 s at the earliest (its charges have a 3.5 s internal
+    // cooldown, so a shield that is gone was eaten, and one cast per missing aura was 16 Earth Shields per duel vs Arms);
+    // a standing shield moves to the new target only every 10 s and only when that target is hurt.
+    bool RShamEarthShield(Ctx& c, Player* onMe, Player* partner)
+    {
+        Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
+        uint32 es = Rank(c, E_EARTHSHIELD);
+        if (!es)
+            return false;
+        Player* pt = partner && partner != bot ? partner : bot;
+        if (!RShamBit(c, RS_ES))
+        {
+            Player* esOn = (onMe && (!partner || !MeleeOn(c, partner, 8.0f))) ? bot : pt;
+            if (!esOn->HasAura(es, bot->GetGUID()) && (esOn != bot || !onMe || c.now - sm.shieldMs > 25000) &&
+                Cast(c, esOn, E_EARTHSHIELD, "earth shield"))
+            {
+                sm.shieldMs = c.now;
+                return true;
+            }
+            return false;
+        }
+        Player* holder = nullptr;
+        for (Player* a : c.allies)
+            if (a->HasAura(es, bot->GetGUID()))
+                holder = a;
+        bool ptPressed = pt != bot && (MeleeOn(c, pt, 8.0f) || AttackersOf(c, pt) > 0);
+        Player* want = onMe ? bot : (ptPressed ? pt : (holder ? holder : (AttackersOf(c, bot) > 0 ? bot : pt)));
+        if (holder == want)
+            return false;
+        if (holder ? (c.now - sm.esMs < 10000 || Hp(want) >= 85.0f) : c.now - sm.esMs < 4000)
+            return false;
+        if (Cast(c, want, E_EARTHSHIELD, holder ? "earth shield (moved)" : "earth shield"))
+        {
+            sm.esMs = c.now;
+            return true;
+        }
+        return false;
+    }
+
     bool RShamEmergency(Ctx& c, Player* low, Player* onMe, Player* partner)
     {
         Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
         float lh = Hp(low), hp = Hp(bot);
+        float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        bool const fixMana = RShamBit(c, RS_MANA), fixHeal = RShamBit(c, RS_HEAL), fixTotem = RShamBit(c, RS_TOTEM);
+        if (RShamWolfRun(c, low, partner))
+            return true;
         if (InterruptReflex(c, KIT_SHAMAN_RESTO, "wind shear"))
             return true;
-        RacialSustain(c, onMe != nullptr);
-        if (100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 35.0f && Cast(c, bot, E_MANATIDE, "mana tide totem"))
+        // any heal of a non-healer (Shadow priest, Ret, Feral ...), and in a duel any cast of a caster: Wind Shear is
+        // off the global cooldown and back in 6 s (the old file sheared only healers, CC and casts of 1.8 s and more)
+        if (fixHeal && CasterKick(c, E_SHEAR, "wind shear (cast)"))
             return true;
-        if (lh < 35.0f)
+        RacialSustain(c, onMe != nullptr);
+        if (mana < (fixMana ? Pm(c, PRM_SHAMAN_RESTO_TIDE_MANA) : 35.0f) && Cast(c, bot, E_MANATIDE, "mana tide totem"))
+            return true;
+        if (lh < Pm(c, PRM_SHAMAN_RESTO_NS_HP))
         {
             if (!bot->HasAura(E_NS))
                 Cast(c, bot, E_NS, "nature's swiftness", true);
@@ -36,7 +122,12 @@ namespace BrainImpl
                 return true;
             Cast(c, bot, E_TIDALFORCE, "tidal force", true);
         }
-        if (lh < (c.enemies.size() == 1 ? 65.0f : 80.0f) && Cast(c, low, E_RIPTIDE, "riptide"))
+        // Riptide: the instant heal, and it arms Tidal Waves for the cast that follows. RS_HEAL: on anyone who is being
+        // hit and below 85% (a duel: 75%), not only once the target is already low
+        float ripHp = c.enemies.size() == 1 ? 65.0f : 80.0f;
+        if (fixHeal)
+            ripHp = c.enemies.size() == 1 ? 75.0f : 85.0f;
+        if (lh < ripHp && Cast(c, low, E_RIPTIDE, "riptide"))
             return true;
         // self-peel: Earthbind / Frost Shock the melee on us, Hex it when we are low
         if (onMe)
@@ -46,38 +137,72 @@ namespace BrainImpl
                 return true;
             if (!lone && !Slowed(onMe) && Cast(c, onMe, E_FROSTSHOCK, "frost shock (self-peel)"))
                 return true;
+            // (RS_HEAL: not into a DoT - our own Flame Shock breaks the Hex on its next tick)
             if (hp < 55.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, E_HEX)) &&
-                CastSafe(c, 1700) && Cast(c, onMe, E_HEX, "hex (self-peel)"))
+                (!fixHeal || !BtPvp::HasDamageOverTime(onMe)) && CastSafe(c, 1700) && Cast(c, onMe, E_HEX, "hex (self-peel)"))
                 return true;
         }
         // the partner under pressure: Earth Shield on it, Frost Shock its melee
-        Player* pt = partner && partner != bot ? partner : bot;
-        uint32 es = Rank(c, E_EARTHSHIELD);
-        Player* esOn = (onMe && (!partner || !MeleeOn(c, partner, 8.0f))) ? bot : pt;
-        if (es && !esOn->HasAura(es, bot->GetGUID()) && (esOn != bot || !onMe || c.now - ShamOf(c).shieldMs > 25000) &&
-            Cast(c, esOn, E_EARTHSHIELD, "earth shield"))
-        {
-            ShamOf(c).shieldMs = c.now;
+        if (RShamEarthShield(c, onMe, partner))
             return true;
-        }
         if (partner && partner != bot)
             if (Player* onP = MeleeOn(c, partner, 6.0f))
                 if (Hp(partner) < 70.0f && !Slowed(onP) && Cast(c, onP, E_FROSTSHOCK, "frost shock (peel)"))
                     return true;
-        // Grounding / Tremor / Cleanse Spirit (CC first) - the shaman utility
-        if (HealerDispel(c, E_CLEANSE, DM_CURSE | DM_POISON | DM_DISEASE, low, partner))
+        // Cleanse Spirit (CC first). RS_MANA: a hard CC on the partner at once; everything else HealerDispel takes (a
+        // snare on us under a melee, Wound Poison) at most every 8 s - a rogue re-applies its poisons with every hit
+        // (casters34 Resto vs Sub rogue: 20 Cleanse Spirits per duel, out of mana). Cleansing Totem (shaman.cure bit 2)
+        // is the cheap answer to those.
+        bool hardCcMate = partner && partner != bot && Controlled(partner) &&
+                          HarmfulDispellable(partner, DM_CURSE | DM_POISON | DM_DISEASE, true);
+        if ((!fixMana || hardCcMate || c.now - sm.cleanseMs > 8000) &&
+            HealerDispel(c, E_CLEANSE, DM_CURSE | DM_POISON | DM_DISEASE, low, partner))
+        {
+            sm.cleanseMs = c.now;
             return true;
+        }
+        // Grounding Totem: a CC cast at one of us (RS_TOTEM: also a long cast at ourselves - Wind Shear went first)
         for (Player* a : c.allies)
-            if (Player* caster = CastingAt(c, a, true))
+            if (Player* caster = CastingAt(c, a, !fixTotem || a != bot))
             {
                 (void)caster;
                 if (Dist(bot, a) < 20.0f && Cast(c, bot, E_GROUNDING, "grounding totem"))
                     return true;
             }
+        // Tremor Totem: a teammate (or we) feared / charmed
         for (Player* a : c.allies)
             if ((a->HasAuraType(SPELL_AURA_MOD_FEAR) || a->HasAuraType(SPELL_AURA_MOD_CHARM)) && Dist(bot, a) < 25.0f &&
                 Cast(c, bot, E_TREMOR, "tremor totem"))
                 return true;
+        // RS_TOTEM: against a warlock / priest the Tremor Totem stands before the fear (a feared shaman drops nothing).
+        // Not while a melee is on us (the earth slot is Earthbind's then), at most every 20 s, not below 20% mana.
+        if (fixTotem && !onMe && mana > 20.0f && c.now - sm.tremorMs > 20000 && !TotemNear(c, E_TREMOR, 28.0f))
+            for (Player* e : c.enemies)
+                if ((e->getClass() == CLASS_WARLOCK || e->getClass() == CLASS_PRIEST) && Dist(bot, e) < 36.0f &&
+                    Cast(c, bot, E_TREMOR, "tremor totem (fear comp)"))
+                {
+                    sm.tremorMs = c.now;
+                    return true;
+                }
+        // RS_MANA: Water Shield is the mana of a long fight; the shared utility recasts it only once nothing else is
+        // left to do, which under pressure is never
+        if (fixMana && lh >= 50.0f)
+        {
+            uint32 ws = Rank(c, E_WATERSHIELD);
+            if (ws && !bot->HasAura(ws) && c.now - sm.shieldMs > 15000 && Cast(c, bot, E_WATERSHIELD, "water shield"))
+            {
+                sm.shieldMs = c.now;
+                return true;
+            }
+        }
+        // RS_WOLF: the melee on us is slowed and we are not, everyone is healthy: Ghost Wolf and open the gap (the
+        // healer layer only kites when we are low). Instant Ghost Wolf only (Improved Ghost Wolf), at most every 12 s.
+        if (RShamBit(c, RS_WOLF) && onMe && lh >= 80.0f && Slowed(onMe) && !Slowed(bot) && Dist(bot, onMe) < 8.0f &&
+            c.now - sm.wolfMs > 12000 && InstantNow(c, SH_GHOSTWOLF) && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (kite)"))
+        {
+            sm.wolfMs = c.now;
+            return true;
+        }
         return false;
     }
 
@@ -85,11 +210,19 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         float lh = Hp(low);
+        float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        bool const fixMana = RShamBit(c, RS_MANA), fixHeal = RShamBit(c, RS_HEAL);
+        // Chain Heal when two are hurt (RS_HEAL: and stand within its 10 yd jump of each other)
         int hurt = 0;
         for (Player* a : c.allies)
-            if (Hp(a) < 80.0f)
+            if (Hp(a) < 80.0f && (!fixHeal || a == low || Dist(a, low) < 10.0f))
                 ++hurt;
         if (hurt >= 2 && CastSafe(c, 2100) && Cast(c, low, E_CHAINHEAL, "chain heal"))
+            return true;
+        // RS_HEAL: Tidal Waves up (Riptide / Chain Heal just went out): the Healing Wave is a 2 s cast now and the big
+        // heal, also with a melee on us as long as no kick reaches it
+        if (fixHeal && lh < 55.0f && bot->HasAura(E_TIDALWAVES) && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
+            Cast(c, low, E_HW, "healing wave (tidal waves)"))
             return true;
         if (lh < 50.0f && wantStill && !onMe && CastSafe(c, 2600) && Cast(c, low, E_HW, "healing wave"))
             return true;
@@ -97,11 +230,19 @@ namespace BrainImpl
             return true;
         if (HealerFakeCast(c, low, E_LHW))
             return true;
-        if (lh < 92.0f && wantStill && CastSafe(c, 2100) && Cast(c, low, E_CHAINHEAL, "chain heal top-up"))
+        if (fixHeal)
+        {
+            // top-ups with the cheap heal and only with mana to spare (a Chain Heal top-up is the dearest heal we have)
+            if (lh < 90.0f && wantStill && mana > 50.0f && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave top-up"))
+                return true;
+        }
+        else if (lh < 92.0f && wantStill && CastSafe(c, 2100) && Cast(c, low, E_CHAINHEAL, "chain heal top-up"))
             return true;
+        // RS_MANA: shocks cost mana the heals need (casters54 vs Sub rogue: out of mana at 60 s) - offense above 45% only
+        bool const offenseMana = !fixMana || mana > 45.0f;
         // duel vs a caster: keep the instant shocks going while we hold up (casters17 Resto vs Frost mage: 0 damage in
         // 133 s - the Damage hook needs the team above 60% and the mage never let us get there)
-        if (c.enemies.size() == 1 && lh >= 50.0f)
+        if (offenseMana && c.enemies.size() == 1 && lh >= 50.0f)
         {
             Player* e = c.enemies[0];
             uint32 fs = Rank(c, E_FLAMESHOCK);
@@ -115,7 +256,7 @@ namespace BrainImpl
         }
         // trained but healthy: offense on the melee with the instant shocks (casters14p Holy priest: healers that only
         // top up under a melee wand or idle until the timeout)
-        if (onMe && Hp(bot) >= 70.0f && lh >= 70.0f && !InBreakableCc(onMe) && !DamageImmune(onMe))
+        if (offenseMana && onMe && Hp(bot) >= 70.0f && lh >= 70.0f && !InBreakableCc(onMe) && !DamageImmune(onMe))
         {
             uint32 fs = Rank(c, E_FLAMESHOCK);
             if (fs && !onMe->HasAura(fs, bot->GetGUID()) && Cast(c, onMe, E_FLAMESHOCK, "flame shock (trained)"))
@@ -130,6 +271,7 @@ namespace BrainImpl
         }
         if (onMe && Hp(bot) < 92.0f && CastSafe(c, 1600) && Cast(c, bot, E_LHW, "lesser healing wave self (trained)"))
             return true;
+        (void)partner;
         return false;
     }
 
@@ -139,6 +281,10 @@ namespace BrainImpl
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         if (mana < 40.0f && Cast(c, bot, E_MANATIDE, "mana tide totem"))
             return true;
+        (void)low;
+        (void)partner;
+        (void)dt;
+        // Grounding, Stoneclaw vs pets, Tremor, Cleanse Spirit, Cleansing Totem (shaman.cure), Purge, Water Shield
         return ShamanUtility(c, MeleeOn(c, bot, 7.0f), mana, true);
     }
 
