@@ -11,6 +11,8 @@
  *   rotation    Stormstrike, Lava Lash, Earth Shock (Flame Shock first when it is missing and the target does not
  *               kite; Frost Shock on a runner via the kit), Maelstrom 5 = Lightning Bolt, Feral Spirit / Heroism as burst
  *   control     Wind Shear (kit interrupt, 25 yd), Hex on the enemy healer in the kill window / as a reset when losing
+ *
+ * Enhancement R1 (FABLE_ENH_R1.md): the rules behind the enh.fable bits (EF_*), all off by default.
  */
 
 namespace BrainImpl
@@ -23,6 +25,33 @@ namespace BrainImpl
         SH_WFTOTEM = 8512, SH_LSHIELD = 324, SH_WSHIELD = 52127, SH_HEROISM = 32182, SH_BLOODLUST = 2825,
         SH_GHOSTWOLF = 2645, SH_MAELSTROM = 53817, SH_SATED = 57724, SH_EXHAUSTION = 57723, SH_FIREELE = 2894
     };
+
+    // enh.fable bits (Params.h ENH_FABLE)
+    enum : uint32
+    {
+        EF_GROUND = 1,  // Grounding Totem on cooldown vs a caster / hunter that has us as its target
+        EF_EARTH = 2,   // earth slot by comp: Earthbind vs our own snares (Earthen Power), Tremor ahead of a shout
+        EF_WOLF = 4,    // instant Ghost Wolf between shocks on a kiting ranged target
+        EF_CLAW = 8,    // Stoneclaw Totem as a shield (Glyph of Stoneclaw Totem)
+        EF_SURV = 16    // Shamanistic Rage / Maelstrom heal earlier
+    };
+
+    struct EnhMem
+    {
+        uint32 groundMs = 0;   // last Grounding Totem try (EF_GROUND)
+        uint32 tremorMs = 0;   // last Tremor Totem (EF_EARTH)
+        uint32 bindMs = 0;     // last Earthbind against our own snares (EF_EARTH)
+        uint32 wolfMs = 0;     // Ghost Wolf entered (EF_WOLF)
+        uint32 wolfOffMs = 0;  // Ghost Wolf left (EF_WOLF)
+        uint32 clawMs = 0;     // last Stoneclaw Totem (EF_CLAW)
+    };
+    std::mutex g_enhLock;
+    std::unordered_map<uint64, EnhMem> g_enh;
+    EnhMem& EnhOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_enhLock);
+        return g_enh[c.bot->GetGUID().GetRawValue()];
+    }
 
     Kit MakeEnhKit()
     {
@@ -89,6 +118,8 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         float hp = Hp(bot);
+        uint32 const fb = uint32(Pm(c, PRM_ENH_FABLE));
+        EnhMem& em = EnhOf(c);
         bool attacked = false;
         for (Player* e : c.enemies)
             if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
@@ -104,6 +135,29 @@ namespace BrainImpl
         if (hp < 35.0f && !InterruptThreat(c, 1500) && !MeleeOn(c, bot, 8.0f) && Cast(c, bot, SH_LHW, "lesser healing wave"))
             return true;
 
+        // EF_GROUND: a caster / hunter (not a healer) has us, or a teammate standing next to us, as its target: Grounding
+        // Totem whenever it is ready (15 s cooldown) and none stands. R1: a brain Frost mage sends 6.3 Ice Lances, 3.6 Fire
+        // Blasts, 1.4 Deep Freezes (6.9 s of stun) and 1 Brain Freeze bolt per duel, all instant - the cast rule below
+        // grounded 0.12 of them. Retail: the totem takes the next single-target harmful spell aimed at a party member
+        // within 10 yd and dies with it.
+        if ((fb & EF_GROUND) && c.now - em.groundMs > 1500 && !TotemNear(c, SH_GROUNDING, 20.0f))
+        {
+            bool want = false;
+            for (Player* e : c.enemies)
+            {
+                if (IsMeleeP(e) || IsHealerP(e) || Controlled(e) || Dist(bot, e) > 36.0f || !Los(bot, e))
+                    continue;
+                for (Player* a : c.allies)
+                    if ((a == bot || Dist(bot, a) < 8.0f) && (e->GetVictim() == a || e->GetTarget() == a->GetGUID()))
+                        want = true;
+            }
+            if (want)
+            {
+                em.groundMs = c.now;
+                if (Cast(c, bot, SH_GROUNDING, "grounding totem (caster)"))
+                    return true;
+            }
+        }
         // Grounding Totem vs a CC / big cast at us (or at our healer)
         for (Player* e : c.enemies)
         {
@@ -148,7 +202,10 @@ namespace BrainImpl
         {
             if (!TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
                 return true;
-            if (ManaPct(bot) > 40.0f && !TotemNear(c, SH_WFTOTEM, 20.0f) && !TotemNear(c, SH_GROUNDING, 30.0f) &&
+            // EF_GROUND: vs a caster / hunter target the air slot is Grounding's (each Windfury Totem would be replaced
+            // 15 s later, a GCD each way)
+            bool const airForGround = (fb & EF_GROUND) && !IsMeleeP(t) && !IsHealerP(t);
+            if (!airForGround && ManaPct(bot) > 40.0f && !TotemNear(c, SH_WFTOTEM, 20.0f) && !TotemNear(c, SH_GROUNDING, 30.0f) &&
                 Cast(c, bot, SH_WFTOTEM, "windfury totem"))
                 return true;
         }
