@@ -153,6 +153,13 @@ namespace BrainImpl
     // paladin at ~10 casts a minute; mage + Disc 2v1 endgames took 20-90 s.
     bool LastHealerLeft(Ctx& c)
     {
+        // healer.unseen_fix (Druid R1): an arena enemy that is alive but was never seen (a rogue in stealth since the
+        // gates) is in neither list, so vs rogue + healer every match began as "2v1 on the last healer": the healer walked
+        // at the enemy priest for the first seconds (60 of 60 replays of 2026-11-21), a Resto druid left Tree of Life.
+        if (Pm(c, PRM_HEALER_UNSEEN_FIX) > 0.5f && c.bg && c.bg->isArena() &&
+            c.bg->GetAlivePlayersCountByTeam(c.bot->GetBgTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE) >
+                c.enemies.size() + c.hidden.size())
+            return false;
         // TB_DRY (256): the 1v1 of two healers (both DPS dead): only the one that is ahead (HP, then mana) attacks, the other
         // stays on defence. (Both attacking lost 49-76 in the rogue mirror.)
         if (!c.world && (TeamBits(c) & 256u) && c.enemies.size() == 1 && c.allies.size() == 1 && IsHealerP(c.enemies[0]) &&
@@ -177,6 +184,7 @@ namespace BrainImpl
     bool DiscRegenAbortChannel(Ctx& c, Spell* ch);  // disc.regen bit 1: the safe window of a Hymn of Hope ended
     bool DiscRegenHold(Ctx& c);                     // disc.regen bit 2: sitting with a drink (true = do nothing else)
     bool HolyRegenAbortChannel(Ctx& c, Spell* ch);  // SpecPriestHoly.h, hpriest.mana bit 4: the same for the Holy priest
+    bool RDruJukeStop(Ctx& c, Spell* cur);          // SpecDruidResto.h, druid.resto bit 8: our fake Starfire has run its time
 
     void HealerTick(Ctx& c, HealerSpec const& sp)
     {
@@ -203,6 +211,11 @@ namespace BrainImpl
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "guard: cancel cast (ally cc'd)");
+            }
+            else if (RDruJukeStop(c, cs))
+            {
+                bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                Act(c, "fake cast: stop (no interrupt came)");
             }
             else
                 return;

@@ -786,6 +786,9 @@ namespace BrainImpl
             // druid.feral bit 32 (Feral R1): Barkskin inside a stun / fear, Berserk out of a long fear (SpecDruidFeral.h)
             if (FeralControlled(c))
                 return true;
+            // druid.resto bit 16 / druid.balance bit 2 (Druid R1): Barkskin inside a stun / fear (SpecDruidResto.h)
+            if (DruidCasterControlled(c))
+                return true;
             // dk.r1 bit 16 (DK R1): Icebound Fortitude inside a stun, before the medallion (SpecDkUnholy.h)
             if (DkControlled(c))
                 return true;

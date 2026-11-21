@@ -45,6 +45,18 @@ namespace BrainImpl
     }
     Kit const KIT_ROGUE = MakeRogueKit();
 
+    // rogue.fable (Rogue R1, FABLE_ROGUE_R1.md; default 0 = behaviour unchanged). Per tree: rogue:0/rogue.fable=63
+    enum : uint32
+    {
+        RF_POISON_ONE = 1,     // one poison imbue per call: the second no longer cancels the first (Assa: Deadly lands)
+        RF_KIDNEY_ENERGY = 2,  // no strike inside the opener stun that leaves less than the Kidney energy at its end
+        RF_ROOT_CLOAK = 4,     // magic root / held snare vs a kiter: Cloak of Shadows (waits out the GCD), no medallion
+        RF_EVASION_EARLY = 8,  // 1v1: Evasion below 85% under a free physical attacker (not at 60%)
+        RF_COLD_BLOOD = 16,    // Cold Blood only together with the Envenom / Eviscerate it is meant for
+        RF_IMMUNE_WAIT = 32    // stealthed next to a Divine Shield / Ice Block: wait behind it, no opener into it
+    };
+    uint32 RogueBits(Ctx& c) { return uint32(Pm(c, PRM_ROGUE_FABLE)); }
+
     enum class RogueTree : uint8
     {
         Assa,
@@ -265,7 +277,11 @@ namespace BrainImpl
                 g_rgPoisonTry[bot->GetGUID().GetRawValue()] = c.now;
             }
             c.ai->ImbueItem(w.poison, w.slot);
-            if (Casting(bot))
+            // rogue.fable bit 1: ImbueItem only queues the item use, so Casting() is still false here and the loop went on
+            // to the next poison, whose cast then replaced this one (replays 11-17/18: "cs 57973, cx 57973, cs 57978" in
+            // one tick - in the first duel of every pairing the Assassination off hand never got its Deadly Poison:
+            // 0 Envenoms, 34% vs Arms against 76% with it). One imbue per call; the 4 s gap above covers the queue.
+            if (Casting(bot) || (RogueBits(c) & RF_POISON_ONE))
             {
                 Act(c, w.slot == EQUIPMENT_SLOT_MAINHAND ? (wound ? "wound poison (main hand)" : "crippling poison (main hand)")
                    : deadlyOh ? "deadly poison (off hand)" : "crippling poison (off hand)");
@@ -350,6 +366,18 @@ namespace BrainImpl
             BehindPoint(t, x, y, z);
             if (bot->GetDistance(x, y, z) > 1.5f)
                 MoveTo(c, x, y, z, "behind sapped target");
+            else if (MovingNow(bot))
+                StopMove(c);
+            return true;
+        }
+        // rogue.fable bit 32: the target sits in Divine Shield / Ice Block / Hand of Protection - Garrote went into the
+        // Ice Block 0.28 times per block (stealth gone, nothing landed). Wait behind it and open as it ends.
+        if ((RogueBits(c) & RF_IMMUNE_WAIT) && (DamageImmune(t) || PhysImmune(t)) && d < 12.0f)
+        {
+            float x, y, z;
+            BehindPoint(t, x, y, z);
+            if (bot->GetDistance(x, y, z) > 1.5f)
+                MoveTo(c, x, y, z, "behind immune target (stealth)");
             else if (MovingNow(bot))
                 StopMove(c);
             return true;
@@ -540,7 +568,12 @@ namespace BrainImpl
                 burst = true;
         }
         // Evasion vs a physical attacker that bursts or while we drop
-        if (phys && (hp < Pm(c, PRM_ROGUE_EVASION_HP) || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
+        // rogue.fable bit 8: in a 1v1 the 15 s belong to the first half of the fight - below 85% instead of 60% (replays:
+        // first Evasion 10-15 s after the first hit; vs Feral 28% won with it above 80%, 17% at 60-79%; vs Arms 48% / 36%)
+        float evasionHp = Pm(c, PRM_ROGUE_EVASION_HP);
+        if ((RogueBits(c) & RF_EVASION_EARLY) && c.enemies.size() == 1)
+            evasionHp = std::max(evasionHp, 85.0f);
+        if (phys && (hp < evasionHp || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
             return false;  // off-GCD
         // Vanish when low and losing: back into the opener (Cheap Shot resets the fight)
         bool losing = !t || Hp(t) > hp + Pm(c, PRM_ROGUE_VANISH_MARGIN);
@@ -551,6 +584,38 @@ namespace BrainImpl
             // Preparation: Vanish / Evasion back
             if (OnCd(bot, Rank(c, RG_VANISH)) && Cast(c, bot, RG_PREP, "preparation (vanish back)"))
                 return true;
+        }
+        // rogue.fable bit 4: a caster / hunter out of reach and we sit in a magic root (or a magic snare has held us off
+        // for about as long as the role layer waits before the medallion): Cloak of Shadows. Cloak is on the global
+        // cooldown, the medallion is not - right after a Cheap Shot / Mutilate the medallion went first and the Cloak
+        // 0.1 s later (vs Frost mage: medallion on a root / snare 0.6 per duel, then 5.8 s in Deep Freeze). While only the
+        // global cooldown is in the way of the Cloak the tick is kept from the role layer.
+        if ((RogueBits(c) & RF_ROOT_CLOAK) && t && !IsMeleeP(t) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 5.5f &&
+            !DamageImmune(t))
+        {
+            uint32 cloak = Rank(c, RG_CLOAK);
+            SpellInfo const* csi = cloak && !OnCd(bot, cloak) ? sSpellMgr->GetSpellInfo(cloak) : nullptr;
+            if (csi)
+            {
+                int32 rootMs = 0;
+                bool magicSnare = false;
+                for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_ROOT))
+                    if (eff->GetSpellInfo()->Dispel == DISPEL_MAGIC)
+                        rootMs = std::max(rootMs, eff->GetBase()->GetDuration());
+                for (AuraEffect const* eff : bot->GetAuraEffectsByType(SPELL_AURA_MOD_DECREASE_SPEED))
+                    if (eff->GetSpellInfo()->Dispel == DISPEL_MAGIC && eff->GetBase()->GetDuration() > 1500)
+                        magicSnare = true;
+                uint32 since = c.s->deadZoneSince;
+                bool snareHeld = !Rooted(bot) && magicSnare && since &&
+                                 c.now - since + 600 > uint32(Pm(c, PRM_MELEE_DEADZONE_MS));
+                if (rootMs > 800 || snareHeld)
+                {
+                    if (Cast(c, bot, RG_CLOAK, rootMs > 800 ? "cloak (root, kiter)" : "cloak (snare, kiter)"))
+                        return false;
+                    if (rootMs > 800 && csi->StartRecoveryTime && bot->GetGlobalCooldownMgr().HasGlobalCooldown(csi))
+                        return true;
+                }
+            }
         }
         // Cloak of Shadows off a magic root / snare while the target is out of reach, or vs DoTs when low
         if (t && !bot->IsWithinMeleeRange(t) && Rooted(bot) && Dist(bot, t) > 6.0f)
@@ -735,7 +800,10 @@ namespace BrainImpl
         }
         if (finish)
         {
-            if (killWindow || cp >= 5)
+            // rogue.fable bit 16: not here - ahead of Slice and Dice / Rupture the guaranteed crit went to the next
+            // Mutilate (replays: Cold Blood 12.65 s, Slice and Dice 14.08 s); see below
+            bool coldLate = (RogueBits(c) & RF_COLD_BLOOD) != 0;
+            if (!coldLate && (killWindow || cp >= 5))
                 Cast(c, bot, RG_COLDBLOOD, "cold blood");
             // Slice and Dice first when it is down and the target is not about to die (Combat / Assassination)
             uint32 snd = Rank(c, RG_SND);
@@ -744,6 +812,9 @@ namespace BrainImpl
             if (tree == RogueTree::Assa && Hp(t) > 40.0f && !HasOwnBleed(bot, t) && Rank(c, RG_HFB) &&
                 Cast(c, t, RG_RUPTURE, "rupture (hunger for blood)"))
                 return true;
+            // rogue.fable bit 16: Cold Blood right before the damage finisher it is for (in reach, energy there)
+            if (coldLate && (killWindow || cp >= 5) && inMelee && energy >= 35)
+                Cast(c, bot, RG_COLDBLOOD, "cold blood (finisher)");
             if (tree == RogueTree::Assa && HasDeadlyPoison(bot, t) && Cast(c, t, RG_ENVENOM, "envenom"))
                 return true;
             if (Cast(c, t, RG_EVISC, "eviscerate"))
@@ -762,6 +833,22 @@ namespace BrainImpl
         // energy pool: target stunned, Kidney waiting and we have the points
         if (stun > 0 && kidneyUp && cp >= needCp && energy < 25 + 40)
             return false;
+        // rogue.fable bit 2: the same with the clock - a strike now must leave the 25 energy of the Kidney at the end of
+        // the stun (10 energy per second counted). A 2.8 s Cheap Shot on a priest / paladin (stun duration talents) took
+        // two Mutilates and the Kidney came 0.4 s late: only 37% of the chains closed within 0.3 s (Arms: 90%), Power
+        // Word: Shield / an instant heal went out in the gap.
+        if ((RogueBits(c) & RF_KIDNEY_ENERGY) && stun > 0 && kidneyUp && cp >= needCp && Hp(t) > 20.0f)
+        {
+            uint32 gen = Rank(c, RG_SS);
+            if (tree == RogueTree::Assa && RogueDagger(bot, OFF_ATTACK) && RogueDagger(bot, BASE_ATTACK) && Rank(c, RG_MUTILATE))
+                gen = Rank(c, RG_MUTILATE);
+            else if (tree == RogueTree::Sub && Rank(c, RG_HEMO))
+                gen = Rank(c, RG_HEMO);
+            SpellInfo const* gsi = gen ? sSpellMgr->GetSpellInfo(gen) : nullptr;
+            int32 cost = gsi ? gsi->CalcPowerCost(bot, gsi->GetSchoolMask()) : 45;
+            if (int32(energy) - cost + stun / 100 < 25 + 5)
+                return false;
+        }
         // ml3 Sub: pool to 50 for Shadow Dance -> Cheap Shot when the opening stun DR is free and the target is not
         // stunned (the cast itself sits in the tricks hook)
         uint32 dance = Rank(c, RG_DANCE);
