@@ -439,6 +439,30 @@ namespace BrainImpl
         // everybody above 95%) - kept up between heals while nobody is about to die
         if (beaconBits && lh > 40.0f && HPalUpkeep(c, onMe, partner && partner != bot ? partner : nullptr, hm))
             return true;
+        // hpal.mana (Holy paladin R1). Replays 2026-11-18..20: in 603 of 667 lost 2v2 matches where the partner died
+        // first the paladin was below 15% mana at that moment (average 1-4% vs warrior / DK / Ret + Disc, itself at
+        // 77-98% HP), out of mana for 37-64% of the match. Divine Plea 0.9-1.3 per match (it waited for the Utility
+        // step = everybody above 95%), Divine Illumination 0.0 (no rule), 5-13 Flash of Light top-ups above 85%.
+        //   bit 1: Divine Plea as soon as mana is below hpal.plea_mana while nobody is below hpal.plea_safe_hp and no
+        //          enemy has a burst cooldown up (it halves our healing for 15 s)
+        //   bit 2: Divine Illumination (mana costs halved for 15 s) when real healing starts; Holy Light under it
+        //   bit 4: below hpal.topup_mana no Flash of Light top-up above 85% and no damage spells (HPalHeal, HPalDamage)
+        uint32 const manaBits = uint32(Pm(c, PRM_HPAL_MANA));
+        if (manaBits & 3u)
+        {
+            float mana = ManaPct(bot);
+            if ((manaBits & 2u) && lh < 70.0f && mana < 85.0f)
+                Cast(c, bot, HL_ILLUM, "divine illumination", true);
+            if ((manaBits & 1u) && mana < Pm(c, PRM_HPAL_PLEA_MANA) && lh > Pm(c, PRM_HPAL_PLEA_SAFE_HP))
+            {
+                bool burst = false;
+                for (Player* e : c.enemies)
+                    if (!Controlled(e) && EnemyBursting(e))
+                        burst = true;
+                if (!burst && Cast(c, bot, R_PLEA, "divine plea (early)"))
+                    return true;
+            }
+        }
         // Divine Favor + Holy Shock in an emergency
         if (lh < 35.0f)
         {
@@ -458,13 +482,19 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         float lh = Hp(low);
+        // hpal.mana bit 4: short of mana - heals only where they are needed; bit 2: Holy Light at half price
+        uint32 const manaBits = uint32(Pm(c, PRM_HPAL_MANA));
+        bool thrifty = (manaBits & 4u) && ManaPct(bot) < Pm(c, PRM_HPAL_TOPUP_MANA);
+        if ((manaBits & 2u) && lh < 70.0f && bot->HasAura(HL_ILLUM) && CastSafe(c, 2600) &&
+            Cast(c, low, HL_HOLYLIGHT, "holy light (illumination)"))
+            return true;
         if (lh < 50.0f && wantStill && CastSafe(c, 2600) && !onMe && Cast(c, low, HL_HOLYLIGHT, "holy light"))
             return true;
         if (lh < 85.0f && CastSafe(c, 1700) && Cast(c, low, R_FLASH, "flash of light"))
             return true;
         if (HealerFakeCast(c, low, R_FLASH))
             return true;
-        if (lh < 95.0f && wantStill && CastSafe(c, 1700) && Cast(c, low, R_FLASH, "flash of light top-up"))
+        if (!thrifty && lh < 95.0f && wantStill && CastSafe(c, 1700) && Cast(c, low, R_FLASH, "flash of light top-up"))
             return true;
         // trained but healthy: hit back (auto attack, Judgement, Hammer of Wrath, Holy Shock, Exorcism when safe) -
         // a healer that only tops up under a melee idles to the timeout
@@ -475,12 +505,13 @@ namespace BrainImpl
                 return true;
             if (Hp(onMe) < 20.0f && Cast(c, onMe, R_WRATH, "hammer of wrath (trained)"))
                 return true;
-            if (lh > 85.0f && Cast(c, onMe, HL_HOLYSHOCK, "holy shock (trained)"))
+            if (!thrifty && lh > 85.0f && Cast(c, onMe, HL_HOLYSHOCK, "holy shock (trained)"))
                 return true;
-            if (CastSafe(c, 1600) && Cast(c, onMe, R_EXORCISM, "exorcism (trained)"))
+            if (!thrifty && CastSafe(c, 1600) && Cast(c, onMe, R_EXORCISM, "exorcism (trained)"))
                 return true;
         }
-        if (onMe && Hp(bot) < 95.0f && CastSafe(c, 1700) && Cast(c, bot, R_FLASH, "flash of light self (trained)"))
+        if (onMe && Hp(bot) < (thrifty ? 85.0f : 95.0f) && CastSafe(c, 1700) &&
+            Cast(c, bot, R_FLASH, "flash of light self (trained)"))
             return true;
         return false;
     }
@@ -531,13 +562,15 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (!dt || InBreakableCc(dt))
             return false;
-        if (lh > 85.0f && Cast(c, dt, HL_HOLYSHOCK, "holy shock (damage)"))
+        // hpal.mana bit 4: short of mana - Holy Shock / Exorcism only into a target that is about to die
+        bool thrifty = (uint32(Pm(c, PRM_HPAL_MANA)) & 4u) && ManaPct(bot) < Pm(c, PRM_HPAL_TOPUP_MANA) && Hp(dt) >= 25.0f;
+        if (!thrifty && lh > 85.0f && Cast(c, dt, HL_HOLYSHOCK, "holy shock (damage)"))
             return true;
         if (Dist(bot, dt) < 10.0f && Cast(c, dt, R_LIGHT_J, "judgement"))
             return true;
         if (Hp(dt) < 20.0f && Cast(c, dt, R_WRATH, "hammer of wrath"))
             return true;
-        if (wantStill && lh > 80.0f && CastSafe(c, 1600) && Cast(c, dt, R_EXORCISM, "exorcism"))
+        if (!thrifty && wantStill && lh > 80.0f && CastSafe(c, 1600) && Cast(c, dt, R_EXORCISM, "exorcism"))
             return true;
         return false;
     }
