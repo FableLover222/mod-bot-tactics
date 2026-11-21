@@ -27,6 +27,18 @@ namespace BrainImpl
         FD_REJUV = 774, FD_NOURISH = 50464, FD_EVASION1 = 5277, FD_EVASION2 = 26669
     };
 
+    // druid.feral bits (Feral R1, FABLE_FERAL_R1.md; all off by default)
+    enum : uint32
+    {
+        FR_OPENER = 1,        // Cat Form + Prowl inside the duel countdown (Prebuff.h)
+        FR_KEEP_CHARGE = 2,   // Feral Charge is not spent on the stealth approach
+        FR_ROOT_SHIFT = 4,    // a root is shifted off (waiting out the GCD), never trinketed
+        FR_RETAL = 8,         // Maim at 1+ points into Retaliation
+        FR_CYCLONE_HEAL = 16, // 1v1, hurt: Cyclone under our own stun, heals while it lasts
+        FR_STUN_DEF = 32      // Barkskin inside a stun / fear, Berserk out of a long fear
+    };
+    uint32 FeralBits(Ctx& c) { return uint32(Pm(c, PRM_DRUID_FERAL)); }
+
     Kit MakeFeralKit()
     {
         Kit k;

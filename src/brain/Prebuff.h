@@ -115,6 +115,21 @@ namespace BrainImpl
             }
             case CLASS_DRUID:
             {
+                // druid.feral bit 1 (Feral R1): the duel countdown is two GCDs long. Mark of the Wild + Thorns used both, the
+                // fight began in caster form and the enemy opened on us (vs Arms: our opener in 34% of the duels, 70% of
+                // those won; without it 12%). So: Mark of the Wild, Cat Form, Prowl (off the GCD); no Thorns.
+                // (the countdown Ctx has no param row)
+                if (tab == 1 && !prep && !bot->IsInCombat() &&
+                    (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_DRUID, tab)[PRM_DRUID_FERAL].load(std::memory_order_relaxed)) & 1u) != 0)
+                {
+                    if (bot->HasStealthAura())
+                        return false;
+                    if (bot->GetShapeshiftForm() == FORM_CAT)
+                        return Cast(c, bot, 5215, "prebuff prowl");
+                    if (PreAura(c, 1126, "prebuff mark of the wild"))
+                        return true;
+                    return Cast(c, bot, 768, "prebuff cat form");
+                }
                 if (PreAura(c, 1126, "prebuff mark of the wild"))
                     return true;
                 if (oppMelee && PreAura(c, B_THORNS, "prebuff thorns"))

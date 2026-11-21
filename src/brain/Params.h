@@ -141,6 +141,7 @@
     X(SHAMAN_RESTO_NS_HP,       "shaman.resto_ns_hp",          35,   0, 100)   /* Restoration: Nature's Swiftness + Healing Wave on an ally below this HP */ \
     X(SHAMAN_RESTO_TIDE_MANA,   "shaman.resto_tide_mana",      50,   0, 100)   /* Restoration, shaman.resto bit 8: Mana Tide Totem below this mana (without the bit: 35) */ \
     X(HUNTER_FABLE_VARIANT,     "hunter.fable_variant",         0,   0, 65535) /* MM bits (SpecHunterMM.h / RoleRanged.h HF_*), 0 = off */ \
+    X(DRUID_FERAL,              "druid.feral",                  0,   0, 63)    /* Feral R1 bits (SpecDruidFeral.h FR_*, FABLE_FERAL_R1.md): 1 Cat Form + Prowl inside the duel countdown (opener), 2 Feral Charge is not spent on the stealth approach, 4 a root is shifted off, never trinketed, 8 Maim at 1+ points into Retaliation, 16 Cyclone under our own stun when hurt, then heals, 32 Barkskin inside a stun / Berserk out of a fear */ \
     /* Fury warrior (SpecWarriorFury.h) */ \
     X(FURY_INTIM_HP,            "fury.intim_hp",               35,   0, 100) \
     X(FURY_DISARM_SELF_HP,      "fury.disarm_self_hp",         40,   0, 100) \
