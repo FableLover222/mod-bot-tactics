@@ -51,7 +51,12 @@ namespace BrainImpl
     //   HR_READY   Readiness ("spacing tools down") not while Deterrence is still running and not above 70% health.
     //   HR_WCLIP   no Wing Clip over our own Wing Clip (Dash / Sprint keep the melee above the "slowed" speed, so it
     //              was re-cast every GCD: 4.7 of 5.6 per Feral duel, 2.6 of 3.7 per rogue duel).
-    enum : uint32 { HR_VIPER = 1, HR_SILENCE = 2, HR_FIEND = 4, HR_DETFACE = 8, HR_READY = 16, HR_WCLIP = 32 };
+    //   HR_ALLSPEC the role-layer bits of hunter.fable_variant (16 .. 8192: HF_NOWASTE .. HF_MELEE) act for Beast Mastery
+    //              and Survival too - they were MM only (tab 1). BM / SV still hover and re-arm Auto Shot (BM vs Ret 2
+    //              of 16, vs Assassination 4 of 16; SV vs Ret 0 of 16, vs Assassination 7 of 80, vs the three DKs 3
+    //              of 48), the fights MM turned with these bits (Ret 3 -> 42 of 64). Set it per spec together with the
+    //              bits: "hunter:0/hunter.fable_variant=16368,hunter.r1=127".
+    enum : uint32 { HR_VIPER = 1, HR_SILENCE = 2, HR_FIEND = 4, HR_DETFACE = 8, HR_READY = 16, HR_WCLIP = 32, HR_ALLSPEC = 64 };
     inline bool HunterR1(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_R1)) & bit) != 0;
@@ -112,7 +117,8 @@ namespace BrainImpl
                     HF_DETER = 1024, HF_STUCK = 2048, HF_STEALTH2 = 4096, HF_MELEE = 8192 };
     inline bool HunterV2(Ctx& c, uint32 bit)
     {
-        return c.bot->getClass() == CLASS_HUNTER && c.s->tab == 1 && (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
+        return c.bot->getClass() == CLASS_HUNTER && (c.s->tab == 1 || HunterR1(c, HR_ALLSPEC)) &&
+               (uint32(Pm(c, PRM_HUNTER_FABLE_VARIANT)) & bit) != 0;
     }
 
     // a snare cannot land on u now
@@ -321,7 +327,8 @@ namespace BrainImpl
                             return;
                     }
                 float leapFacing = 0.0f;
-                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2 || noSnare || stuck) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
+                // (HR_WCLIP: our Wing Clip on a sprinting melee is all the slow there is - Disengage does not wait for more)
+                if (k.escape && d <= 6.0f && (slowed || nMelee >= 2 || noSnare || stuck || clipOn) && !Rooted(bot) && Ready(c, Rank(c, k.escape)) &&
                     LeapFacing(c, onMe, leapFacing))
                 {
                     if (MovingNow(bot))
