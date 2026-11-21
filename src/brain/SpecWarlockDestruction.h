@@ -103,6 +103,24 @@ namespace BrainImpl
             LockManaPotion(c);  // off-GCD
         if (mana < 25.0f && Hp(c.bot) > 45.0f && !onMe && Cast(c, c.bot, L_LIFETAP, "life tap (low mana)"))
             return true;
+        // warlock.r1 LR_STUNWIN: the target is stunned (our Shadowfury, a partner's stun) - stand and cast into it: Immolate,
+        // Conflagrate, Chaos Bolt / Incinerate when they fit. Before: `18023 shadowfury` -> "move out of dead zone" for the
+        // whole 3 s, snared, 2.9 yd won, 0 casts (bench duel_warlock2p_vs_rogue0p_m816_20261118_035609_r8_L4).
+        if (int32 const stunLeft = LockStunWindow(c, tgt, onMe))
+        {
+            Player* bot = c.bot;
+            if (MovingNow(bot) && c.s->moving)
+                StopMove(c);
+            if (!Casting(bot))
+            {
+                g_lockStunWinMs = stunLeft + 600;
+                bool const went = DestroRotation(c, tgt, mana, false);
+                g_lockStunWinMs = 0;
+                if (went)
+                    LockOf(c).stunCastMs = c.now;
+            }
+            return true;
+        }
         // warlock.fable_variant 4096 (Destruction turret, SpecWarlockAffliction.h LockTurret): a free melee on us that we
         // cannot leave and no kick ready - stand and cast instead of running with Conflagrate / the DoTs only
         if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c))
@@ -149,9 +167,12 @@ namespace BrainImpl
         }
         // mv21 (old Destro vs Shadow priest 9-23, brain 1-31: the brain never used Corruption / curse / Death Coil and
         // drained 5x per duel): Death Coil as heal + horror when we drop, the instant DoTs before the cast block
-        if (Hp(bot) < 55.0f && !PhysImmune(t) && Cast(c, t, L_COIL, "death coil (heal)"))
+        // (LR_STUNWIN: inside a stun on the target no Death Coil - its horror would be wasted - and the casts before the
+        // instant DoTs: Immolate lands in the stun, Conflagrate follows)
+        bool const stunWin = g_lockStunWinMs > 0;
+        if (!stunWin && Hp(bot) < 55.0f && !PhysImmune(t) && Cast(c, t, L_COIL, "death coil (heal)"))
             return true;
-        if (LockDots(c, t, true, L_COE, "curse of the elements"))
+        if (!stunWin && LockDots(c, t, true, L_COE, "curse of the elements"))
             return true;
         if (!moving)
         {

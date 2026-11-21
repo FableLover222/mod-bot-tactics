@@ -51,6 +51,8 @@ namespace BrainImpl
         // warlock.r1 LR_KICK: the fake cast shown to a ready kick in melee (start, its cast time)
         uint32 kbaitMs = 0;
         uint32 kbaitCastMs = 0;
+        // warlock.r1 LR_STUNWIN: when the rotation last ran inside a stun on our target (its cast is kept to the end)
+        uint32 stunCastMs = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -180,6 +182,21 @@ namespace BrainImpl
             return true;
         }
         return false;
+    }
+
+    // LR_STUNWIN: > 0 while a rotation runs inside a stun on our target = ms of that stun left + 600 (a cast that ends
+    // just after the stun is started: the target has to see it and kick within the 0.6 s)
+    thread_local int32 g_lockStunWinMs = 0;
+
+    // LR_STUNWIN: our target sits in a stun that damage does not break (Shadowfury, Felguard Intercept, a partner's
+    // stun), in range and sight: a cast window. Returns the ms left (0 = no window).
+    int32 LockStunWindow(Ctx& c, Player* tgt, Player* onMe)
+    {
+        if (!LockR1(c, LR_STUNWIN) || !tgt || !tgt->HasAuraType(SPELL_AURA_MOD_STUN) || InBreakableCc(tgt) || DamageImmune(tgt) ||
+            tgt->HasAura(A_CLOAK) || (onMe && onMe != tgt) || Dist(c.bot, tgt) > 34.0f || !Los(c.bot, tgt))
+            return 0;
+        int32 const left = HardCcLeft(tgt);
+        return left >= 700 ? left : 0;
     }
 
     // AF_TURRET (see the enum)
@@ -543,7 +560,9 @@ namespace BrainImpl
             Unit* const ct = cs->m_targets.GetUnitTarget();
             // warlock.r1: LR_KICK - the fake cast was shown, the real casts are not dropped for the kick; LR_CHAIN - the
             // Fear started inside our own control on the target is kept (it cannot kick out of a horror / fear)
-            bool const keepR1 = LockKickFree(c) ||
+            // LR_STUNWIN - the cast started inside a stun on the target runs to its end
+            bool const keepStun = LockR1(c, LR_STUNWIN) && lm.stunCastMs && c.now - lm.stunCastMs < 3000;
+            bool const keepR1 = LockKickFree(c) || keepStun ||
                                 (LockR1(c, LR_CHAIN) && cs->GetSpellInfo()->Id == Rank(c, L_FEAR) && ct &&
                                  lm.winTgt == ct->GetGUID().GetRawValue() && c.now - lm.winCastMs < 3000);
             if (left > 200 && ct && ct != bot && AffV(c, AF_REFLECT) && ct->HasAura(A_SPELLREFLECT))
@@ -556,7 +575,8 @@ namespace BrainImpl
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");
             }
-            else if (stand || Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f || LockTurret(c))
+            else if (stand || keepStun || Rooted(bot) || BtPvp::IsCcSpell(cs->GetSpellInfo()) || MeleeEta(c) > float(left) / 1000.0f ||
+                     LockTurret(c))
                 return true;
             else
             {
@@ -750,7 +770,8 @@ namespace BrainImpl
     {
         // (LR_KICK: standing under the melee with the fake cast shown, a ready kick does not hold the cast)
         if (!Rank(c, first) || !Ready(c, Rank(c, first)) ||
-            (!MageCastOk(c, CastMsOf(c, first)) && !(g_castUnderMelee && LockKickFree(c))))
+            (!MageCastOk(c, CastMsOf(c, first)) && !(g_castUnderMelee && LockKickFree(c)) &&
+             !(g_lockStunWinMs > 0 && int32(CastMsOf(c, first)) <= g_lockStunWinMs)))
             return false;
         if (MageToRange(c, t, first))
             return true;
