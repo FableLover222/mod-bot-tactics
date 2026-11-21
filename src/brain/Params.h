@@ -217,7 +217,7 @@
     X(ROGUE_SND_EARLY_CP,       "rogue.snd_early_cp",           2,   1, 5) \
     X(ROGUE_ADRENALINE_ENERGY,  "rogue.adrenaline_energy",     40,   0, 100) \
     X(ROGUE_SPREE_TGT_HP,       "rogue.spree_tgt_hp",          70,   0, 100) \
-    X(ROGUE_FABLE,              "rogue.fable",                  0,   0, 63)    /* Rogue R1 bits (SpecRogue.h RF_*, FABLE_ROGUE_R1.md): 1 one poison imbue per call (the second no longer cancels the first: Assassination gets its Deadly Poison in the first duel), 2 no strike inside the opener stun that leaves less than the Kidney Shot energy at its end, 4 magic root / held snare vs a kiter: Cloak of Shadows instead of the medallion, 8 Evasion below 85% in a 1v1, 16 Cold Blood only with Envenom / Eviscerate, 32 no opener into Divine Shield / Ice Block (wait behind it in stealth) */ \
+    X(ROGUE_FABLE,              "rogue.fable",                  0,   0, 127)    /* Rogue R1 bits (SpecRogue.h RGF_*, FABLE_ROGUE_R1.md): 1 one poison imbue per call (the second no longer cancels the first: Assassination gets its Deadly Poison in the first duel), 2 no strike inside the opener stun that leaves less than the Kidney Shot energy at its end, 4 magic root / held snare vs a kiter: Cloak of Shadows instead of the medallion, 8 Evasion below 85% in a 1v1, 16 Cold Blood only with Envenom / Eviscerate, 32 no opener into Divine Shield / Ice Block (wait behind it in stealth), 64 Assassination: Rupture + Hunger for Blood before Slice and Dice */ \
     /* Discipline priest (SpecPriestDisc.h) */ \
     X(DISC_PAINSUP_HP,          "disc.painsup_hp",             35,   0, 100)   /* Pain Suppression on the low ally */ \
     X(DISC_DESPERATE_HP,        "disc.desperate_hp",           45,   0, 100) \

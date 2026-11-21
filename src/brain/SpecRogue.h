@@ -48,12 +48,13 @@ namespace BrainImpl
     // rogue.fable (Rogue R1, FABLE_ROGUE_R1.md; default 0 = behaviour unchanged). Per tree: rogue:0/rogue.fable=63
     enum : uint32
     {
-        RF_POISON_ONE = 1,     // one poison imbue per call: the second no longer cancels the first (Assa: Deadly lands)
-        RF_KIDNEY_ENERGY = 2,  // no strike inside the opener stun that leaves less than the Kidney energy at its end
-        RF_ROOT_CLOAK = 4,     // magic root / held snare vs a kiter: Cloak of Shadows (waits out the GCD), no medallion
-        RF_EVASION_EARLY = 8,  // 1v1: Evasion below 85% under a free physical attacker (not at 60%)
-        RF_COLD_BLOOD = 16,    // Cold Blood only together with the Envenom / Eviscerate it is meant for
-        RF_IMMUNE_WAIT = 32    // stealthed next to a Divine Shield / Ice Block: wait behind it, no opener into it
+        RGF_POISON_ONE = 1,     // one poison imbue per call: the second no longer cancels the first (Assa: Deadly lands)
+        RGF_KIDNEY_ENERGY = 2,  // no strike inside the opener stun that leaves less than the Kidney energy at its end
+        RGF_ROOT_CLOAK = 4,     // magic root / held snare vs a kiter: Cloak of Shadows (waits out the GCD), no medallion
+        RGF_EVASION_EARLY = 8,  // 1v1: Evasion below 85% under a free physical attacker (not at 60%)
+        RGF_COLD_BLOOD = 16,    // Cold Blood only together with the Envenom / Eviscerate it is meant for
+        RGF_IMMUNE_WAIT = 32,   // stealthed next to a Divine Shield / Ice Block: wait behind it, no opener into it
+        RGF_RUPTURE_FIRST = 64  // Assassination: the first free finisher is Rupture (Hunger for Blood), then Slice and Dice
     };
     uint32 RogueBits(Ctx& c) { return uint32(Pm(c, PRM_ROGUE_FABLE)); }
 
@@ -281,7 +282,7 @@ namespace BrainImpl
             // to the next poison, whose cast then replaced this one (replays 11-17/18: "cs 57973, cx 57973, cs 57978" in
             // one tick - in the first duel of every pairing the Assassination off hand never got its Deadly Poison:
             // 0 Envenoms, 34% vs Arms against 76% with it). One imbue per call; the 4 s gap above covers the queue.
-            if (Casting(bot) || (RogueBits(c) & RF_POISON_ONE))
+            if (Casting(bot) || (RogueBits(c) & RGF_POISON_ONE))
             {
                 Act(c, w.slot == EQUIPMENT_SLOT_MAINHAND ? (wound ? "wound poison (main hand)" : "crippling poison (main hand)")
                    : deadlyOh ? "deadly poison (off hand)" : "crippling poison (off hand)");
@@ -372,7 +373,7 @@ namespace BrainImpl
         }
         // rogue.fable bit 32: the target sits in Divine Shield / Ice Block / Hand of Protection - Garrote went into the
         // Ice Block 0.28 times per block (stealth gone, nothing landed). Wait behind it and open as it ends.
-        if ((RogueBits(c) & RF_IMMUNE_WAIT) && (DamageImmune(t) || PhysImmune(t)) && d < 12.0f)
+        if ((RogueBits(c) & RGF_IMMUNE_WAIT) && (DamageImmune(t) || PhysImmune(t)) && d < 12.0f)
         {
             float x, y, z;
             BehindPoint(t, x, y, z);
@@ -571,7 +572,7 @@ namespace BrainImpl
         // rogue.fable bit 8: in a 1v1 the 15 s belong to the first half of the fight - below 85% instead of 60% (replays:
         // first Evasion 10-15 s after the first hit; vs Feral 28% won with it above 80%, 17% at 60-79%; vs Arms 48% / 36%)
         float evasionHp = Pm(c, PRM_ROGUE_EVASION_HP);
-        if ((RogueBits(c) & RF_EVASION_EARLY) && c.enemies.size() == 1)
+        if ((RogueBits(c) & RGF_EVASION_EARLY) && c.enemies.size() == 1)
             evasionHp = std::max(evasionHp, 85.0f);
         if (phys && (hp < evasionHp || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
             return false;  // off-GCD
@@ -590,7 +591,7 @@ namespace BrainImpl
         // cooldown, the medallion is not - right after a Cheap Shot / Mutilate the medallion went first and the Cloak
         // 0.1 s later (vs Frost mage: medallion on a root / snare 0.6 per duel, then 5.8 s in Deep Freeze). While only the
         // global cooldown is in the way of the Cloak the tick is kept from the role layer.
-        if ((RogueBits(c) & RF_ROOT_CLOAK) && t && !IsMeleeP(t) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 5.5f &&
+        if ((RogueBits(c) & RGF_ROOT_CLOAK) && t && !IsMeleeP(t) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 5.5f &&
             !DamageImmune(t))
         {
             uint32 cloak = Rank(c, RG_CLOAK);
@@ -802,9 +803,15 @@ namespace BrainImpl
         {
             // rogue.fable bit 16: not here - ahead of Slice and Dice / Rupture the guaranteed crit went to the next
             // Mutilate (replays: Cold Blood 12.65 s, Slice and Dice 14.08 s); see below
-            bool coldLate = (RogueBits(c) & RF_COLD_BLOOD) != 0;
+            bool coldLate = (RogueBits(c) & RGF_COLD_BLOOD) != 0;
             if (!coldLate && (killWindow || cp >= 5))
                 Cast(c, bot, RG_COLDBLOOD, "cold blood");
+            // rogue.fable bit 64: Hunger for Blood (+15% damage, needs our bleed on the target) ran in 0.14-0.31 duels of
+            // a 27 s fight vs Arms: its Rupture came third, after Slice and Dice and the Kidney (0.05 Ruptures per duel).
+            // The first free finisher is the Rupture, Slice and Dice follows.
+            if ((RogueBits(c) & RGF_RUPTURE_FIRST) && tree == RogueTree::Assa && Rank(c, RG_HFB) && !bot->HasAura(RG_HFB_BUFF) &&
+                Hp(t) > 40.0f && !HasOwnBleed(bot, t) && Cast(c, t, RG_RUPTURE, "rupture (hunger for blood, first)"))
+                return true;
             // Slice and Dice first when it is down and the target is not about to die (Combat / Assassination)
             uint32 snd = Rank(c, RG_SND);
             if (snd && !bot->HasAura(snd) && Hp(t) > Pm(c, PRM_ROGUE_SND_MIN_TGT_HP) && Cast(c, t, RG_SND, "slice and dice"))
@@ -837,7 +844,7 @@ namespace BrainImpl
         // the stun (10 energy per second counted). A 2.8 s Cheap Shot on a priest / paladin (stun duration talents) took
         // two Mutilates and the Kidney came 0.4 s late: only 37% of the chains closed within 0.3 s (Arms: 90%), Power
         // Word: Shield / an instant heal went out in the gap.
-        if ((RogueBits(c) & RF_KIDNEY_ENERGY) && stun > 0 && kidneyUp && cp >= needCp && Hp(t) > 20.0f)
+        if ((RogueBits(c) & RGF_KIDNEY_ENERGY) && stun > 0 && kidneyUp && cp >= needCp && Hp(t) > 20.0f)
         {
             uint32 gen = Rank(c, RG_SS);
             if (tree == RogueTree::Assa && RogueDagger(bot, OFF_ATTACK) && RogueDagger(bot, BASE_ATTACK) && Rank(c, RG_MUTILATE))
