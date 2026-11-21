@@ -281,7 +281,9 @@ namespace BrainImpl
             else
                 s.kickDenySince = 0;
             if (immune || ((kt & 1u) && thr && c.now - s.kickDenySince >= 400))
-                s.kickTradeUntil = c.now + 600;
+                s.kickTradeUntil = c.now + 3200;  // R1f: covers the whole cast - this block does not run while we cast, with 600 ms
+                                                  // the cast was cancelled by our own interrupt rule 0.6 s in (295 Holy Lights
+                                                  // started and cancelled in 32 Ret + Holy paladin matches, 0.2 landed per match)
         }
 
         // state ---------------------------------------------------------------------------------------
