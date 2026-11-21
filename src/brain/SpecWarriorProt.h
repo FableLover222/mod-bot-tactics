@@ -25,7 +25,14 @@ namespace BrainImpl
     //   1 no Concussion Blow into Evasion (a dodged stun is a lost 30 s cooldown); the Shockwave goes instead
     //   2 Shockwave on a free single target in front whenever Concussion Blow is down (not only in the kill window)
     //   4 a target casting a long spell / heal inside melee range gets the stun as an interrupt (Shield Bash and Pummel down)
-    enum : uint32 { PS_NOEVASION = 1, PS_SHOCK = 2, PS_CASTSTUN = 4 };
+    // Fury / Prot R1 (FABLE_FURY_R1.md; bench6 Prot vs Frost mage 5 of 32: 66% of the duel at 5-9 yd, 60% of the melee
+    // samples at 80+ rage, 0.3 Shockwaves and 7.4 Frostbolt casts per duel):
+    //   8 Shockwave (10 yd cone) on a caster in front that is out of melee reach inside 8.5 yd - the stun is the gap
+    //     closer in the dead zone under Charge / Intercept (8 yd minimum); Concussion Blow need not be down
+    //  16 Gag Order: Heroic Throw is a 30 yd silence - on a cast (>= 1 s, out of Shield Bash reach); vs a caster target it
+    //     is not thrown as a filler any more
+    enum : uint32 { PS_NOEVASION = 1, PS_SHOCK = 2, PS_CASTSTUN = 4, PS_GAPSHOCK = 8, PS_GAGTHROW = 16 };
+    inline bool ProtGagOrder(Player* bot) { return bot->HasSpell(12958) || bot->HasSpell(12311) || bot->HasAura(12958) || bot->HasAura(12311); }
     inline bool ProtBit(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_PROT_STUNS)) & bit) != 0; }
     inline bool Evading(Unit* u) { return u->HasAura(WP_EVASION); }
 
@@ -95,6 +102,17 @@ namespace BrainImpl
             if (m && m != t && d > 8.0f && d < 25.0f && CastM(c, a, W_INTERVENE, "intervene (peel)"))
                 return true;
         }
+        // PS_GAGTHROW: Heroic Throw (Gag Order: 3 s silence) into a cast we cannot reach with Shield Bash
+        if (ProtBit(c, PS_GAGTHROW) && ProtGagOrder(bot))
+            for (Player* e : c.enemies)
+            {
+                Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                if (!sp || sp->GetCastTime() < 1000 || sp->GetCastTimeRemaining() < 300 || bot->IsWithinMeleeRange(e) ||
+                    DamageImmune(e) || !Los(bot, e))
+                    continue;
+                if (CastM(c, e, W_HEROIC_THROW, "heroic throw (gag order)"))
+                    return true;
+            }
         // Disarm vs a weapon class
         for (Player* e : c.enemies)
         {
@@ -115,7 +133,10 @@ namespace BrainImpl
         bool castStun = t && ProtBit(c, PS_CASTSTUN) && front >= 1 && !Controlled(t) && OnCd(bot, Rank(c, WP_SHIELDBASH)) &&
                         OnCd(bot, Rank(c, W_PUMMEL)) && t->GetCurrentSpell(CURRENT_GENERIC_SPELL) &&
                         t->GetCurrentSpell(CURRENT_GENERIC_SPELL)->GetCastTimeRemaining() > 600;
-        if (t && (shockFree || castStun || front >= 2 || (concDown && front >= 1 && (killWindow || Hp(bot) < 50.0f || t->GetCurrentSpell(CURRENT_GENERIC_SPELL)))) &&
+        // PS_GAPSHOCK: the caster stands in the dead zone in front of us
+        bool gapShock = t && ProtBit(c, PS_GAPSHOCK) && !IsMeleeP(t) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) <= 8.5f &&
+                        bot->HasInArc(float(M_PI) / 2.0f, t) && Los(bot, t) && !Controlled(t) && !InBreakableCc(t) && !PhysImmune(t);
+        if (t && (shockFree || castStun || gapShock || front >= 2 || (concDown && front >= 1 && (killWindow || Hp(bot) < 50.0f || t->GetCurrentSpell(CURRENT_GENERIC_SPELL)))) &&
             !OurCcNear(c, 10.0f) && BtPvp::DrAllows(t, Rank(c, WP_SHOCKWAVE)) && CastM(c, t, WP_SHOCKWAVE, "shockwave"))
             return true;
         // Shield Block vs a melee on us
@@ -137,7 +158,9 @@ namespace BrainImpl
             return false;
         uint32 rage = bot->GetPower(POWER_RAGE) / 10;
         bool inMelee = bot->IsWithinMeleeRange(t);
-        if (!inMelee && Dist(bot, t) > 8.0f && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
+        // PS_GAGTHROW: vs a caster the throw waits for a cast (ProtTricks) unless the target is nearly dead
+        bool gagHold = ProtBit(c, PS_GAGTHROW) && !IsMeleeP(t) && Hp(t) > 25.0f && ProtGagOrder(bot);
+        if (!inMelee && !gagHold && Dist(bot, t) > 8.0f && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
             return true;
         if (Hp(t) < 20.0f && CastM(c, t, W_EXECUTE, "execute"))
             return true;
