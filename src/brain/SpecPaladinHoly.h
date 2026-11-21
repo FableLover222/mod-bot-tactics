@@ -422,6 +422,44 @@ namespace BrainImpl
             if (ph < 30.0f && onP && !partner->HasAura(R_FORBEARANCE) && !partner->HasAura(A_DIVINE_SHIELD) &&
                 Cast(c, partner, R_HOP, "hand of protection partner"))
                 return true;
+            // hpal.guard (Holy paladin R1): the saves by what is coming, not only by HP. In 667 of 689 lost 2v2 replays
+            // (2026-11-18..20) the partner died first with the paladin at 49-98% HP; Hand of Sacrifice (0.6-0.9 per
+            // match) waited for 45%, Hand of Protection (0.1-0.7) for 30%, the Hammer of Justice peel for 60%.
+            //   bit 1: an enemy with a burst cooldown up is on the partner (below hpal.guard_hp): Hand of Sacrifice now
+            //   bit 2: the partner is hard-CC'd below 50% with only physical attackers on it: Hand of Protection (it
+            //          cannot attack anyway; its own defensives are locked)
+            //   bit 4: Hammer of Justice on that burster when it is in reach
+            if (uint32 const guard = uint32(Pm(c, PRM_HPAL_GUARD)))
+            {
+                Player* burster = nullptr;
+                bool physOn = false, magicOn = false;
+                for (Player* e : c.enemies)
+                {
+                    if (Controlled(e) || IsHealerP(e))
+                        continue;
+                    if (e->GetVictim() != partner &&
+                        !(e->GetTarget() == partner->GetGUID() && Dist(e, partner) < (IsMeleeP(e) ? 8.0f : 40.0f)))
+                        continue;
+                    uint8 cls = e->getClass();
+                    if (cls == CLASS_WARRIOR || cls == CLASS_ROGUE || cls == CLASS_HUNTER || (cls == CLASS_DRUID && IsMeleeP(e)))
+                        physOn = true;
+                    else
+                        magicOn = true;
+                    if (EnemyBursting(e))
+                        burster = e;
+                }
+                float gh = Pm(c, PRM_HPAL_GUARD_HP);
+                if ((guard & 2u) && ph < 50.0f && physOn && !magicOn && HardCcLeft(partner) >= 1500 &&
+                    !partner->HasAura(R_FORBEARANCE) && !partner->HasAura(A_DIVINE_SHIELD) &&
+                    Cast(c, partner, R_HOP, "hand of protection (partner cc'd)"))
+                    return true;
+                if ((guard & 1u) && burster && ph < gh && hp > 60.0f && !partner->HasAura(A_DIVINE_SHIELD) &&
+                    Cast(c, partner, R_SACRIFICE, "hand of sacrifice (burst)"))
+                    return true;
+                if ((guard & 4u) && burster && ph < gh && !InBreakableCc(burster) && BtPvp::DrAllows(burster, Rank(c, R_HOJ)) &&
+                    Cast(c, burster, R_HOJ, "hammer of justice (burst peel)"))
+                    return true;
+            }
             if (ph < 45.0f && AttackersOf(c, partner) >= 1 && hp > 60.0f && Cast(c, partner, R_SACRIFICE, "hand of sacrifice"))
                 return true;
             if (onP && ph < 60.0f && !Controlled(onP) && BtPvp::DrAllows(onP, Rank(c, R_HOJ)) && Cast(c, onP, R_HOJ, "hammer of justice (peel)"))
