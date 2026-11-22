@@ -187,6 +187,9 @@ namespace BrainImpl
                     std::memory_order_relaxed)) & bit) != 0;
     }
 
+    // a demon summon (Imp, Voidwalker, Succubus, Felhunter, Felguard)
+    inline bool LockDemonSummon(uint32 id) { return id == 688 || id == 697 || id == 712 || id == 691 || id == 30146; }
+
     // LR2_PREPPET: a Destruction warlock with Improved Succubus (18754-18756) plays the Succubus in a team fight
     inline bool LockSuccBuild(Player* bot)
     {
@@ -444,6 +447,13 @@ namespace BrainImpl
         uint32 entry = melee ? PET_SUCCUBUS : PET_FELHUNTER;
         if (!bot->HasSpell(summon))
             return false;
+        // LR2_PREPPET: the old AI (it runs through the preparation) starts its own summon as soon as our demon is out -
+        // Destruction: Summon Imp, a 6 s cast that ended 3 s into the match and replaced our Felhunter in 8 of 8 matches.
+        // Its cast is stopped here; the one that is still running at the gates is stopped in LockReflexes.
+        if (r2pet)
+            if (Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                if (LockDemonSummon(cs->GetSpellInfo()->Id) && cs->GetSpellInfo()->Id != summon)
+                    bot->InterruptSpell(CURRENT_GENERIC_SPELL);
         Pet* pet = bot->GetPet();
         if (pet && pet->IsAlive() && pet->GetEntry() == entry)
             return false;
@@ -532,6 +542,12 @@ namespace BrainImpl
             for (uint32 id : {6358u})
                 if (pet->HasSpell(id))
                     sed = id;
+            // (warlock.r2 LR2_SEDUCE: while she casts / channels a Seduction the layer gives her no attack order)
+            if (LockR2(c, LR2_SEDUCE))
+                for (CurrentSpellTypes st : {CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL})
+                    if (Spell* ps = pet->GetCurrentSpell(st))
+                        if (ps->GetSpellInfo()->Id == 6358)
+                            c.s->petHoldUntil = c.now + 1000;
             if (!sed || pet->HasSpellCooldown(sed) || pet->GetCurrentSpell(CURRENT_GENERIC_SPELL))
                 return;
             // WAF_SUCC: also on the melee's way in (the opener, before our DoTs are on it), not into a reflect / AMS
@@ -558,10 +574,20 @@ namespace BrainImpl
                         continue;
                     if (pet->GetDistance(e) > 26.0f || !pet->IsWithinLOSInMap(e))
                     {
-                        pet->AttackStop();
-                        if (pet->GetCharmInfo())
-                            pet->GetCharmInfo()->SetIsCommandAttack(false);
-                        pet->GetMotionMaster()->MovePoint(0, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ());
+                        // (she is sent at it like an attack order - the pet AI chases - and stopped for the cast in reach)
+                        if (pet->GetVictim() != e && pet->GetCharmInfo())
+                        {
+                            CharmInfo* ci = pet->GetCharmInfo();
+                            pet->ClearUnitState(UNIT_STATE_FOLLOW);
+                            if (pet->GetVictim())
+                                pet->AttackStop();
+                            ci->SetIsCommandAttack(true);
+                            ci->SetIsAtStay(false);
+                            ci->SetIsFollowing(false);
+                            ci->SetIsCommandFollow(false);
+                            ci->SetIsReturning(false);
+                            pet->AI()->AttackStart(e);
+                        }
                         c.s->petHoldUntil = c.now + 1200;
                         lm.petMs = c.now;
                         Act(c, "succubus: to the enemy healer (seduction)");
@@ -681,6 +707,15 @@ namespace BrainImpl
         LockPet(c, tgt);
         bool const stand = AffV(c, WAF_STAND);
 
+        // warlock.r2 LR2_PREPPET: a demon summon the old AI started in the preparation is still running and our demon is
+        // out and alive - it would replace it (see LockMatchupPet)
+        if (LockR2(c, LR2_PREPPET) && !c.world && !bot->duel)
+            if (Spell* os = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+                if (LockDemonSummon(os->GetSpellInfo()->Id) && bot->GetPet() && bot->GetPet()->IsAlive())
+                {
+                    bot->InterruptSpell(CURRENT_GENERIC_SPELL);
+                    Act(c, "cancel demon summon (ours is out)");
+                }
         // cast in flight: hold it while it lands before the melee / an interrupt; cancel otherwise (bait school stays)
         if (Spell* cs = CastingNow(bot))
         {
