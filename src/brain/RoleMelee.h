@@ -158,7 +158,11 @@ namespace BrainImpl
     //   AR_DISARM Disarm (defensive stance, 20 rage: the two swaps leave 5 rage) on a burst aura, or with 20-35 rage right
     //             after a Mortal Strike - not on contact, where it cost the first 6 s (first Mortal Strike at 8.5 s).
     //   AR_HAM    Hamstring on a priest / paladin / shaman that stands in melee only with 45+ rage (4.4 per Disc duel).
-    enum : uint32 { AR_GAP = 1, AR_RAGE = 2, AR_BURST = 4, AR_OPCAST = 8, AR_DISARM = 16, AR_HAM = 32 };
+    //             No Hamstring on a target in execute range that stands in melee (Hamstring at 6% instead of the Execute).
+    //   AR_MAGE   vs a mage the medallion is not spent on a root (Every Man for Himself went on the Water Elemental's
+    //             Freeze 0.2 s into the duel; Deep Freeze, 5 s, came at 7.4 s): Bladestorm (arms.caster_lock bit 4) and
+    //             the gap closers answer roots, the medallion is for Deep Freeze / Polymorph.
+    enum : uint32 { AR_GAP = 1, AR_RAGE = 2, AR_BURST = 4, AR_OPCAST = 8, AR_DISARM = 16, AR_HAM = 32, AR_MAGE = 64 };
     inline bool ArmsR3(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
@@ -853,6 +857,9 @@ namespace BrainImpl
             // Frost Nova inside the first 8 s and the 5 s Deep Freeze 2 s later was sat out); Heroic Fury is the root break
             if (held && (FuryBits(c) & 2u) && tgt->getClass() == CLASS_MAGE)
                 held = false;
+            // arms.r3 AR_MAGE: the same for Arms
+            if (held && ArmsR3(c, AR_MAGE) && tgt->getClass() == CLASS_MAGE)
+                held = false;
             if (held && !DkKeepMedallion(c) && UseMedallion(c, "snare / root vs kiting target"))
             {
                 s.deadZoneSince = 0;
@@ -873,6 +880,8 @@ namespace BrainImpl
             // arms.r3 AR_HAM: a priest / paladin / shaman standing in melee is snared only with rage to spare
             if (k.slowMelee == W_HAMSTRING && ArmsR3(c, AR_HAM) && inMelee && !tgt->isMoving() && bot->GetPower(POWER_RAGE) < 450 &&
                 (tgt->getClass() == CLASS_PRIEST || tgt->getClass() == CLASS_PALADIN || tgt->getClass() == CLASS_SHAMAN))
+                msFirst = true;
+            if (k.slowMelee == W_HAMSTRING && ArmsR3(c, AR_HAM) && inMelee && !tgt->isMoving() && Hp(tgt) < 20.0f)
                 msFirst = true;
             if (k.slowMelee && inMelee && !meleeOnUs && !msFirst && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
