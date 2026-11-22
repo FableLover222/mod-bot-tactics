@@ -181,6 +181,7 @@ namespace BrainImpl
         uint32 deadZoneSince = 0;  // melee: first ms snared out of reach of a kiting ranged target (0 = not)
         uint32 lastScreamTry = 0;
         uint32 kiteUntil = 0;
+        uint32 petHoldUntil = 0;  // warlock.r2: the demon is on its way to / casting a Seduction - no attack order until then
         uint64 bgFocusLogged = 0;  // BG R1: the objective target last logged ("bg: focus ...")
         bool kiteRun = false;    // hunter.fable_variant HF_STAND: run phase of the kite cycle (gap not open yet)
         // melee
@@ -1398,6 +1399,8 @@ namespace BrainImpl
                 if (Spell* ps = pet->GetCurrentSpell(st))
                     if (ps->GetSpellInfo()->Id == 6358)
                         return;
+        if (c.now < c.s->petHoldUntil)
+            return;
         if (!t)
         {
             if (pet->GetVictim())

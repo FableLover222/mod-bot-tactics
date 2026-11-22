@@ -24,6 +24,34 @@ namespace BrainImpl
 
     bool RShamBit(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO)) & bit) != 0; }
 
+    // shaman.resto2 (Arena R2, FABLE_ARENA_R2.md; team fights only). First brain 2v2 (warrior + Restoration vs warrior +
+    // Disc, 12 matches, 1 won): mana 51% at 30 s, 11% at 60 s, the partner dead at 67 s; per match 4.6 Frost Shocks
+    // (18% of base mana each) on the enemy warrior, 2.6 damage spells, 1.7 top-ups, 0 Purges, 0 Hexes.
+    //   RS2_ECO   mana: Frost Shock on the partner's melee only with the partner below 45%, on the melee on us only below
+    //             60% (Earthbind stays); no top-up heals; damage spells only above 70% mana.
+    //   RS2_PURGE Purge on the enemy our partner is hitting while it carries a magic absorb shield, a heal over time or
+    //             Prayer of Mending (8% of base mana against a 23% Power Word: Shield), every 2.5 s at most, team above 55%.
+    //   RS2_HEX   Hex on the enemy healer that nobody hits, while the team is above 60% and no kick reaches the cast.
+    enum : uint32 { RS2_ECO = 1, RS2_PURGE = 2, RS2_HEX = 4 };
+    bool RSham2(Ctx& c, uint32 bit)
+    {
+        return c.enemies.size() >= 2 && !c.bot->duel && (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & bit) != 0;
+    }
+
+    // RS2_PURGE: a magic buff on e that is worth the Purge - absorb shield, heal over time, Prayer of Mending
+    bool RShamPurgeWorth(Player* e)
+    {
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (!kv.second->IsPositive() || si->Dispel != DISPEL_MAGIC)
+                continue;
+            if (si->HasAura(SPELL_AURA_SCHOOL_ABSORB) || si->HasAura(SPELL_AURA_PERIODIC_HEAL) || si->Id == 41635)
+                return true;
+        }
+        return false;
+    }
+
     Kit MakeRestoShamanKit()
     {
         Kit k;
@@ -135,7 +163,7 @@ namespace BrainImpl
             bool lone = c.enemies.size() == 1 && hp > 40.0f;  // a slowed melee makes the healer layer kite (casters54 vs Sub rogue: 39 kites, OOM at 60 s, 2-30): fight it instead
             if (!lone && !Slowed(onMe) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
                 return true;
-            if (!lone && !Slowed(onMe) && Cast(c, onMe, E_FROSTSHOCK, "frost shock (self-peel)"))
+            if (!lone && !Slowed(onMe) && (!RSham2(c, RS2_ECO) || hp < 60.0f) && Cast(c, onMe, E_FROSTSHOCK, "frost shock (self-peel)"))
                 return true;
             // (RS_HEAL: not into a DoT - our own Flame Shock breaks the Hex on its next tick)
             if (hp < 55.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, E_HEX)) &&
@@ -147,7 +175,7 @@ namespace BrainImpl
             return true;
         if (partner && partner != bot)
             if (Player* onP = MeleeOn(c, partner, 6.0f))
-                if (Hp(partner) < 70.0f && !Slowed(onP) && Cast(c, onP, E_FROSTSHOCK, "frost shock (peel)"))
+                if (Hp(partner) < (RSham2(c, RS2_ECO) ? 45.0f : 70.0f) && !Slowed(onP) && Cast(c, onP, E_FROSTSHOCK, "frost shock (peel)"))
                     return true;
         // Cleanse Spirit (CC first). RS_MANA: a hard CC on the partner at once; everything else HealerDispel takes (a
         // snare on us under a melee, Wound Poison) at most every 8 s - a rogue re-applies its poisons with every hit
@@ -195,6 +223,32 @@ namespace BrainImpl
                 return true;
             }
         }
+        // shaman.resto2 RS2_PURGE / RS2_HEX (see the enum)
+        if (RSham2(c, RS2_PURGE) && lh >= 55.0f && mana > 25.0f && c.now - sm.purgeMs > 2500)
+        {
+            Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
+            Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+            for (Player* e : c.enemies)
+                if ((e == pv || e == kill) && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                    RShamPurgeWorth(e) && Cast(c, e, E_PURGE, "purge (kill target)"))
+                {
+                    sm.purgeMs = c.now;
+                    return true;
+                }
+        }
+        if (RSham2(c, RS2_HEX) && lh >= 60.0f && c.now - sm.hexMs > 2000)
+        {
+            Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
+            Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+            for (Player* e : c.enemies)
+                if (IsHealerP(e) && e != pv && e != kill && !Controlled(e) && !InBreakableCc(e) && !DamageImmune(e) &&
+                    !BtPvp::HasDamageOverTime(e) && BtPvp::DrAllows(e, Rank(c, E_HEX)) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                    CastSafe(c, CastMsOf(c, E_HEX) + 200) && Cast(c, e, E_HEX, "hex (enemy healer)"))
+                {
+                    sm.hexMs = c.now;
+                    return true;
+                }
+        }
         // RS_WOLF: the melee on us is slowed and we are not, everyone is healthy: Ghost Wolf and open the gap (the
         // healer layer only kites when we are low). Instant Ghost Wolf only (Improved Ghost Wolf), at most every 12 s.
         if (RShamBit(c, RS_WOLF) && onMe && lh >= 80.0f && Slowed(onMe) && !Slowed(bot) && Dist(bot, onMe) < 8.0f &&
@@ -233,13 +287,13 @@ namespace BrainImpl
         if (fixHeal)
         {
             // top-ups with the cheap heal and only with mana to spare (a Chain Heal top-up is the dearest heal we have)
-            if (lh < 90.0f && wantStill && mana > 50.0f && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave top-up"))
+            if (lh < 90.0f && wantStill && mana > 50.0f && !RSham2(c, RS2_ECO) && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave top-up"))
                 return true;
         }
         else if (lh < 92.0f && wantStill && CastSafe(c, 2100) && Cast(c, low, E_CHAINHEAL, "chain heal top-up"))
             return true;
         // RS_MANA: shocks cost mana the heals need (casters54 vs Sub rogue: out of mana at 60 s) - offense above 45% only
-        bool const offenseMana = !fixMana || mana > 45.0f;
+        bool const offenseMana = (!fixMana || mana > 45.0f) && (!RSham2(c, RS2_ECO) || mana > 70.0f);
         // duel vs a caster: keep the instant shocks going while we hold up (casters17 Resto vs Frost mage: 0 damage in
         // 133 s - the Damage hook needs the team above 60% and the mage never let us get there)
         if (offenseMana && c.enemies.size() == 1 && lh >= 50.0f)
@@ -292,6 +346,9 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         if (!dt || InBreakableCc(dt) || DamageImmune(dt))
+            return false;
+        // (shaman.resto2 RS2_ECO: damage costs the mana the match is decided by - only above 70%)
+        if (RSham2(c, RS2_ECO) && 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 70.0f)
             return false;
         uint32 fs = Rank(c, E_FLAMESHOCK);
         if (fs && !dt->HasAura(fs, bot->GetGUID()) && Cast(c, dt, E_FLAMESHOCK, "flame shock"))

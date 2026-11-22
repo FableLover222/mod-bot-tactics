@@ -148,6 +148,41 @@ namespace BrainImpl
                     std::memory_order_relaxed)) & bit) != 0;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // warlock.r2 (Arena R2, Affliction / Destruction; bits, 0 = off; E:\WoW\build\FABLE_ARENA_R2.md)
+    //   LR2_PREPPET  the matchup demon really comes out in the arena preparation. The real summon (10 s, 0.5 s with Fel
+    //                Domination) never finished there - the old AI's own summon of the 2.5th second won: Destruction
+    //                fought every 2v2 match with an Imp (0 Spell Locks, 0 Devour Magics, 0 Seductions), Affliction with
+    //                whatever the old AI had out. Destruction with Improved Succubus (the premade = the Icy Veins 2v2
+    //                build with Glyph of Succubus): Succubus; a healer on the other team otherwise: Felhunter.
+    //   LR2_SEDUCE   team fight: Seduction on the enemy healer that is not the kill target (guide: "double CC by
+    //                yourself, using Seduction on 1 target and Shadowfury into Fear on your kill target").
+    //   LR2_HEALFEAR Fear on the enemy healer that is not the kill target whenever the cast is safe and the fear DR
+    //                allows - not only with the kill target below 50% (0.3 Fears per 2v2 match; guide: "always keep
+    //                someone in a Fear while covered by Unstable Affliction"). Affliction: UA on it first.
+    //   LR2_NOEXH    standing under a melee (turret): Curse of Agony, not Curse of Exhaustion (12.8 per match, nobody ran).
+    //   LR2_DRAINMANA Affliction, team fight: Drain Mana on the enemy healer as the filler once the DoTs are up and we
+    //                are not hurt (3% of its mana per second; a 2v2 is decided by healer mana - FABLE_ARENA_R1.md F1).
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32 { LR2_PREPPET = 1, LR2_SEDUCE = 2, LR2_HEALFEAR = 4, LR2_NOEXH = 8, LR2_DRAINMANA = 16 };
+
+    inline bool LockR2(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R2)) & bit) != 0;
+    }
+
+    inline bool LockR2Row(Player* bot, uint32 bit)
+    {
+        return (uint32(PrmRow(bot->GetGUID().GetRawValue(), CLASS_WARLOCK, AiFactory::GetPlayerSpecTab(bot))[PRM_WARLOCK_R2].load(
+                    std::memory_order_relaxed)) & bit) != 0;
+    }
+
+    // LR2_PREPPET: a Destruction warlock with Improved Succubus (18754-18756) plays the Succubus in a team fight
+    inline bool LockSuccBuild(Player* bot)
+    {
+        return AiFactory::GetPlayerSpecTab(bot) == 2 && (bot->HasSpell(18754) || bot->HasSpell(18755) || bot->HasSpell(18756));
+    }
+
     // the melee's free fear break (Berserker Rage, Lichborne) is ready: a cast Fear would be wasted
     inline bool LockFreeBreak(Player* m)
     {
@@ -339,8 +374,9 @@ namespace BrainImpl
             if (tp && c.enemies.size() >= 2 && IsHealerP(tp) && LockR1(c, LR_TONGUES) && Rank(c, L_COT) &&
                 c.co->kill != tp->GetGUID() && Cast(c, t, L_COT, "curse of tongues (healer)"))
                 return true;
+            // (warlock.r2 LR2_NOEXH: standing under it - the turret - nobody runs: the damage curse)
             if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(AffV(c, WAF_DOTS) && AffStealthClass(t)) &&
-                Cast(c, t, L_COEX, "curse of exhaustion"))
+                !(g_castUnderMelee && LockR2(c, LR2_NOEXH)) && Cast(c, t, L_COEX, "curse of exhaustion"))
                 return true;
             if (Cast(c, t, curse, tag))
                 return true;
@@ -380,10 +416,18 @@ namespace BrainImpl
                 melee = true;
         // warlock.r1 LR_HEALERPET: a healer on the other team - the Felhunter (Spell Lock on the heal, Devour Magic on its
         // shields / our partner's CC). 2v2 replays, Affliction vs healer + melee: Succubus 9 of 66 won, Felhunter 7 of 18.
-        if (melee && LockR1Row(bot, LR_HEALERPET))
+        bool const r2pet = LockR2Row(bot, LR2_PREPPET);
+        if (melee && (LockR1Row(bot, LR_HEALERPET) || r2pet))
             for (Player* o : opponents)
                 if (o && IsHealerP(o))
                     melee = false;
+        // LR2_PREPPET: Destruction with Improved Succubus - the Succubus in every team fight
+        if (r2pet && opponents.size() >= 2 && LockSuccBuild(bot))
+            melee = true;
+        // LR2_PREPPET: in the arena preparation the summon is a triggered one (the preparation is long enough for a real
+        // summon, but the old AI's own summon and its movement there never let ours finish)
+        if (r2pet && bot->InArena())
+            instant = true;
         uint32 summon = melee ? L_SUM_SUCCUBUS : L_SUM_FELHUNTER;
         uint32 entry = melee ? PET_SUCCUBUS : PET_FELHUNTER;
         if (!bot->HasSpell(summon))
@@ -407,6 +451,23 @@ namespace BrainImpl
         return bot->CastSpell(bot, summon, false) == SPELL_CAST_OK;
     }
 
+    // LR2_PREPPET: the demon of the triggered summon arrives with 0-1% health (see WAF_PETHP) - in the arena preparation it
+    // is topped up once, as the preparation does for every pet that is out
+    void LockPrepPetTop(Player* bot)
+    {
+        Pet* pet = bot->GetPet();
+        if (!pet || !pet->IsAlive() || bot->IsInCombat() || !LockR2Row(bot, LR2_PREPPET))
+            return;
+        {
+            std::lock_guard<std::mutex> lock(g_lockLock);
+            auto it = g_lockPetTop.find(bot->GetGUID().GetRawValue());
+            if (it == g_lockPetTop.end())
+                return;
+            g_lockPetTop.erase(it);
+        }
+        pet->SetFullHealth();
+    }
+
     // Demon dead in a fight (old AI: "pvp warlock pet dead" -> Fel Domination + summon; the brain never resummoned:
     // Fel Domination 0.01 per fight vs old 0.10-0.20, UNUSED_ABILITIES.md). Fel Domination first, then the demon of the
     // spec / matchup (Felguard for Demonology, Succubus vs a melee, else Felhunter); without Fel Domination ready only
@@ -422,10 +483,12 @@ namespace BrainImpl
             if (IsMeleeP(e))
                 melee = true;
         // (LR_HEALERPET: the Felhunter when the enemy team has a healer, as in LockMatchupPet)
-        if (melee && LockR1(c, LR_HEALERPET))
+        if (melee && (LockR1(c, LR_HEALERPET) || LockR2(c, LR2_PREPPET)))
             for (Player* e : c.enemies)
                 if (IsHealerP(e))
                     melee = false;
+        if (LockR2(c, LR2_PREPPET) && !c.world && !bot->duel && LockSuccBuild(bot))
+            melee = true;
         uint32 summon = AiFactory::GetPlayerSpecTab(bot) == 1 && bot->HasSpell(30146)
                             ? 30146u
                             : (melee && bot->HasSpell(L_SUM_SUCCUBUS) ? uint32(L_SUM_SUCCUBUS) : uint32(L_SUM_FELHUNTER));
@@ -444,7 +507,7 @@ namespace BrainImpl
 
     // Felhunter: Spell Lock a heal / CC / long cast in its reach, Devour Magic a CC off a teammate or a buff off an enemy
     // Succubus: Seduction on a melee on us (peel), never on a target our DoTs would break it on, fear DR checked
-    void LockPet(Ctx& c)
+    void LockPet(Ctx& c, Player* tgtNow = nullptr)
     {
         Player* bot = c.bot;
         Pet* pet = bot->GetPet();
@@ -463,6 +526,48 @@ namespace BrainImpl
             bool const succ = AffV(c, WAF_SUCC);
             if (succ && pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
                 return;
+            // warlock.r2 LR2_SEDUCE: team fight - the enemy healer that is not the kill target. Glyph of Succubus (56250)
+            // takes the DoTs off it; without the glyph only a healer with no DoT. Out of her reach / sight she walks there
+            // (the attack order of the layer is held meanwhile, and while she channels).
+            if (LockR2(c, LR2_SEDUCE) && c.enemies.size() >= 2 && !c.world && !bot->duel)
+            {
+                if (pet->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                {
+                    c.s->petHoldUntil = c.now + 1000;
+                    return;
+                }
+                bool const glyph = bot->HasAura(56250);
+                Player* const kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+                for (Player* e : c.enemies)
+                {
+                    if (!IsHealerP(e) || e == kill || e == tgtNow || Controlled(e) || InBreakableCc(e) || FearImmune(e) ||
+                        DamageImmune(e) || AffNoTarget(e) || (!glyph && BtPvp::HasDamageOverTime(e)) || !BtPvp::DrAllows(e, sed) ||
+                        Dist(bot, e) > 45.0f)
+                        continue;
+                    if (pet->GetDistance(e) > 26.0f || !pet->IsWithinLOSInMap(e))
+                    {
+                        pet->AttackStop();
+                        if (pet->GetCharmInfo())
+                            pet->GetCharmInfo()->SetIsCommandAttack(false);
+                        pet->GetMotionMaster()->MovePoint(0, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ());
+                        c.s->petHoldUntil = c.now + 1200;
+                        lm.petMs = c.now;
+                        Act(c, "succubus: to the enemy healer (seduction)");
+                        return;
+                    }
+                    pet->StopMoving();
+                    if (pet->CastSpell(e, sed, false) == SPELL_CAST_OK)
+                    {
+                        pet->AttackStop();
+                        if (pet->GetCharmInfo())
+                            pet->GetCharmInfo()->SetIsCommandAttack(false);
+                        c.s->petHoldUntil = c.now + 2500;
+                        lm.petMs = c.now;
+                        Act(c, "seduction (enemy healer)");
+                        return;
+                    }
+                }
+            }
             for (Player* e : c.enemies)
             {
                 if (!IsMeleeP(e) || Dist(e, bot) > (succ ? 30.0f : 8.0f) || Controlled(e) || InBreakableCc(e) || FearImmune(e) ||
@@ -561,7 +666,7 @@ namespace BrainImpl
                 ++attackers;
         bool attacked = attackers > 0 || onMe;
         AffPetTopUp(c);
-        LockPet(c);
+        LockPet(c, tgt);
         bool const stand = AffV(c, WAF_STAND);
 
         // cast in flight: hold it while it lands before the melee / an interrupt; cancel otherwise (bait school stays)
@@ -737,6 +842,38 @@ namespace BrainImpl
                     lm.fearMs = c.now;
                     return true;
                 }
+        // warlock.r2 LR2_HEALFEAR: the enemy healer that is not the kill target is feared whenever the cast is safe (no melee
+        // arrives during it and no kick reaches it, or the fake cast was shown) and the fear DR allows. Affliction puts
+        // Unstable Affliction on it first (a dispel of the Fear then costs the dispeller).
+        if (LockR2(c, LR2_HEALFEAR) && c.enemies.size() >= 2 && !c.world && !bot->duel && c.now - lm.fearMs > 2000 && Rank(c, L_FEAR) &&
+            Ready(c, Rank(c, L_FEAR)) && !Casting(bot))
+        {
+            SpellInfo const* fsi = sSpellMgr->GetSpellInfo(Rank(c, L_FEAR));
+            float const fr = fsi ? fsi->GetMaxRange(false, bot) - 1.0f : 19.0f;
+            for (Player* e : c.enemies)
+            {
+                if (e == tgt || !IsHealerP(e) || FearImmune(e) || InBreakableCc(e) || Controlled(e) || DamageImmune(e) ||
+                    AffNoTarget(e) || e->HasAura(A_CLOAK) || !BtPvp::DrAllows(e, Rank(c, L_FEAR)) || !Los(bot, e))
+                    continue;
+                float const de = Dist(bot, e);
+                uint32 const ua = Rank(c, L_UA);
+                auto safe = [&](uint32 ms) { return MageCastOk(c, ms) || LockKickFree(c) || !KickThreat(c, ms + 200); };
+                if (ua && !e->HasAura(ua, bot->GetGUID()) && de < 34.0f && Ready(c, ua) && safe(CastMsOf(c, L_UA)) &&
+                    Cast(c, e, L_UA, "unstable affliction (healer, before the fear)"))
+                {
+                    lm.winTgt = e->GetGUID().GetRawValue();
+                    lm.winCastMs = c.now;
+                    return true;
+                }
+                if (de < fr && safe(CastMsOf(c, L_FEAR)) && Cast(c, e, L_FEAR, "fear healer"))
+                {
+                    lm.fearMs = c.now;
+                    lm.winTgt = e->GetGUID().GetRawValue();
+                    lm.winCastMs = c.now;
+                    return true;
+                }
+            }
+        }
 
         // demon dead: Fel Domination (no GCD) + the fast summon, when no melee reaches us during the short cast
         if (LockResummon(c))
@@ -1247,6 +1384,23 @@ namespace BrainImpl
             if (AffV(c, WAF_MANA) && tMana && c.enemies.size() == 1 && IsHealerP(tp) && ManaPct(tp) > 8.0f && corrOn &&
                 (!ua || t->HasAura(ua, me)) && hp >= 45.0f && AffCast(c, t, L_DRAINMANA, "drain mana", true))
                 return true;
+            // warlock.r2 LR2_DRAINMANA: team fight - the filler is Drain Mana on the enemy healer (3% of its mana per second,
+            // Fel Concentration against the pushback) while our Corruption and UA run on the target and we are not hurt
+            if (LockR2(c, LR2_DRAINMANA) && c.enemies.size() >= 2 && !bot->duel && hp >= 55.0f && corrOn && (!ua || t->HasAura(ua, me)) &&
+                Rank(c, L_DRAINMANA) && Ready(c, Rank(c, L_DRAINMANA)))
+                for (Player* e : c.enemies)
+                {
+                    if (!IsHealerP(e) || e->getPowerType() != POWER_MANA || ManaPct(e) < 8.0f || InBreakableCc(e) || DamageImmune(e) ||
+                        AffNoTarget(e) || e->HasAura(A_CLOAK) || !Los(bot, e))
+                        continue;
+                    SpellInfo const* dsi = sSpellMgr->GetSpellInfo(Rank(c, L_DRAINMANA));
+                    if (!dsi || Dist(bot, e) > dsi->GetMaxRange(false, bot) - 2.0f)
+                        continue;
+                    uint32 const dms = 1500;  // (a channel: the first tick is what a kick has to beat)
+                    if ((MageCastOk(c, dms) || LockKickFree(c) || !KickThreat(c, dms + 200)) &&
+                        Cast(c, e, L_DRAINMANA, "drain mana (enemy healer)"))
+                        return true;
+                }
             if (AffCast(c, t, L_SB, "shadow bolt", true))
                 return true;
             if (!AffV(c, WAF_STAND) && !MageCastOk(c, CastMsOf(c, L_SB)) && LockBait(c, t, FLAVOR_AFF.baitSpell))

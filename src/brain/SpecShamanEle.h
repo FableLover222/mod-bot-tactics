@@ -307,6 +307,25 @@ namespace BrainImpl
         return false;
     }
 
+    // shaman.ele_arena (Arena R2, FABLE_ARENA_R2.md): Elemental in a team fight with a healer of ours alive
+    enum : uint32 { EA_STAND = 1, EA_PURGE = 2, EA_HEX = 4 };
+    inline uint32 EleArena(Ctx& c)
+    {
+        return !c.bot->duel && c.healer && c.healer != c.bot && c.enemies.size() >= 2 ? uint32(Pm(c, PRM_SHAMAN_ELE_ARENA)) : 0u;
+    }
+
+    // a magic absorb shield on e (Power Word: Shield, Ice Barrier ...)
+    bool ElePurgeShield(Player* e)
+    {
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (kv.second->IsPositive() && si->Dispel == DISPEL_MAGIC && si->HasAura(SPELL_AURA_SCHOOL_ABSORB))
+                return true;
+        }
+        return false;
+    }
+
     // A melee without an interrupt or gap closer (Ret) is fought standing, not kited. An Elemental shaman
     // cannot outrun anything (no Blink, no Disengage); kiting left it one instant per GCD (ladder 2: 0-12% vs every
     // melee spec, dead in 20-25 s with ~28 "move kite" and ~10 casts per duel). Standing: Thunderstorm, Frost Shock /
@@ -320,17 +339,26 @@ namespace BrainImpl
         Player* m = onMe ? onMe : MeleeOn(c, bot, 10.0f);
         if (!m || PhysImmune(m) || (m->GetVictim() != bot && Dist(bot, m) > 6.0f))
             return false;
+        // shaman.ele_arena EA_STAND (Arena R2): a team fight with our healer alive - stand under any melee. 2v2 with a
+        // Disc vs rogue + Disc (64 matches, 0 won): 84 "move kite" and 38 "state Kite" per match, 0.7 Lightning Bolts,
+        // 0 Lava Bursts, 0 Chain Lightnings, 27k damage in 127 s; the rogue kicked 0.2 times per match. A kick on Lava
+        // Burst locks Fire only, so casts are not dropped for a ready kick either.
+        uint32 const ea = EleArena(c);
+        bool const arena = (ea & EA_STAND) != 0 && !m->HasAura(A_BLADESTORM);
         // (a Feral has no kick either, but Feral Charge / Dash: standing vs the old Feral in the open world fell from
         // 75% to 34%, duel 97% -> 94%, brain Feral 0 -> 0; so only a paladin - no kick, no gap closer)
-        if (m->getClass() != CLASS_PALADIN)
-            return false;
-        for (uint32 id : INTERRUPTS)
-            if (m->HasSpell(id))
+        if (!arena)
+        {
+            if (m->getClass() != CLASS_PALADIN)
                 return false;
+            for (uint32 id : INTERRUPTS)
+                if (m->HasSpell(id))
+                    return false;
+        }
         if (Spell* cs = CastingNow(bot))
         {
             int32 left = cs->GetCastTimeRemaining();
-            if (left > 200 && KickThreat(c, uint32(left)))
+            if (!arena && left > 200 && KickThreat(c, uint32(left)))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (kick)");
@@ -354,7 +382,37 @@ namespace BrainImpl
         if (d < 9.0f && !Rooted(m) && !InBreakableCc(m) && (m->getClass() != CLASS_ROGUE || SeenCdLeft(m, 408) > 0 || hp < 75.0f) &&
             Cast(c, bot, E_THUNDER, "thunderstorm"))
             return true;
-        if (canHit && !Slowed(m) && !m->HasAura(A_HOF) && !HasWard(m, M_FROSTWARD) && Cast(c, m, E_FROSTSHOCK, "frost shock (turret)"))
+        if (arena)
+        {
+            // totems / Grounding / Tremor / cures / Water Shield (the Maintain hook never runs while the turret owns the tick)
+            if (ShamanUtility(c, m, mana, false))
+                return true;
+            Player* other = nullptr;
+            for (Player* e : c.enemies)
+                if (e != tgt && e != m && (IsHealerP(e) || !other))
+                    other = e;
+            // EA_HEX: the enemy that nobody hits (the healer first) - Hex when no kick reaches the cast (Hex is Nature:
+            // a kick on it would lock Lightning Bolt and our heals), not into a DoT (it breaks on damage), DR checked
+            if ((ea & EA_HEX) && other && c.now - sm.hexMs > 2000 && Dist(bot, other) < 30.0f && Los(bot, other) &&
+                !InBreakableCc(other) && !Controlled(other) && !DamageImmune(other) && !BtPvp::HasDamageOverTime(other) &&
+                BtPvp::DrAllows(other, Rank(c, E_HEX)) && !KickThreat(c, CastMsOf(c, E_HEX) + 200) &&
+                Cast(c, other, E_HEX, "hex (arena)"))
+            {
+                sm.hexMs = c.now;
+                return true;
+            }
+            // EA_PURGE: the absorb shield / heal buffs of the enemy we are killing (Purge takes 2 magic effects)
+            if ((ea & EA_PURGE) && mana > 35.0f && c.now - sm.purgeMs > 4000)
+                for (Player* e : c.enemies)
+                    if ((e == tgt || e == m) && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                        (ElePurgeShield(e) || StealWorth(e)) && Cast(c, e, E_PURGE, "purge (arena)"))
+                    {
+                        sm.purgeMs = c.now;
+                        return true;
+                    }
+        }
+        // (EA_STAND: the shocks share one cooldown - Frost Shock on the melee would take Flame Shock, and with it Lava Burst)
+        if (!arena && canHit && !Slowed(m) && !m->HasAura(A_HOF) && !HasWard(m, M_FROSTWARD) && Cast(c, m, E_FROSTSHOCK, "frost shock (turret)"))
             return true;
         if (!Slowed(m) && !m->HasAura(A_HOF) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
             return true;
@@ -365,6 +423,9 @@ namespace BrainImpl
             return true;
         }
         Unit* t = canHit ? m : (tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) ? tgt : nullptr);
+        // (EA_STAND: the kill target of the team when it is in reach, else the melee on us)
+        if (arena && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt) && Dist(bot, tgt) < 30.0f && Los(bot, tgt))
+            t = tgt;
         if (!t)
             return true;
         bool fireWard = HasWard(t, M_FIREWARD);

@@ -420,6 +420,7 @@ namespace BrainImpl
                         if (kv.second && kv.second->GetBgTeamId() != bot->GetBgTeamId())
                             opp.push_back(kv.second);
                     LockMatchupPet(bot, opp, false);
+                    LockPrepPetTop(bot);
                 }
                 // arena preparation: buff the whole team (PrebuffTeam.h)
                 if (bg->GetStatus() == STATUS_WAIT_JOIN && PrebuffTeam(bot, ai, bg))
