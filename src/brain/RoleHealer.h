@@ -478,6 +478,19 @@ namespace BrainImpl
                     MoveTo(c, lastT->GetPositionX(), lastT->GetPositionY(), lastT->GetPositionZ(), "close in on the last healer");
                     break;
                 }
+                // healer.duel_close (R3): 1v1 against a non-melee that stands beyond our spells (a hunter shoots from 35-41
+                // yd, Discipline reaches 30): walk in to 26 yd while we are above 50% - the healer layer only ever closed in
+                // on a healer and would stand still under fire for the whole duel
+                if (Pm(c, PRM_HEALER_DUEL_CLOSE) > 0.5f && c.enemies.size() == 1 && (!partner || partner == bot) && !closeMelee &&
+                    lh >= 50.0f && !Rooted(bot))
+                {
+                    Player* e = c.enemies[0];
+                    if (!IsMeleeP(e) && !InBreakableCc(e) && !DamageImmune(e) && (Dist(bot, e) > 26.0f || !Los(bot, e)))
+                    {
+                        MoveTo(c, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), "close in (out of range)");
+                        break;
+                    }
+                }
                 // v142: arena, team healthy, mana to spend: be where the damage target can be hit - next to the partner
                 // when it sees the target, else toward the target - and stand there instead of behind the pillar.
                 // Mage + Disc mirror: the Disc was idle 39.5% of engaged time, 10-15 s without a cast at 50-90% mana
