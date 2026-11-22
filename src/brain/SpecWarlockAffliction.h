@@ -873,6 +873,9 @@ namespace BrainImpl
         }
         else if (onMe && !FearImmune(onMe) && !Controlled(onMe) && !InBreakableCc(onMe) && c.now - lm.fearMs > 2000 &&
             BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) &&
+            // (warlock.r2 LR2_HEALFEAR: no cast Fear into a ready Berserker Rage / Lichborne - 2.3 Fears on the warrior per
+            // match met 2.3 Berserker Rages; Howl of Terror baits it)
+            !(LockR2(c, LR2_HEALFEAR) && LockFreeBreak(onMe)) &&
             (!InterruptThreat(c, CastMsOf(c, L_FEAR) + 200) ||
              (LockKickFree(c) && !LockFreeBreak(onMe) && !AffNoTarget(onMe) && !onMe->HasAura(A_CLOAK))) &&
             (Rooted(onMe) || Hp(onMe) > 20.0f) && Cast(c, onMe, L_FEAR, "fear (melee on us)"))
