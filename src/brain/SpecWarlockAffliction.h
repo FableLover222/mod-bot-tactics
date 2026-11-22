@@ -1423,16 +1423,9 @@ namespace BrainImpl
             // a kick ready in reach: the fake cast before the casts it is kept for
             if (AffV(c, WAF_STAND) && KickThreat(c, 1800) && AffBait(c, t))
                 return true;
-            // Drain Life: the filler under a melee (guides: preferred filler), else when hurt
-            bool const wantDrain = hp < (sustain && m ? 90.0f : 70.0f) && (hp < 30.0f || corrOn);
-            if (wantDrain && AffCast(c, t, L_DRAINLIFE, "drain life", true))
-                return true;
-            // WAF_MANA: a lone healer with mana left - Drain Mana is the filler (its bar is what keeps it alive)
-            if (AffV(c, WAF_MANA) && tMana && c.enemies.size() == 1 && IsHealerP(tp) && ManaPct(tp) > 8.0f && corrOn &&
-                (!ua || t->HasAura(ua, me)) && hp >= 45.0f && AffCast(c, t, L_DRAINMANA, "drain mana", true))
-                return true;
             // warlock.r2 LR2_DRAINMANA: team fight - the filler is Drain Mana on the enemy healer (3% of its mana per second,
-            // Fel Concentration against the pushback) while our Corruption and UA run on the target and we are not hurt
+            // Fel Concentration against the pushback) while our Corruption and UA run on the target and we are above 55% -
+            // before Drain Life: 15% of the healer's mana per channel is worth more than our 5 ticks of health
             if (LockR2(c, LR2_DRAINMANA) && c.enemies.size() >= 2 && !bot->duel && hp >= 55.0f && corrOn && (!ua || t->HasAura(ua, me)) &&
                 Rank(c, L_DRAINMANA) && Ready(c, Rank(c, L_DRAINMANA)))
                 for (Player* e : c.enemies)
@@ -1448,6 +1441,14 @@ namespace BrainImpl
                         Cast(c, e, L_DRAINMANA, "drain mana (enemy healer)"))
                         return true;
                 }
+            // Drain Life: the filler under a melee (guides: preferred filler), else when hurt
+            bool const wantDrain = hp < (sustain && m ? 90.0f : 70.0f) && (hp < 30.0f || corrOn);
+            if (wantDrain && AffCast(c, t, L_DRAINLIFE, "drain life", true))
+                return true;
+            // WAF_MANA: a lone healer with mana left - Drain Mana is the filler (its bar is what keeps it alive)
+            if (AffV(c, WAF_MANA) && tMana && c.enemies.size() == 1 && IsHealerP(tp) && ManaPct(tp) > 8.0f && corrOn &&
+                (!ua || t->HasAura(ua, me)) && hp >= 45.0f && AffCast(c, t, L_DRAINMANA, "drain mana", true))
+                return true;
             if (AffCast(c, t, L_SB, "shadow bolt", true))
                 return true;
             if (!AffV(c, WAF_STAND) && !MageCastOk(c, CastMsOf(c, L_SB)) && LockBait(c, t, FLAVOR_AFF.baitSpell))
