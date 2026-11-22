@@ -120,12 +120,15 @@ namespace BrainImpl
         // shaman.resto2 bit 16 (Arena R2): the partner that a melee is on keeps the shield also while a melee is on us (it
         // went to ourselves 2.0 times and to the partner 1.3 times per match with the enemy warrior 79% of the time on the
         // partner); to us only when we are the one below 50% and the partner is above 70%
-        if ((uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 16u) && c.enemies.size() >= 2 && !bot->duel && ptPressed && pt != bot &&
-            !(onMe && Hp(bot) < 50.0f && Hp(pt) > 70.0f))
+        // (R2j: always the partner - Earth Shield on ourselves replaces our Water Shield, the Water Shield rule then
+        // replaces the Earth Shield: 3.9 Earth Shields on ourselves and 4.0 Water Shields per match in the first run)
+        bool const esPartner = (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 16u) && c.enemies.size() >= 2 && !bot->duel && pt != bot &&
+                               !(onMe && Hp(bot) < 50.0f && Hp(pt) > 70.0f);
+        if (esPartner)
             want = pt;
         if (holder == want)
             return false;
-        if (holder ? (c.now - sm.esMs < 10000 || Hp(want) >= 85.0f) : c.now - sm.esMs < 4000)
+        if (esPartner && holder == bot ? c.now - sm.esMs < 4000 : holder ? (c.now - sm.esMs < 10000 || Hp(want) >= 85.0f) : c.now - sm.esMs < 4000)
             return false;
         if (Cast(c, want, E_EARTHSHIELD, holder ? "earth shield (moved)" : "earth shield"))
         {
