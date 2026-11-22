@@ -234,7 +234,19 @@ namespace BrainImpl
             Act(c, "battle stance (from defensive)");
         }
         uint32 shout = Rank(c, W_BATTLESHOUT);
-        if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
+        // arms.r3 AR_OPEN: Battle Shout / Retaliation are on the global cooldown - the shout went out 0.1 s before the
+        // Charge and locked the whole Charge stun (first Mortal Strike 3.0 s after the Charge landed). With an enemy
+        // within 30 yd both wait until Mortal Strike is on cooldown.
+        bool openHold = false;
+        if (ArmsR3(c, AR_OPEN))
+        {
+            uint32 const msId = Rank(c, W_MORTAL);
+            if (msId && bot->GetSpellCooldownDelay(msId) < 1500)
+                for (Player* e : c.enemies)
+                    if (Dist(bot, e) < 30.0f)
+                        openHold = true;
+        }
+        if (!openHold && shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
             return true;
         if (t && bot->GetPower(POWER_RAGE) < uint32(Pm(c, PRM_ARMS_BLOODRAGE_RAGE) * 10.0f) && Hp(bot) > Pm(c, PRM_ARMS_BLOODRAGE_HP) &&
@@ -262,7 +274,9 @@ namespace BrainImpl
             // duel, we disarmed it 0.47 times - 10 s of no weapon damage on our side only)
             bool weaponDmg = e == t && Hp(e) > Pm(c, PRM_ARMS_DISARM_TGT_HP) && e->getClass() != CLASS_HUNTER;
             // arms.r3 AR_DISARM: not on contact - with 20-35 rage right after a Mortal Strike (the two swaps lose nothing)
-            if (weaponDmg && !burst && ArmsR3(c, AR_DISARM))
+            // (once the swap to defensive stance is made the Disarm goes out: r3a cells had 1.4 swaps and 0.6 Disarms per
+            // duel - rage rose above the window while the global cooldown ran)
+            if (weaponDmg && !burst && ArmsR3(c, AR_DISARM) && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE)
             {
                 uint32 const msId = Rank(c, W_MORTAL);
                 uint32 const rg = bot->GetPower(POWER_RAGE);
@@ -276,7 +290,14 @@ namespace BrainImpl
         // Retaliation when a melee beats on us below 70% (battle stance; v108: was 50%, the old Arms casts it every duel);
         // v110: at once vs a melee in contact (a 1v1 warrior fight lasts ~25 s: below 70% it came too late, 0.5 per
         // fight vs the old Arms 1.0)
-        if ((Hp(bot) < Pm(c, PRM_ARMS_RETAL_HP) || (c.enemies.size() == 1 && Pm(c, PRM_ARMS_RETAL_1V1) >= 0.5f)) && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
+        // (arms.r3 AR_OPEN: after the Mortal Strike, not instead of it)
+        bool retalHold = false;
+        if (ArmsR3(c, AR_OPEN) && t && bot->IsWithinMeleeRange(t) && !DamageImmune(t) && !InBreakableCc(t))
+        {
+            uint32 const msId = Rank(c, W_MORTAL);
+            retalHold = msId && bot->GetSpellCooldownDelay(msId) < 1500 && bot->GetPower(POWER_RAGE) >= 300;
+        }
+        if (!retalHold && (Hp(bot) < Pm(c, PRM_ARMS_RETAL_HP) || (c.enemies.size() == 1 && Pm(c, PRM_ARMS_RETAL_1V1) >= 0.5f)) && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
             return true;
         // v108: Intimidating Shout as a defensive when low and a melee is on us (time for Enraged Regeneration / a
         // potion): the rotation does not hit a target in our breakable CC

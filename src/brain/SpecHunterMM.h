@@ -124,7 +124,7 @@ namespace BrainImpl
         // Viper Sting the enemy healer (no damage: never breaks CC)
         for (Player* e : c.enemies)
             if (IsHealerP(e) && e->GetMaxPower(POWER_MANA) && e->GetPower(POWER_MANA) * 100 / e->GetMaxPower(POWER_MANA) > 25 &&
-                !e->HasAura(Rank(c, H_VIPERSTING)) && Dist(bot, e) < 33.0f && mana > 25.0f &&
+                !e->HasAura(Rank(c, H_VIPERSTING)) && Dist(bot, e) < (c.s->shotFar > 34.0f ? c.s->shotFar - 0.5f : 33.0f) && mana > 25.0f &&
                 Cast(c, e, H_VIPERSTING, "viper sting healer"))
                 return true;
         // Serpent Sting only on a target our healer will not fear (non-melee)
