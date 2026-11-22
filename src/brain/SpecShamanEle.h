@@ -176,6 +176,25 @@ namespace BrainImpl
         return false;
     }
 
+    // shaman.ele_arena (Arena R2, FABLE_ARENA_R2.md): Elemental in a team fight with a healer of ours alive
+    enum : uint32 { EA_STAND = 1, EA_PURGE = 2, EA_HEX = 4 };
+    inline uint32 EleArena(Ctx& c)
+    {
+        return !c.bot->duel && c.healer && c.healer != c.bot && c.enemies.size() >= 2 ? uint32(Pm(c, PRM_SHAMAN_ELE_ARENA)) : 0u;
+    }
+
+    // a magic absorb shield on e (Power Word: Shield, Ice Barrier ...)
+    bool ElePurgeShield(Player* e)
+    {
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (kv.second->IsPositive() && si->Dispel == DISPEL_MAGIC && si->HasAura(SPELL_AURA_SCHOOL_ABSORB))
+                return true;
+        }
+        return false;
+    }
+
     bool EleMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         Player* bot = c.bot;
@@ -215,6 +234,13 @@ namespace BrainImpl
         }
         if (ShamanUtility(c, onMe, mana, false))
             return true;
+        // shaman.ele_arena EA_PURGE (nobody on us; the turret has its own copy): the absorb shield / heal buffs of the kill target
+        if ((EleArena(c) & EA_PURGE) && tgt && mana > 35.0f && c.now - sm.purgeMs > 4000 && !InBreakableCc(tgt) && !DamageImmune(tgt) &&
+            Dist(bot, tgt) < 30.0f && Los(bot, tgt) && (ElePurgeShield(tgt) || StealWorth(tgt)) && Cast(c, tgt, E_PURGE, "purge (arena)"))
+        {
+            sm.purgeMs = c.now;
+            return true;
+        }
         // shaman.fire_elemental: Fire Elemental Totem once the fight is on and an enemy is close enough for it to reach
         // (the Elemental brain had no line for it: 0.1-0.5 per duel, all from the old AI). Not next to a breakable CC of
         // ours (its Fire Nova breaks it).
@@ -304,25 +330,6 @@ namespace BrainImpl
             return true;
         if ((fsUp || fireWard) && Cast(c, t, E_EARTHSHOCK, moving ? "earth shock (moving)" : "earth shock"))
             return true;
-        return false;
-    }
-
-    // shaman.ele_arena (Arena R2, FABLE_ARENA_R2.md): Elemental in a team fight with a healer of ours alive
-    enum : uint32 { EA_STAND = 1, EA_PURGE = 2, EA_HEX = 4 };
-    inline uint32 EleArena(Ctx& c)
-    {
-        return !c.bot->duel && c.healer && c.healer != c.bot && c.enemies.size() >= 2 ? uint32(Pm(c, PRM_SHAMAN_ELE_ARENA)) : 0u;
-    }
-
-    // a magic absorb shield on e (Power Word: Shield, Ice Barrier ...)
-    bool ElePurgeShield(Player* e)
-    {
-        for (auto const& kv : e->GetAppliedAuras())
-        {
-            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
-            if (kv.second->IsPositive() && si->Dispel == DISPEL_MAGIC && si->HasAura(SPELL_AURA_SCHOOL_ABSORB))
-                return true;
-        }
         return false;
     }
 
