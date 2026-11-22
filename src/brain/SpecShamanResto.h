@@ -34,6 +34,8 @@ namespace BrainImpl
     //   RS2_HEX   Hex on the enemy healer that nobody hits, while the team is above 60% and no kick reaches the cast.
     //   8         RoleHealer.h: stand and cast while somebody is below 80% (no distance / peek / pillar walks).
     //   16        Earth Shield stays on the partner a melee is on (RShamEarthShield).
+    //   32        Heroism / Bloodlust when the partner is on its target.
+    //   64        Windfury + Strength of Earth totems next to a fighting melee partner.
     enum : uint32 { RS2_ECO = 1, RS2_PURGE = 2, RS2_HEX = 4 };
     bool RSham2(Ctx& c, uint32 bit)
     {
@@ -150,6 +152,31 @@ namespace BrainImpl
         RacialSustain(c, onMe != nullptr);
         if (mana < (fixMana ? Pm(c, PRM_SHAMAN_RESTO_TIDE_MANA) : 35.0f) && Cast(c, bot, E_MANATIDE, "mana tide totem"))
             return true;
+        // shaman.resto2 bit 32: Heroism / Bloodlust when the damage dealer of the team is on its target (30% haste for 40 s:
+        // its damage and our casts). bit 64: Windfury and Strength of Earth totems next to a melee partner that fights
+        // (the totems of the preparation stand at the gate, 40+ yd from the fight); each at most every 40 s, with mana
+        // above 50%, nobody below 60% and no melee on us (the earth slot is Earthbind's then).
+        if (partner && partner != bot && !IsHealerP(partner))
+            if (Unit* pv = partner->GetVictim())
+                if (Dist(partner, pv) < (IsMeleeP(partner) ? 8.0f : 36.0f) && Dist(bot, partner) < 36.0f)
+                {
+                    if (RSham2(c, 32) && mana > 20.0f && ShamLust(c))
+                        return true;
+                    if (RSham2(c, 64) && IsMeleeP(partner) && mana > 50.0f && lh >= 60.0f && !onMe && Dist(bot, partner) < 20.0f)
+                    {
+                        if (c.now - sm.wfMs > 40000 && !TotemNear(c, SH_WFTOTEM, 28.0f) && Cast(c, bot, SH_WFTOTEM, "windfury totem (partner)"))
+                        {
+                            sm.wfMs = c.now;
+                            return true;
+                        }
+                        if (c.now - sm.soeMs > 40000 && !TotemNear(c, SH_SOE, 28.0f) && !TotemNear(c, E_TREMOR, 28.0f) &&
+                            Cast(c, bot, SH_SOE, "strength of earth totem (partner)"))
+                        {
+                            sm.soeMs = c.now;
+                            return true;
+                        }
+                    }
+                }
         if (lh < Pm(c, PRM_SHAMAN_RESTO_NS_HP))
         {
             if (!bot->HasAura(E_NS))

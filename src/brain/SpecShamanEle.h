@@ -44,6 +44,9 @@ namespace BrainImpl
         uint32 esMs = 0;      // Restoration: last Earth Shield cast (shaman.resto bit 1)
         uint32 tremorMs = 0;  // Restoration: last Tremor Totem dropped ahead of a fear (shaman.resto bit 4)
         uint32 wolfMs = 0;    // Restoration: last Ghost Wolf (shaman.resto bit 16)
+        uint32 lustMs = 0;    // Arena R2: last Heroism / Bloodlust try
+        uint32 wfMs = 0;      // Arena R2 (shaman.resto2 bit 64): last Windfury Totem for the melee partner
+        uint32 soeMs = 0;     // ... last Strength of Earth Totem
     };
     std::mutex g_shamLock;
     std::unordered_map<uint64, ShamMem> g_sham;
@@ -177,10 +180,20 @@ namespace BrainImpl
     }
 
     // shaman.ele_arena (Arena R2, FABLE_ARENA_R2.md): Elemental in a team fight with a healer of ours alive
-    enum : uint32 { EA_STAND = 1, EA_PURGE = 2, EA_HEX = 4 };
+    enum : uint32 { EA_STAND = 1, EA_PURGE = 2, EA_HEX = 4, EA_LUST = 8 };
     inline uint32 EleArena(Ctx& c)
     {
         return !c.bot->duel && c.healer && c.healer != c.bot && c.enemies.size() >= 2 ? uint32(Pm(c, PRM_SHAMAN_ELE_ARENA)) : 0u;
+    }
+
+    // Arena R2: Heroism / Bloodlust once per fight (Sated 57724 / Exhaustion 57723 block the next one for 10 min)
+    bool ShamLust(Ctx& c)
+    {
+        ShamMem& sm = ShamOf(c);
+        if (c.now - sm.lustMs < 5000 || c.bot->HasAura(57724) || c.bot->HasAura(57723))
+            return false;
+        sm.lustMs = c.now;
+        return Cast(c, c.bot, E_HEROISM, "heroism") || Cast(c, c.bot, E_BLOODLUST, "bloodlust");
     }
 
     // a magic absorb shield on e (Power Word: Shield, Ice Barrier ...)
@@ -233,6 +246,9 @@ namespace BrainImpl
             return true;
         }
         if (ShamanUtility(c, onMe, mana, false))
+            return true;
+        // shaman.ele_arena EA_LUST: Heroism / Bloodlust once the fight is on (the kill target in reach and hurt, or we are hit)
+        if ((EleArena(c) & EA_LUST) && tgt && Dist(bot, tgt) < 30.0f && Los(bot, tgt) && (attacked || Hp(tgt) < 85.0f) && ShamLust(c))
             return true;
         // shaman.ele_arena EA_PURGE (nobody on us; the turret has its own copy): the absorb shield / heal buffs of the kill target
         if ((EleArena(c) & EA_PURGE) && tgt && mana > 35.0f && c.now - sm.purgeMs > 4000 && !InBreakableCc(tgt) && !DamageImmune(tgt) &&
@@ -391,6 +407,8 @@ namespace BrainImpl
             return true;
         if (arena)
         {
+            if ((ea & EA_LUST) && ShamLust(c))
+                return true;
             // totems / Grounding / Tremor / cures / Water Shield (the Maintain hook never runs while the turret owns the tick)
             if (ShamanUtility(c, m, mana, false))
                 return true;
