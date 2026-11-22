@@ -184,6 +184,9 @@ namespace BrainImpl
         uint32 petHoldUntil = 0;  // warlock.r2: the demon is on its way to / casting a Seduction - no attack order until then
         uint64 bgFocusLogged = 0;  // BG R1: the objective target last logged ("bg: focus ...")
         bool kiteRun = false;    // hunter.fable_variant HF_STAND: run phase of the kite cycle (gap not open yet)
+        bool rangeRun = false;   // hunter.r3 H3_RANGE: stepping out of a 30 yd caster's reach
+        float shotFar = 0.0f;    // hunter.r3 H3_RANGE: Auto Shot is armed up to this distance (0 = 34 yd)
+        bool viperLow = false;   // hunter.r3 H3_MANA: Aspect of the Viper phase (30% .. 60% mana)
         // melee
         ObjectGuid swapTo;       // local target override (unreachable kill target / healer CC swap)
         uint32 swapUntil = 0;
@@ -605,9 +608,29 @@ namespace BrainImpl
 
     bool MovingNow(Player* bot) { return bot->isMoving() || !bot->movespline->Finalized(); }
 
+    // core.forced_move (R3): a Charge / Intercept / Feral Charge, a Disengage leap, a knockback or a Death Grip pull is a
+    // spline the core runs in MOTION_SLOT_CONTROLLED. Our next movement order (MotionMaster::Clear() wipes every slot,
+    // then MoveChase / MovePoint launches a run-speed spline) ended it after one tick: bench5 2026-11-22, 224 Charges /
+    // Intercepts cast from 14-18 yd were still 6-9 yd away 0.7 s later (the warrior walked at 7 yd/s while its stun ran
+    // out), 117 Disengages moved the hunter 7-8 yd in 0.7 s and left it 3-6 yd from the melee. A player cannot steer
+    // during these either. true = the core is moving us: no movement order, no stop.
+    bool ForcedMove(Ctx& c)
+    {
+        if (Pm(c, PRM_CORE_FORCED_MOVE) < 0.5f)
+            return false;
+        Player* bot = c.bot;
+        if (bot->movespline->Finalized())
+            return false;
+        if (bot->HasUnitState(UNIT_STATE_CHARGING))
+            return true;
+        return bot->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) == EFFECT_MOTION_TYPE;
+    }
+
     void StopMove(Ctx& c)
     {
         Player* bot = c.bot;
+        if (ForcedMove(c))
+            return;
         if (bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != IDLE_MOTION_TYPE)
         {
             bot->GetMotionMaster()->Clear();
@@ -705,7 +728,7 @@ namespace BrainImpl
     void MoveTo(Ctx& c, float x, float y, float z, char const* why)
     {
         BotState& s = *c.s;
-        if (Rooted(c.bot) || Controlled(c.bot))
+        if (Rooted(c.bot) || Controlled(c.bot) || ForcedMove(c))
             return;
         ClampToArea(c, x, y, z);
         bool idle = c.bot->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE;
@@ -727,7 +750,7 @@ namespace BrainImpl
 
     void Chase(Ctx& c, Unit* t, char const* why)
     {
-        if (Rooted(c.bot) || Controlled(c.bot))
+        if (Rooted(c.bot) || Controlled(c.bot) || ForcedMove(c))
             return;
         MotionMaster* mm = c.bot->GetMotionMaster();
         // a chase that cannot path (pillar / no LOS) leaves us standing: re-issue it after 1.2 s without movement
@@ -1357,7 +1380,7 @@ namespace BrainImpl
         if (cur)
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
         float d = Dist(bot, t);
-        if (d < 5.5f || d > 34.0f || !Los(bot, t))
+        if (d < 5.5f || d > (c.s->shotFar > 34.0f ? c.s->shotFar : 34.0f) || !Los(bot, t))
             return;
         if (MovingNow(bot))
             StopMove(c);  // Auto Shot fires only standing; facing the target on a running spline = backpedal

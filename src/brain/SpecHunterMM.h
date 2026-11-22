@@ -174,9 +174,20 @@ namespace BrainImpl
         uint32 vip = Rank(c, H_VIPER);
         bool killWin = tgt && Hp(tgt) < 35.0f;
         bool wantViper = vip && (mana < 12.0f || (!tgt && mana < 45.0f)) && !killWin;
+        // hunter.r3 H3_MANA: a healer duel is long - Viper from 30% mana, until 60%
+        if (vip && tgt && !killWin && IsHealerP(tgt) && HunterR3(c, H3_MANA))
+        {
+            if (mana < 30.0f)
+                c.s->viperLow = true;
+            else if (mana >= 60.0f)
+                c.s->viperLow = false;
+            wantViper = wantViper || c.s->viperLow;
+        }
+        else
+            c.s->viperLow = false;
         if (wantViper && !onMe && !bot->HasAura(vip) && Cast(c, bot, H_VIPER, "aspect of the viper"))
             return true;
-        if (dh && !bot->HasAura(dh) && !wantViper && (mana > 50.0f || !bot->HasAura(vip) || (killWin && mana > 25.0f)) &&
+        if (dh && !bot->HasAura(dh) && !wantViper && (mana > 50.0f || !bot->HasAura(vip) || (killWin && mana > 25.0f)) && !c.s->viperLow &&
             Cast(c, bot, H_DRAGONHAWK, "aspect of the dragonhawk"))
             return true;
         return false;
@@ -207,6 +218,56 @@ namespace BrainImpl
                 castAtMe = castAtMe || atMe;
             }
         }
+        // hunter.r3 H3_FEIGN: Feign Death under a harmful cast at us (1 s+ cast or a channel, 0.3 s reaction): the core
+        // ends every enemy cast that targets us. We stand up at once (a player moves / jumps out of it).
+        if (HunterR3(c, H3_FEIGN))
+            for (Player* e : c.enemies)
+            {
+                if (IsMeleeP(e) || Controlled(e))
+                    continue;
+                Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                bool hit = sp && sp->getState() == SPELL_STATE_PREPARING && sp->GetCastTime() >= 1000 &&
+                           sp->GetCastTime() - sp->GetCastTimeRemaining() >= 300 && sp->GetCastTimeRemaining() >= 200;
+                if (!hit)
+                    if ((sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL)))
+                        hit = true;
+                if (!hit || sp->m_targets.GetUnitTarget() != bot || sp->GetSpellInfo()->IsPositive())
+                    continue;
+                uint32 const fd = Rank(c, 5384);
+                if (fd && Cast(c, bot, 5384, "feign death (cast at us)", true))
+                {
+                    bot->RemoveAurasDueToSpell(fd);
+                    return true;
+                }
+            }
+        // hunter.r3 H3_SCREAM: a priest with Psychic Scream ready walks into its 8 yd - Scatter Shot, else Disengage
+        if (HunterR3(c, H3_SCREAM) && !onMe && !Casting(bot))
+            for (Player* e : c.enemies)
+            {
+                if (e->getClass() != CLASS_PRIEST || Controlled(e) || InBreakableCc(e) || Dist(bot, e) > 12.0f || !Los(bot, e))
+                    continue;
+                uint32 sc = 0;
+                for (uint32 r : {10890u, 10888u, 8124u, 8122u})
+                    if (e->HasSpell(r))
+                    {
+                        sc = r;
+                        break;
+                    }
+                if (!sc || e->GetSpellCooldownDelay(sc) != 0)
+                    continue;
+                if (BtPvp::DrAllows(e, Rank(c, H_SCATTER)) && Cast(c, e, H_SCATTER, "scatter shot (scream range)"))
+                    return true;
+                float lf = 0.0f;
+                if (!Rooted(bot) && Ready(c, Rank(c, H_DISENGAGE)) && LeapFacing(c, e, lf))
+                {
+                    if (MovingNow(bot))
+                        StopMove(c);
+                    bot->SetOrientation(lf);
+                    bot->SetFacingTo(lf);
+                    if (Cast(c, bot, H_DISENGAGE, "disengage (scream range)"))
+                        return true;
+                }
+            }
         // Deterrence deflects spells too: a cast coming in while low, rooted under a mage (Shatter), or very low
         if (caster && !onMe &&
             ((castAtMe && Hp(bot) < 45.0f) ||
@@ -291,12 +352,14 @@ namespace BrainImpl
             uint32 ch = Rank(c, H_CHIMERA);
             uint32 ai = Rank(c, H_AIMED);
             if (ch && ai && bot->GetSpellCooldownDelay(ch) > 4000 && bot->GetSpellCooldownDelay(ai) > 4000 &&
+                !(HunterR3(c, H3_PS) && tgt->HasAura(P_PAINSUP)) &&
                 Cast(c, bot, H_READINESS, "readiness (second burst)"))
                 return true;
         }
         // Readiness: a second Rapid Fire (and Deterrence / Silencing / Scatter back) once the first one ran out
         uint32 rapid = Rank(c, H_RAPID);
         if (tgt && rapid && OnCd(bot, rapid) && !bot->HasAura(rapid) && bot->GetSpellCooldownDelay(rapid) > 30000 &&
+            !(HunterR3(c, H3_PS) && tgt->HasAura(P_PAINSUP)) &&
             Hp(tgt) < 75.0f && (OnCd(bot, deter) || OnCd(bot, Rank(c, H_SILENCE)) || OnCd(bot, Rank(c, H_SCATTER))) &&
             Cast(c, bot, H_READINESS, "readiness (second rapid fire)"))
             return true;

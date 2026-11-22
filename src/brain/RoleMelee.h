@@ -58,7 +58,7 @@ namespace BrainImpl
     bool ChaseOverEdge(Ctx& c, Unit* t, char const* why)
     {
         Player* bot = c.bot;
-        if (!c.bounded || !t || Rooted(bot) || Controlled(bot) ||
+        if (!c.bounded || !t || Rooted(bot) || Controlled(bot) || ForcedMove(c) ||
             std::hypot(t->GetPositionX() - c.bx, t->GetPositionY() - c.by) <= c.br - 3.0f)
             return false;
         if (bot->IsWithinMeleeRange(t))
@@ -139,15 +139,53 @@ namespace BrainImpl
 
     // arms.ms_uptime: the target heals (itself or others) and Mortal Strike is ready within 1.5 s - a spender of `cost`
     // rage that would leave less than Mortal Strike's 30 waits. Marks the reservation for the telemetry string.
+    // arms.r3 bits (Params.h, FABLE_R3.md; Arms only, 0 = the rules before). From the lost duels of 2026-11-22 (bench5,
+    // 24 per opponent): Mortal Strike 3.4 per 31 s in melee vs Ret (gap median 7.8 s, p75 13.5 s at a 5 s cooldown),
+    // under 30 rage in 14.5 of 32 s, 5.3 stance swaps, 3.7 Heroic Strikes fired at 44 rage on average.
+    //   AR_GAP    Charge and Intercept went out 1.1 s apart on the opener (the second onto a target that was already
+    //             stunned and, with core.forced_move, already in reach): the second closer is kept for the Blink /
+    //             Disengage / knockback - none within 3 s of the first unless the target is 12+ yd away again.
+    //   AR_RAGE   Heroic Strike takes the white hit's rage too (a 2H swing is ~14 rage): only as a real dump - from 65
+    //             rage, or from 50 while Mortal Strike is 3+ s away. Rage is kept for a Mortal Strike that is ready
+    //             within 1.5 s against every target (arms.ms_uptime did it for healing classes only; a death knight
+    //             heals 16k per duel with Death Strike / Death Pact / Lichborne).
+    //   AR_BURST  Bladestorm / Recklessness not into Pain Suppression, Divine Protection, Icebound Fortitude, Shield
+    //             Wall, Barkskin, Deterrence, Dispersion; Bladestorm (6 s without Mortal Strike) right after a Mortal
+    //             Strike, so the healing debuff covers it; no berserker swap for Recklessness above 30 rage.
+    //   AR_OPCAST Unrelenting Assault: Overpower on a casting target halves its spell damage and healing for 6 s. It goes
+    //             first on a target that is casting, and a Taste for Blood proc on a caster waits for the cast until
+    //             the proc has 4 s left (the next proc comes 6 s after this one at the earliest - none is lost).
+    //   AR_DISARM Disarm (defensive stance, 20 rage: the two swaps leave 5 rage) on a burst aura, or with 20-35 rage right
+    //             after a Mortal Strike - not on contact, where it cost the first 6 s (first Mortal Strike at 8.5 s).
+    //   AR_HAM    Hamstring on a priest / paladin / shaman that stands in melee only with 45+ rage (4.4 per Disc duel).
+    enum : uint32 { AR_GAP = 1, AR_RAGE = 2, AR_BURST = 4, AR_OPCAST = 8, AR_DISARM = 16, AR_HAM = 32 };
+    inline bool ArmsR3(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
+    }
+
+    // AR_BURST: a damage reduction on u that outlasts most of a Bladestorm / the Recklessness charges
+    bool ArmsWallUp(Unit* u)
+    {
+        for (uint32 a : {33206u, 498u, 48792u, 871u, 22812u, 19263u, 47585u})
+            if (Aura* au = u->GetAura(a))
+                if (au->GetDuration() > 1500)
+                    return true;
+        return false;
+    }
+
     bool ArmsMsReserve(Ctx& c, Player* t, uint32 cost)
     {
-        if (!t || Pm(c, PRM_ARMS_MS_UPTIME) < 0.5f || c.bot->getClass() != CLASS_WARRIOR)
+        if (!t || c.bot->getClass() != CLASS_WARRIOR)
+            return false;
+        bool const r3 = ArmsR3(c, AR_RAGE);
+        if (Pm(c, PRM_ARMS_MS_UPTIME) < 0.5f && !r3)
             return false;
         uint32 ms = Rank(c, W_MORTAL);
         if (!ms || c.bot->GetSpellCooldownDelay(ms) >= 1500)
             return false;
         uint8 cls = t->getClass();
-        if (!IsHealerP(t) && cls != CLASS_PALADIN && cls != CLASS_PRIEST && cls != CLASS_DRUID && cls != CLASS_SHAMAN)
+        if (!r3 && !IsHealerP(t) && cls != CLASS_PALADIN && cls != CLASS_PRIEST && cls != CLASS_DRUID && cls != CLASS_SHAMAN)
             return false;
         if (c.bot->GetPower(POWER_RAGE) >= (30 + cost) * 10)
             return false;
@@ -746,7 +784,8 @@ namespace BrainImpl
         bool inMelee = bot->IsWithinMeleeRange(tgt);
 
         // stick: gap closers, snares, freedom ------------------------------------------------------------
-        if (!inMelee && c.now - s.lastGapMs > 800)
+        // (arms.r3 AR_GAP: the second closer is not thrown after the first)
+        if (!inMelee && c.now - s.lastGapMs > 800 && !(ArmsR3(c, AR_GAP) && c.now - s.lastGapMs < 3000 && d < 12.0f))
         {
             for (uint32 g : k.gapCloser)
                 if (g && d > Pm(c, PRM_MELEE_GAP_MIN_YD) && CastM(c, tgt, g, "gap closer"))
@@ -831,6 +870,10 @@ namespace BrainImpl
             bool meleeOnUs = IsMeleeP(tgt) && tgt->GetVictim() == bot && !tgt->isInBack(bot) && Hp(bot) > Pm(c, PRM_MELEE_SNARE_SELF_HP);
             // arms.ms_uptime: a standing target is not snared ahead of a Mortal Strike we could then not pay
             bool msFirst = k.slowMelee == W_HAMSTRING && !tgt->isMoving() && ArmsMsReserve(c, tgt, 10);
+            // arms.r3 AR_HAM: a priest / paladin / shaman standing in melee is snared only with rage to spare
+            if (k.slowMelee == W_HAMSTRING && ArmsR3(c, AR_HAM) && inMelee && !tgt->isMoving() && bot->GetPower(POWER_RAGE) < 450 &&
+                (tgt->getClass() == CLASS_PRIEST || tgt->getClass() == CLASS_PALADIN || tgt->getClass() == CLASS_SHAMAN))
+                msFirst = true;
             if (k.slowMelee && inMelee && !meleeOnUs && !msFirst && !SnareImmune(c, tgt, k.slowMelee) && CastM(c, tgt, k.slowMelee, "snare (melee)"))
                 return;
             if (k.slowRanged && (!inMelee || !IsMeleeP(tgt)) && !SnareImmune(c, tgt, k.slowRanged) && Cast(c, tgt, k.slowRanged, "snare (ranged)"))
@@ -899,6 +942,18 @@ namespace BrainImpl
                 // arms.ms_uptime: no berserker swap for Recklessness (rage drops to 25) with Mortal Strike coming up
                 if (b == W_RECKLESS && bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE && ArmsMsReserve(c, tgt, 1000))
                     continue;
+                // arms.r3 AR_BURST: not into a damage reduction; Bladestorm right after a Mortal Strike; no berserker swap
+                // for Recklessness with rage to lose
+                if ((b == W_BLADESTORM || b == W_RECKLESS) && ArmsR3(c, AR_BURST))
+                {
+                    if (ArmsWallUp(tgt))
+                        continue;
+                    uint32 const msId = Rank(c, W_MORTAL);
+                    if (b == W_BLADESTORM && msId && bot->GetSpellCooldownDelay(msId) < 3000)
+                        continue;
+                    if (b == W_RECKLESS && bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE && bot->GetPower(POWER_RAGE) > 300)
+                        continue;
+                }
                 // Avenging Wrath locks Divine Shield for 30 s (marker 61987): kill window only, and only healthy
                 if (b == R_AVENGING && (bot->HasAura(R_FORBEARANCE) || Hp(bot) < 60.0f || !(killWindow || (immDown && Hp(tgt) < 70.0f))))
                     continue;

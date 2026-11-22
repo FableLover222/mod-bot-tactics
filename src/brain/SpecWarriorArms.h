@@ -103,6 +103,14 @@ namespace BrainImpl
             // v108: also our own target whenever it has its weapon (v106 duel mirror: the old Arms disarmed us once per
             // duel, we disarmed it 0.47 times - 10 s of no weapon damage on our side only)
             bool weaponDmg = e == t && Hp(e) > Pm(c, PRM_ARMS_DISARM_TGT_HP) && e->getClass() != CLASS_HUNTER;
+            // arms.r3 AR_DISARM: not on contact - with 20-35 rage right after a Mortal Strike (the two swaps lose nothing)
+            if (weaponDmg && !burst && ArmsR3(c, AR_DISARM))
+            {
+                uint32 const msId = Rank(c, W_MORTAL);
+                uint32 const rg = bot->GetPower(POWER_RAGE);
+                weaponDmg = rg >= 200 && rg <= 350 && msId && bot->GetSpellCooldownDelay(msId) >= 2000 && c.s->engageMs &&
+                            c.now - c.s->engageMs > 3000;
+            }
             if ((burst || onHealer || weaponDmg || Hp(bot) < Pm(c, PRM_ARMS_DISARM_SELF_HP)) && BtPvp::DrAllows(e, Rank(c, W_DISARM)) &&
                 CastM(c, e, W_DISARM, "disarm"))
                 return true;
@@ -137,6 +145,21 @@ namespace BrainImpl
         // kiting target out of reach: Heroic Throw (30 yd, 1 min cd; the Prot brain has it, Arms never threw)
         if (!bot->IsWithinMeleeRange(t) && Dist(bot, t) > Pm(c, PRM_ARMS_THROW_MIN_YD) && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
             return true;
+        // arms.r3 AR_OPCAST: Unrelenting Assault - an Overpower on a casting target halves its spell damage and healing
+        // for 6 s; a Taste for Blood proc (60503, 9 s) on a caster waits for that cast while it has > 4 s left
+        bool opHold = false;
+        if (ArmsR3(c, AR_OPCAST) && !PhysImmune(t))
+        {
+            Spell* cs = t->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            bool casting = cs && cs->getState() == SPELL_STATE_PREPARING && cs->GetCastTime() >= 500 && cs->GetCastTimeRemaining() > 100;
+            if (!casting && t->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                casting = true;
+            if (casting && CastM(c, t, W_OVERPOWER, "overpower (casting target)"))
+                return true;
+            if (!casting && !IsMeleeP(t) && !ArmsEvading(t) && Hp(t) > 25.0f)
+                if (Aura* tfb = bot->GetAura(60503))
+                    opHold = tfb->GetDuration() > 4000;
+        }
         if (Hp(t) < Pm(c, PRM_ARMS_EXECUTE_HP) && CastM(c, t, W_EXECUTE, "execute"))
             return true;
         // arms.dodge_play bit 1: Overpower (cannot be dodged, 5 rage) ahead of Mortal Strike under Evasion, and whenever
@@ -144,7 +167,7 @@ namespace BrainImpl
         if (uint32(Pm(c, PRM_ARMS_DODGE_PLAY)) & 1u)
         {
             Aura* ms = t->GetAura(Rank(c, W_MORTAL), bot->GetGUID());
-            if ((ArmsEvading(t) || (ms && ms->GetDuration() >= 3000 && !ArmsMsReserve(c, t, 5))) && CastM(c, t, W_OVERPOWER, "overpower (first)"))
+            if (!opHold && (ArmsEvading(t) || (ms && ms->GetDuration() >= 3000 && !ArmsMsReserve(c, t, 5))) && CastM(c, t, W_OVERPOWER, "overpower (first)"))
                 return true;
         }
         // arms.ms_uptime: a Mortal Strike that a spender was held back for in the last 3 s
@@ -153,7 +176,7 @@ namespace BrainImpl
             c.s->armsReserveMs = 0;
             return true;
         }
-        if (!ArmsMsReserve(c, t, 5) && CastM(c, t, W_OVERPOWER, "overpower"))
+        if (!opHold && !ArmsMsReserve(c, t, 5) && CastM(c, t, W_OVERPOWER, "overpower"))
             return true;
         // arms.sudden_death: Execute on the proc at any HP - after Mortal Strike / Overpower, and only while Mortal
         // Strike is >= 1.5 s away or rage is plenty (the Execute drains rage down to the 10 the talent keeps)
@@ -173,7 +196,14 @@ namespace BrainImpl
         if (CastM(c, t, W_VICTORY, "victory rush"))
             return true;
         // Heroic Strike: next-swing rage dump (off-GCD), keep rage for Mortal Strike / Pummel
-        if (rage >= uint32(Pm(c, PRM_ARMS_HS_RAGE)) && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL) &&
+        // (arms.r3 AR_RAGE: a real dump only - 65 rage, or 50 while Mortal Strike is 3+ s away)
+        uint32 hsRage = uint32(Pm(c, PRM_ARMS_HS_RAGE));
+        if (ArmsR3(c, AR_RAGE))
+        {
+            uint32 const msId = Rank(c, W_MORTAL);
+            hsRage = msId && bot->GetSpellCooldownDelay(msId) >= 3000 ? 50 : 65;
+        }
+        if (rage >= hsRage && bot->IsWithinMeleeRange(t) && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL) &&
             !ArmsMsReserve(c, t, 15))
             Cast(c, t, W_HEROIC, "heroic strike (rage dump)");
         return false;

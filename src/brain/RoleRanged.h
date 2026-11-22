@@ -62,6 +62,45 @@ namespace BrainImpl
         return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_R1)) & bit) != 0;
     }
 
+    // hunter.r3 (Params.h, FABLE_R3.md; all three hunter specs; 0 = the rules before). Disc duels of 2026-11-22 (bench5,
+    // 0 of 96 won over base / hunter.r1): the hunter stood 20-25 yd from the priest for the whole duel (44 of 44 s) -
+    // inside the 30 yd of every Discipline spell, 11 yd inside its own 41 yd.
+    //   H3_RANGE  1v1 vs a caster whose spells reach 30 yd: stand beyond that; when it comes within 31.5 yd step away
+    //             (instants and Concussive Shot on the move) until the gap is 35 yd again.
+    //   H3_FEIGN  Feign Death under a harmful cast at us: the core ends every enemy cast that targets the hunter (Mind
+    //             Blast, Holy Fire, Mana Burn, a Penance channel). The hunter stands up in the same tick.
+    //   H3_PS     Rapid Fire / the Readiness burst not into Pain Suppression (8 s, -40%).
+    //   H3_MANA   a healer is the target: Aspect of the Viper from 30% mana (was 12%: below 30% for 10 of 44 s), Dragonhawk
+    //             back at 60%.
+    //   H3_SCREAM a priest with Psychic Scream ready comes within 12 yd: Scatter Shot it, else Disengage.
+    enum : uint32 { H3_RANGE = 1, H3_FEIGN = 2, H3_PS = 4, H3_MANA = 8, H3_SCREAM = 16 };
+    inline bool HunterR3(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_R3)) & bit) != 0;
+    }
+
+    // H3_RANGE: reach of e's harmful spells - 30 yd for the specs without a range talent (Discipline / Holy priest, Holy
+    // paladin, Restoration druid / shaman), 36 yd for the others (Shadow Reach, Arctic Reach, Grim Reach, ...)
+    float HunterEnemyReach(Player* e)
+    {
+        uint8 const tab = AiFactory::GetPlayerSpecTab(e);
+        switch (e->getClass())
+        {
+            case CLASS_PRIEST: return tab == 2 ? 36.0f : 30.0f;
+            case CLASS_PALADIN: return tab == 0 ? 30.0f : 36.0f;
+            case CLASS_DRUID:
+            case CLASS_SHAMAN: return tab == 2 ? 30.0f : 36.0f;
+            default: return 36.0f;
+        }
+    }
+
+    // our own shot range (Auto Shot 35 yd + Hawk Eye)
+    float HunterShotRange(Ctx& c)
+    {
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(H_AUTO);
+        return si ? si->GetMaxRange(false, c.bot) : 35.0f;
+    }
+
     // Interrupt reflex shared by every role: any enemy healer cast, or a CC / long cast by anyone, in reach of one of
     // the kit's interrupts. Returns true when one went out.
     bool InterruptReflex(Ctx& c, Kit const& k, char const* what)
@@ -605,10 +644,54 @@ namespace BrainImpl
 
         PetAttack(c, tgt);
 
+        // hunter.r3 H3_RANGE: a lone caster that reaches 30 yd - fight it from beyond that
+        float farR = 33.0f;
+        s.shotFar = 0.0f;
+        if (HunterR3(c, H3_RANGE) && c.enemies.size() == 1 && !onMe && !IsMeleeP(tgt) && s.st != St::Kite && s.st != St::MeleeContact)
+        {
+            float const myR = HunterShotRange(c);
+            float const reach = HunterEnemyReach(tgt);
+            if (myR - reach >= 8.0f)
+            {
+                farR = myR - 2.5f;
+                s.shotFar = myR - 1.5f;
+                float const d0 = Dist(bot, tgt);
+                if (d0 < reach + 1.5f)
+                    s.rangeRun = true;
+                else if (d0 >= std::min(reach + 5.0f, farR - 1.0f))
+                    s.rangeRun = false;
+                if (s.rangeRun && !Rooted(bot))
+                {
+                    // (as in the kite: an armed Auto Shot keeps us turned to the target on the run)
+                    if (bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                        bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+                    if (bot->GetVictim())
+                        bot->AttackStop();
+                    if (!casting && !InBreakableCc(tgt))
+                    {
+                        if (k.slowRanged && !Slowed(tgt) && !SnareImmune(tgt) && Cast(c, tgt, k.slowRanged, "concussive shot (outrange)"))
+                            return;
+                        if (sp.Rotation && sp.Rotation(c, tgt, mana, true))
+                            return;
+                    }
+                    float x, y, z;
+                    if (AwayPoint(c, tgt, 8.0f, nullptr, x, y, z))
+                    {
+                        MoveTo(c, x, y, z, "outrange");
+                        return;
+                    }
+                }
+            }
+            else
+                s.rangeRun = false;
+        }
+        else
+            s.rangeRun = false;
+
         // Ranged positioning: in range + LOS of the target, healer in LOS / range.
         float dt = Dist(bot, tgt);
         bool losT = Los(bot, tgt);
-        if (s.st != St::Kite && (dt > 33.0f || !losT))
+        if (s.st != St::Kite && (dt > farR || !losT))
         {
             MoveTo(c, tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), "to range/los");
             return;
@@ -648,7 +731,7 @@ namespace BrainImpl
         // guide: burst early (it makes a warrior burn Shield Block / Wall), whenever we have space
         if (!pressured && !Rooted(bot) && (!HunterV2(c, HF_RAPID) || HunterRapidOk(c)))
             for (uint32 b : k.burst)
-                if (b && Cast(c, bot, b, "rapid fire"))
+                if (b && !(HunterR3(c, H3_PS) && tgt->HasAura(P_PAINSUP)) && Cast(c, bot, b, "rapid fire"))
                     return;
         if (sp.Rotation && sp.Rotation(c, tgt, mana, false))
             return;
