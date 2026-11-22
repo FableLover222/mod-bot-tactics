@@ -160,11 +160,21 @@ namespace BrainImpl
     //   LR2_HEALFEAR Fear on the enemy healer that is not the kill target whenever the cast is safe and the fear DR
     //                allows - not only with the kill target below 50% (0.3 Fears per 2v2 match; guide: "always keep
     //                someone in a Fear while covered by Unstable Affliction"). Affliction: UA on it first.
-    //   LR2_NOEXH    standing under a melee (turret): Curse of Agony, not Curse of Exhaustion (12.8 per match, nobody ran).
+    //   LR2_NOEXH    a team fight with our healer alive, or standing under a melee (turret): Curse of Agony, not Curse of
+    //                Exhaustion (12.8 per match on the warrior; a priest cannot dispel a curse, so Agony is the one DoT
+    //                that stays, and the snared warrior put the layer into its kite: 33 "move kite" per match).
+    //   LR2_NOBAIT   team fight: no fake cast before the casts under a melee. Pummel was cast 0.56 times per match, the
+    //                Searing Pain fake cast 7.2 times (1.5 s each, and every real cast waited for it).
     //   LR2_DRAINMANA Affliction, team fight: Drain Mana on the enemy healer as the filler once the DoTs are up and we
     //                are not hurt (3% of its mana per second; a 2v2 is decided by healer mana - FABLE_ARENA_R1.md F1).
     // ------------------------------------------------------------------------------------------------
-    enum : uint32 { LR2_PREPPET = 1, LR2_SEDUCE = 2, LR2_HEALFEAR = 4, LR2_NOEXH = 8, LR2_DRAINMANA = 16 };
+    enum : uint32 { LR2_PREPPET = 1, LR2_SEDUCE = 2, LR2_HEALFEAR = 4, LR2_NOEXH = 8, LR2_DRAINMANA = 16, LR2_NOBAIT = 32 };
+
+    // a team fight (not a duel) with a healer of ours alive
+    inline bool LockTeamFight(Ctx& c)
+    {
+        return !c.bot->duel && c.enemies.size() >= 2 && c.healer && c.healer != c.bot;
+    }
 
     inline bool LockR2(Ctx& c, uint32 bit)
     {
@@ -195,6 +205,8 @@ namespace BrainImpl
     // LR_KICK: the fake cast went through un-kicked - the real casts are free for a while
     bool LockKickFree(Ctx& c)
     {
+        if (LockR2(c, LR2_NOBAIT) && LockTeamFight(c))
+            return true;
         if (!LockR1(c, LR_KICK))
             return false;
         LockMem& lm = LockOf(c);
@@ -246,7 +258,7 @@ namespace BrainImpl
         if (!on || Rooted(on) || PhysImmune(on) || Hp(bot) < 25.0f || on->HasAura(A_BLADESTORM))
             return false;
         // (LR_KICK: a ready kick gets the fake cast - the turret callers do that - instead of ending the turret)
-        if (KickThreat(c, 1700) && !LockR1(c, LR_KICK))
+        if (KickThreat(c, 1700) && !LockR1(c, LR_KICK) && !LockKickFree(c))
             return false;
         return Slowed(bot) || on->HasAura(A_HOF) || (!Slowed(on) && on->GetSpeedRate(MOVE_RUN) >= bot->GetSpeedRate(MOVE_RUN) - 0.01f);
     }
@@ -376,7 +388,7 @@ namespace BrainImpl
                 return true;
             // (warlock.r2 LR2_NOEXH: standing under it - the turret - nobody runs: the damage curse)
             if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(AffV(c, WAF_DOTS) && AffStealthClass(t)) &&
-                !(g_castUnderMelee && LockR2(c, LR2_NOEXH)) && Cast(c, t, L_COEX, "curse of exhaustion"))
+                !((g_castUnderMelee || LockTeamFight(c)) && LockR2(c, LR2_NOEXH)) && Cast(c, t, L_COEX, "curse of exhaustion"))
                 return true;
             if (Cast(c, t, curse, tag))
                 return true;

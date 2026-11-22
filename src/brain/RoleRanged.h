@@ -311,7 +311,10 @@ namespace BrainImpl
                                         (onMe->getClass() == CLASS_ROGUE || onMe->getClass() == CLASS_DEATH_KNIGHT)) ||
                                        ((uint32(Pm(c, PRM_WARLOCK_FABLE_VARIANT)) & 512u) != 0 &&
                                         (onMe->getClass() == CLASS_ROGUE || onMe->getClass() == CLASS_DRUID)));
-                if (k.slowRanged && !slowed && !noSnare && !affStand && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
+                // (warlock.r2 bit 8: a team fight with our healer alive - no Curse of Exhaustion, the curse is Curse of Agony)
+                bool const lockNoExh = bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R2)) & 8u) != 0 && !bot->duel &&
+                                       c.enemies.size() >= 2 && c.healer && c.healer != bot;
+                if (k.slowRanged && !slowed && !noSnare && !affStand && !lockNoExh && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
                     return;
                 if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap"))
                     return;

@@ -32,6 +32,8 @@ namespace BrainImpl
     //   RS2_PURGE Purge on the enemy our partner is hitting while it carries a magic absorb shield, a heal over time or
     //             Prayer of Mending (8% of base mana against a 23% Power Word: Shield), every 2.5 s at most, team above 55%.
     //   RS2_HEX   Hex on the enemy healer that nobody hits, while the team is above 60% and no kick reaches the cast.
+    //   8         RoleHealer.h: stand and cast while somebody is below 80% (no distance / peek / pillar walks).
+    //   16        Earth Shield stays on the partner a melee is on (RShamEarthShield).
     enum : uint32 { RS2_ECO = 1, RS2_PURGE = 2, RS2_HEX = 4 };
     bool RSham2(Ctx& c, uint32 bit)
     {
@@ -112,6 +114,12 @@ namespace BrainImpl
                 holder = a;
         bool ptPressed = pt != bot && (MeleeOn(c, pt, 8.0f) || AttackersOf(c, pt) > 0);
         Player* want = onMe ? bot : (ptPressed ? pt : (holder ? holder : (AttackersOf(c, bot) > 0 ? bot : pt)));
+        // shaman.resto2 bit 16 (Arena R2): the partner that a melee is on keeps the shield also while a melee is on us (it
+        // went to ourselves 2.0 times and to the partner 1.3 times per match with the enemy warrior 79% of the time on the
+        // partner); to us only when we are the one below 50% and the partner is above 70%
+        if ((uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 16u) && c.enemies.size() >= 2 && !bot->duel && ptPressed && pt != bot &&
+            !(onMe && Hp(bot) < 50.0f && Hp(pt) > 70.0f))
+            want = pt;
         if (holder == want)
             return false;
         if (holder ? (c.now - sm.esMs < 10000 || Hp(want) >= 85.0f) : c.now - sm.esMs < 4000)

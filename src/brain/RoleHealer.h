@@ -322,6 +322,12 @@ namespace BrainImpl
         // movement by state ----------------------------------------------------------------------------
         uint32 breakId = k.immunityBreak ? Rank(c, k.immunityBreak) : 0;
         bool wantStill = false;
+        // shaman.resto2 bit 8 (Arena R2): a Restoration shaman heals with casts. Warrior + Restoration vs warrior + Disc
+        // (32 matches): 18.9 "keep distance", 12.8 "peek", 11.5 "kite pillar to pillar" and 8.6 "kite slowed melee" moves
+        // per 90 s match - every one of them a Lesser Healing Wave not cast. While somebody is below 80% it stands and
+        // casts: no distance / peek / pillar walk, and under a melee it cannot outrun no pillar kite.
+        bool const shamStill = bot->getClass() == CLASS_SHAMAN && !bot->duel && c.enemies.size() >= 2 && lh < 80.0f &&
+                               (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 8u) != 0;
         switch (s.st)
         {
             case St::SelfSurvive:
@@ -334,7 +340,7 @@ namespace BrainImpl
                 // Hamstring, Chains of Ice - or it is not slowed) and we are hurt: no pillar walk, stand and cast. Replay
                 // parena_20261119_154937: the Disc "kited pillar to pillar" at 30% speed with the rogue on it at 5% HP.
                 // Kiting stays for a melee that is slowed while we are not, that is 6+ yd away, or while we are healthy.
-                if (Pm(c, PRM_HEALER_STAND_HEAL) > 0.5f && Hp(bot) < Pm(c, PRM_HEALER_STAND_HP) && d < 6.0f &&
+                if (((Pm(c, PRM_HEALER_STAND_HEAL) > 0.5f && Hp(bot) < Pm(c, PRM_HEALER_STAND_HP) && d < 6.0f) || (shamStill && d < 8.0f)) &&
                     (Slowed(bot) || !Slowed(onMe)))
                 {
                     wantStill = true;
@@ -410,6 +416,13 @@ namespace BrainImpl
                 if (bubbled && breakId && lh > 45.0f && !OnCd(bot, breakId))
                 {
                     MoveTo(c, bubbled->GetPositionX(), bubbled->GetPositionY(), bubbled->GetPositionZ(), "to mass dispel range");
+                    break;
+                }
+                if (shamStill)
+                {
+                    wantStill = true;
+                    if (s.moving && MovingNow(bot))
+                        StopMove(c);
                     break;
                 }
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
