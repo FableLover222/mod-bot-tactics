@@ -576,7 +576,7 @@ namespace BrainImpl
         // 32 matches vs warrior + Disc, 1 win): before the partner's death (56 s) the paladin cast 11.5 Flash of Light,
         // 6.5 Holy Shock and 3.3 Holy Light on it - about every GCD used, 41% mana left, 100k healing against 146k
         // damage. Under Mortal Strike a Flash of Light is ~1.3k per 1.5 s; the mana is there for the big heal.
-        if ((uint32(Pm(c, PRM_HPAL_CDS)) & 8u) && !bot->duel && lh < 70.0f && ManaPct(bot) > 25.0f && CastSafe(c, 2600) &&
+        if ((uint32(Pm(c, PRM_HPAL_CDS)) & 8u) && !bot->duel && lh < Pm(c, PRM_HPAL_HL_HP) && ManaPct(bot) > Pm(c, PRM_HPAL_HL_MANA) && CastSafe(c, 2600) &&
             Cast(c, low, HL_HOLYLIGHT, "holy light (pressure)"))
             return true;
         // healer.kick_trade: uninterruptible (Aura Mastery / Divine Shield) - Holy Light, also with a melee on us
