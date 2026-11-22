@@ -425,7 +425,7 @@ namespace BrainImpl
                 // brain stood where the fight was, 30+ yd from that healer or behind a pillar: 2.4. Nobody below 50% and Wind
                 // Shear (nearly) ready: step to a spot 20 yd from the enemy healer, in its sight, on our partner's side, still
                 // within 30 yd and sight of the partner.
-                if (shamShear && lh >= 50.0f)
+                if (shamShear && lh >= 70.0f)
                 {
                     Player* eh = nullptr;
                     for (Player* e : c.enemies)
@@ -436,7 +436,9 @@ namespace BrainImpl
                     {
                         Unit* ref = partner && partner != bot ? static_cast<Unit*>(partner) : static_cast<Unit*>(bot);
                         float base = std::atan2(ref->GetPositionY() - eh->GetPositionY(), ref->GetPositionX() - eh->GetPositionX());
-                        float bx = 0.0f, by = 0.0f, bz = 0.0f, bestWalk = 32.0f;
+                        // (R2i: the spot stays within 22 yd of the partner - at 30 the "to partner" state pulled us back: 11.5
+                        // "move to partner" per match - and the walk is at most 18 yd)
+                        float bx = 0.0f, by = 0.0f, bz = 0.0f, bestWalk = 18.0f;
                         for (float off : {0.0f, 0.4f, -0.4f, 0.8f, -0.8f, 1.2f, -1.2f})
                         {
                             float px = eh->GetPositionX() + 20.0f * std::cos(base + off);
@@ -445,14 +447,14 @@ namespace BrainImpl
                             float walk = bot->GetDistance2d(px, py);
                             if (walk >= bestWalk || !PointOk(bot, px, py, pz) || !LosFromPoint(eh, px, py, pz))
                                 continue;
-                            if (partner && partner != bot && (partner->GetDistance2d(px, py) > 30.0f || !LosFromPoint(partner, px, py, pz)))
+                            if (partner && partner != bot && (partner->GetDistance2d(px, py) > 22.0f || !LosFromPoint(partner, px, py, pz)))
                                 continue;
                             bestWalk = walk;
                             bx = px;
                             by = py;
                             bz = pz;
                         }
-                        if (bestWalk < 32.0f && bestWalk > 1.5f)
+                        if (bestWalk < 18.0f && bestWalk > 1.5f)
                         {
                             MoveTo(c, bx, by, bz, "step to wind shear range");
                             break;

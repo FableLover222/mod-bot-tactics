@@ -251,7 +251,9 @@ namespace BrainImpl
             if (k.ccShort && Hp(c.healer) < 70.0f && Dist(bot, onHealer) <= 15.0f && BtPvp::DrAllows(onHealer, Rank(c, k.ccShort)) &&
                 Cast(c, onHealer, k.ccShort, "scatter shot peel"))
                 return;
-            if (k.slowRanged && !Slowed(onHealer) && !onHealer->HasAura(A_HOF) && Cast(c, onHealer, k.slowRanged, "concussive shot peel"))
+            if (k.slowRanged && !Slowed(onHealer) && !onHealer->HasAura(A_HOF) &&
+                !(bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R2)) & 8u) && onHealer->HasAura(A_BLADESTORM)) &&
+                Cast(c, onHealer, k.slowRanged, "concussive shot peel"))
                 return;
         }
         if (!casting && TeamTick(c, k))

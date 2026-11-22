@@ -53,6 +53,8 @@ namespace BrainImpl
         uint32 kbaitCastMs = 0;
         // warlock.r1 LR_STUNWIN: when the rotation last ran inside a stun on our target (its cast is kept to the end)
         uint32 stunCastMs = 0;
+        // warlock.r2 LR2_HEALFEAR: last Unstable Affliction put on the enemy healer ahead of a Fear
+        uint32 healUaMs = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -163,6 +165,8 @@ namespace BrainImpl
     //   LR2_NOEXH    a team fight with our healer alive, or standing under a melee (turret): Curse of Agony, not Curse of
     //                Exhaustion (12.8 per match on the warrior; a priest cannot dispel a curse, so Agony is the one DoT
     //                that stays, and the snared warrior put the layer into its kite: 33 "move kite" per match).
+    //   64           with LR2_PREPPET: a Destruction warlock with Improved Succubus takes the Succubus (without the bit: Felhunter
+    //                vs a healer team, as Affliction)
     //   LR2_NOBAIT   team fight: no fake cast before the casts under a melee. Pummel was cast 0.56 times per match, the
     //                Searing Pain fake cast 7.2 times (1.5 s each, and every real cast waited for it).
     //   LR2_DRAINMANA Affliction, team fight: Drain Mana on the enemy healer as the filler once the DoTs are up and we
@@ -193,7 +197,13 @@ namespace BrainImpl
     // LR2_PREPPET: a Destruction warlock with Improved Succubus (18754-18756) plays the Succubus in a team fight
     inline bool LockSuccBuild(Player* bot)
     {
-        return AiFactory::GetPlayerSpecTab(bot) == 2 && (bot->HasSpell(18754) || bot->HasSpell(18755) || bot->HasSpell(18756));
+        if (AiFactory::GetPlayerSpecTab(bot) != 2)
+            return false;
+        // (a passive talent is not in the spell book: HasSpell is false for it - first run: Felhunter in 4 of 4 matches)
+        for (uint32 id : {18754u, 18755u, 18756u})
+            if (bot->HasTalent(id, bot->GetActiveSpec()) || bot->HasAura(id) || bot->HasSpell(id))
+                return true;
+        return false;
     }
 
     // the melee's free fear break (Berserker Rage, Lichborne) is ready: a cast Fear would be wasted
@@ -437,7 +447,7 @@ namespace BrainImpl
                 if (o && IsHealerP(o))
                     melee = false;
         // LR2_PREPPET: Destruction with Improved Succubus - the Succubus in every team fight
-        if (r2pet && opponents.size() >= 2 && LockSuccBuild(bot))
+        if (r2pet && LockR2Row(bot, 64) && opponents.size() >= 2 && LockSuccBuild(bot))
             melee = true;
         // LR2_PREPPET: in the arena preparation the summon is a triggered one (the preparation is long enough for a real
         // summon, but the old AI's own summon and its movement there never let ours finish)
@@ -509,7 +519,7 @@ namespace BrainImpl
             for (Player* e : c.enemies)
                 if (IsHealerP(e))
                     melee = false;
-        if (LockR2(c, LR2_PREPPET) && !c.world && !bot->duel && LockSuccBuild(bot))
+        if (LockR2(c, LR2_PREPPET) && LockR2(c, 64) && !c.world && !bot->duel && LockSuccBuild(bot))
             melee = true;
         uint32 summon = AiFactory::GetPlayerSpecTab(bot) == 1 && bot->HasSpell(30146)
                             ? 30146u
@@ -908,14 +918,21 @@ namespace BrainImpl
                 float const de = Dist(bot, e);
                 uint32 const ua = Rank(c, L_UA);
                 auto safe = [&](uint32 ms) { return MageCastOk(c, ms) || LockKickFree(c) || !KickThreat(c, ms + 200); };
-                if (ua && !e->HasAura(ua, bot->GetGUID()) && de < 34.0f && Ready(c, ua) && safe(CastMsOf(c, L_UA)) &&
-                    Cast(c, e, L_UA, "unstable affliction (healer, before the fear)"))
+                // (R2i: the run of the kite is stopped first - a cast started on the move was cancelled at once: 16.6 UA
+                // started and 9.1 cancelled per match in the first run; and UA goes on it at most every 8 s)
+                bool const uaNow = ua && !e->HasAura(ua, bot->GetGUID()) && de < 34.0f && Ready(c, ua) && safe(CastMsOf(c, L_UA)) &&
+                                   c.now - lm.healUaMs > 8000;
+                bool const fearNow = de < fr && safe(CastMsOf(c, L_FEAR));
+                if ((uaNow || fearNow) && MovingNow(bot) && c.s->moving)
+                    StopMove(c);
+                if (uaNow && Cast(c, e, L_UA, "unstable affliction (healer, before the fear)"))
                 {
+                    lm.healUaMs = c.now;
                     lm.winTgt = e->GetGUID().GetRawValue();
                     lm.winCastMs = c.now;
                     return true;
                 }
-                if (de < fr && safe(CastMsOf(c, L_FEAR)) && Cast(c, e, L_FEAR, "fear healer"))
+                if (fearNow && Cast(c, e, L_FEAR, "fear healer"))
                 {
                     lm.fearMs = c.now;
                     lm.winTgt = e->GetGUID().GetRawValue();
@@ -1171,7 +1188,7 @@ namespace BrainImpl
                 mark();
                 return true;
             }
-            if (!HasOurCurse(c, t) && Cast(c, t, AffStealthClass(t) || !Rank(c, L_COEX) ? L_COA : L_COEX, "curse (cc window, dots first)"))
+            if (!HasOurCurse(c, t) && Cast(c, t, AffStealthClass(t) || !Rank(c, L_COEX) || (LockR2(c, LR2_NOEXH) && LockTeamFight(c)) ? L_COA : L_COEX, "curse (cc window, dots first)"))
             {
                 mark();
                 return true;
@@ -1233,7 +1250,7 @@ namespace BrainImpl
                 return true;
         }
         // a melee: the snare curse first (no damage), then distance while the fear lasts
-        if (melee && !HasOurCurse(c, t) && Rank(c, L_COEX) && !t->HasAura(A_HOF) &&
+        if (melee && !HasOurCurse(c, t) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(LockR2(c, LR2_NOEXH) && LockTeamFight(c)) &&
             Cast(c, t, L_COEX, "curse of exhaustion (fear window)"))
             return true;
         if (melee && !stay && d < 14.0f && w.endMs > 1000 && !Rooted(bot))
@@ -1440,9 +1457,13 @@ namespace BrainImpl
                     if (!dsi || Dist(bot, e) > dsi->GetMaxRange(false, bot) - 2.0f)
                         continue;
                     uint32 const dms = 1500;  // (a channel: the first tick is what a kick has to beat)
-                    if ((MageCastOk(c, dms) || LockKickFree(c) || !KickThreat(c, dms + 200)) &&
-                        Cast(c, e, L_DRAINMANA, "drain mana (enemy healer)"))
-                        return true;
+                    if (MageCastOk(c, dms) || LockKickFree(c) || !KickThreat(c, dms + 200))
+                    {
+                        if (MovingNow(bot) && c.s->moving)
+                            StopMove(c);
+                        if (Cast(c, e, L_DRAINMANA, "drain mana (enemy healer)"))
+                            return true;
+                    }
                 }
             // Drain Life: the filler under a melee (guides: preferred filler), else when hurt
             bool const wantDrain = hp < (sustain && m ? 90.0f : 70.0f) && (hp < 30.0f || corrOn);

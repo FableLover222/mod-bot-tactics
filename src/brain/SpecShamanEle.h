@@ -251,8 +251,8 @@ namespace BrainImpl
         if ((EleArena(c) & EA_LUST) && tgt && Dist(bot, tgt) < 30.0f && Los(bot, tgt) && (attacked || Hp(tgt) < 85.0f) && ShamLust(c))
             return true;
         // shaman.ele_arena EA_PURGE (nobody on us; the turret has its own copy): the absorb shield / heal buffs of the kill target
-        if ((EleArena(c) & EA_PURGE) && tgt && mana > 35.0f && c.now - sm.purgeMs > 4000 && !InBreakableCc(tgt) && !DamageImmune(tgt) &&
-            Dist(bot, tgt) < 30.0f && Los(bot, tgt) && (ElePurgeShield(tgt) || StealWorth(tgt)) && Cast(c, tgt, E_PURGE, "purge (arena)"))
+        if ((EleArena(c) & EA_PURGE) && tgt && mana > 35.0f && c.now - sm.purgeMs > 10000 && !InBreakableCc(tgt) && !DamageImmune(tgt) &&
+            Dist(bot, tgt) < 30.0f && Los(bot, tgt) && ElePurgeShield(tgt) && Cast(c, tgt, E_PURGE, "purge (arena)"))
         {
             sm.purgeMs = c.now;
             return true;
@@ -427,10 +427,11 @@ namespace BrainImpl
                 return true;
             }
             // EA_PURGE: the absorb shield / heal buffs of the enemy we are killing (Purge takes 2 magic effects)
-            if ((ea & EA_PURGE) && mana > 35.0f && c.now - sm.purgeMs > 4000)
+            // (R2i: an absorb shield only, at most every 10 s - 8.2 Purges per match took the place of the casts)
+            if ((ea & EA_PURGE) && mana > 35.0f && c.now - sm.purgeMs > 10000)
                 for (Player* e : c.enemies)
                     if ((e == tgt || e == m) && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
-                        (ElePurgeShield(e) || StealWorth(e)) && Cast(c, e, E_PURGE, "purge (arena)"))
+                        ElePurgeShield(e) && Cast(c, e, E_PURGE, "purge (arena)"))
                     {
                         sm.purgeMs = c.now;
                         return true;
@@ -439,7 +440,8 @@ namespace BrainImpl
         // (EA_STAND: the shocks share one cooldown - Frost Shock on the melee would take Flame Shock, and with it Lava Burst)
         if (!arena && canHit && !Slowed(m) && !m->HasAura(A_HOF) && !HasWard(m, M_FROSTWARD) && Cast(c, m, E_FROSTSHOCK, "frost shock (turret)"))
             return true;
-        if (!Slowed(m) && !m->HasAura(A_HOF) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
+        // (EA_STAND: nobody runs - no Earthbind; 4.6 per match)
+        if (!arena && !Slowed(m) && !m->HasAura(A_HOF) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
             return true;
         if (hp < 50.0f && c.now - sm.selfHealMs > 4000 && (hp < 35.0f || !KickThreat(c, CastMsOf(c, E_LHW) + 200)) &&
             Cast(c, bot, E_LHW, "lesser healing wave self (turret)"))

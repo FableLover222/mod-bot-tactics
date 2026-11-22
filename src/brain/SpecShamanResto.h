@@ -260,13 +260,15 @@ namespace BrainImpl
             }
         }
         // shaman.resto2 RS2_PURGE / RS2_HEX (see the enum)
-        if (RSham2(c, RS2_PURGE) && lh >= 55.0f && mana > 25.0f && c.now - sm.purgeMs > 2500)
+        // (R2i: only with nobody below 75%, an absorb shield only, at most every 6 s - the first run purged 7.2 times per
+        // match ahead of the heals and was dry at 60 s)
+        if (RSham2(c, RS2_PURGE) && lh >= 75.0f && mana > 30.0f && c.now - sm.purgeMs > 6000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
             Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
             for (Player* e : c.enemies)
                 if ((e == pv || e == kill) && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
-                    RShamPurgeWorth(e) && Cast(c, e, E_PURGE, "purge (kill target)"))
+                    ElePurgeShield(e) && Cast(c, e, E_PURGE, "purge (kill target)"))
                 {
                     sm.purgeMs = c.now;
                     return true;
