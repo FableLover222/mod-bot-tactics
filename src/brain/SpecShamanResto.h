@@ -36,6 +36,7 @@ namespace BrainImpl
     //   16        Earth Shield stays on the partner a melee is on (RShamEarthShield).
     //   32        Heroism / Bloodlust when the partner is on its target.
     //   64        Windfury + Strength of Earth totems next to a fighting melee partner.
+    //   128       RoleHealer.h: step into Wind Shear range (25 yd) and sight of the enemy healer, no pillar hiding from it.
     enum : uint32 { RS2_ECO = 1, RS2_PURGE = 2, RS2_HEX = 4 };
     bool RSham2(Ctx& c, uint32 bit)
     {
@@ -310,6 +311,12 @@ namespace BrainImpl
             return true;
         // RS_HEAL: Tidal Waves up (Riptide / Chain Heal just went out): the Healing Wave is a 2 s cast now and the big
         // heal, also with a melee on us as long as no kick reaches it
+        // shaman.resto2 RS2_ECO: Healing Wave is the main heal between 35% and 75% (twice a Lesser Healing Wave for 1.67x
+        // its mana; the old AI cast 9.3 Healing Waves and 2.1 Lesser Healing Waves per match and had 28% mana at 60 s, the
+        // brain 4.1 / 9.4 and 10%). Below 35% the fast heals.
+        if (RSham2(c, RS2_ECO) && lh < 75.0f && lh >= 35.0f && wantStill && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
+            Cast(c, low, E_HW, "healing wave (main heal)"))
+            return true;
         if (fixHeal && lh < 55.0f && bot->HasAura(E_TIDALWAVES) && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
             Cast(c, low, E_HW, "healing wave (tidal waves)"))
             return true;

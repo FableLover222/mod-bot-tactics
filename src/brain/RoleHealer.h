@@ -328,6 +328,8 @@ namespace BrainImpl
         // casts: no distance / peek / pillar walk, and under a melee it cannot outrun no pillar kite.
         bool const shamStill = bot->getClass() == CLASS_SHAMAN && !bot->duel && c.enemies.size() >= 2 && lh < 80.0f &&
                                (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 8u) != 0;
+        bool const shamShear = bot->getClass() == CLASS_SHAMAN && !bot->duel && c.enemies.size() >= 2 && !lastT &&
+                               (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 128u) != 0;
         switch (s.st)
         {
             case St::SelfSurvive:
@@ -418,8 +420,48 @@ namespace BrainImpl
                     MoveTo(c, bubbled->GetPositionX(), bubbled->GetPositionY(), bubbled->GetPositionZ(), "to mass dispel range");
                     break;
                 }
-                if (shamStill)
+                // shaman.resto2 bit 128 (Arena R2): Wind Shear reaches 25 yd. The old AI walks into its reach ("reach spell")
+                // and landed 10.7 Wind Shears per match on the enemy Disc (its Flash Heals 5.7 per match instead of 7.9); the
+                // brain stood where the fight was, 30+ yd from that healer or behind a pillar: 2.4. Nobody below 50% and Wind
+                // Shear (nearly) ready: step to a spot 20 yd from the enemy healer, in its sight, on our partner's side, still
+                // within 30 yd and sight of the partner.
+                if (shamShear && lh >= 50.0f)
                 {
+                    Player* eh = nullptr;
+                    for (Player* e : c.enemies)
+                        if (IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) && !DamageImmune(e))
+                            eh = e;
+                    uint32 const ws = Rank(c, 57994);
+                    if (eh && ws && bot->GetSpellCooldownDelay(ws) < 2000 && (Dist(bot, eh) > 23.0f || !Los(bot, eh)))
+                    {
+                        Unit* ref = partner && partner != bot ? static_cast<Unit*>(partner) : static_cast<Unit*>(bot);
+                        float base = std::atan2(ref->GetPositionY() - eh->GetPositionY(), ref->GetPositionX() - eh->GetPositionX());
+                        float bx = 0.0f, by = 0.0f, bz = 0.0f, bestWalk = 32.0f;
+                        for (float off : {0.0f, 0.4f, -0.4f, 0.8f, -0.8f, 1.2f, -1.2f})
+                        {
+                            float px = eh->GetPositionX() + 20.0f * std::cos(base + off);
+                            float py = eh->GetPositionY() + 20.0f * std::sin(base + off);
+                            float pz = bot->GetPositionZ();
+                            float walk = bot->GetDistance2d(px, py);
+                            if (walk >= bestWalk || !PointOk(bot, px, py, pz) || !LosFromPoint(eh, px, py, pz))
+                                continue;
+                            if (partner && partner != bot && (partner->GetDistance2d(px, py) > 30.0f || !LosFromPoint(partner, px, py, pz)))
+                                continue;
+                            bestWalk = walk;
+                            bx = px;
+                            by = py;
+                            bz = pz;
+                        }
+                        if (bestWalk < 32.0f && bestWalk > 1.5f)
+                        {
+                            MoveTo(c, bx, by, bz, "step to wind shear range");
+                            break;
+                        }
+                    }
+                }
+                if (shamStill || shamShear)
+                {
+                    // (bit 128: no pillar hiding from the enemy healer either - we want it in sight)
                     wantStill = true;
                     if (s.moving && MovingNow(bot))
                         StopMove(c);
