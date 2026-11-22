@@ -193,6 +193,9 @@ namespace BrainImpl
         uint32 noLosSince = 0;   // kill target out of LOS since (0 = in LOS)
         uint32 lastStanceMs = 0;
         uint32 armsReserveMs = 0;    // arms.ms_uptime: last ms a rage spender was skipped for Mortal Strike
+        ObjectGuid armsTwoH;         // arms.reflect: the two-hander we took off for one-hander + shield (empty = it is on)
+        uint32 armsShieldMs = 0;     // arms.reflect: last weapon swap (1.5 s weapon-change timer)
+        uint32 armsKitMs = 0;        // arms.reflect bit 2: last bag check for the one-hander + shield
         uint32 stanceFor = 0;        // warrior: spell the last stance swap was made for, until it goes out (StanceFor)
         uint32 stanceForUntil = 0;   // ... the stance is held for it until then
         uint32 swapBlockSpell = 0;   // ... a swap for this spell expired without the cast: no new swap for it until

@@ -47,9 +47,167 @@ namespace BrainImpl
         }
     }
 
+    // arms.reflect (R3) -------------------------------------------------------------------------------------------------
+    // Spell Reflection (23920: 15 rage, 10 s cooldown, off the global cooldown, battle / defensive stance) needs a shield.
+    // Retail 3.3.5 Arms carries a one-hander + shield and presses a macro: equip both, cast (Warcraft Tavern, Arms PvP
+    // rotation page, "Spell Reflect Macro"). Core rules (PlayerStorage.cpp): a weapon equipped in combat starts the 1.5 s
+    // global cooldown (spell 6119) and a 1.5 s weapon-change timer; the shield and the off-GCD Spell Reflection go out in
+    // the same tick. So one reflect costs two global cooldowns (in, back) and a few seconds of one-hand damage - it is
+    // spent on a CC cast at us, and on a nuke only while we cannot hit anyway (target out of reach) or are below 60%.
+    // Bit 1 = use it; bit 2 = put a one-hander + shield (51521 / 51533, the 264 PvP pieces) into the bags when they are
+    // missing (the bench clears spare gear; on live this belongs into the loadout).
+    bool ArmsShieldOn(Player* bot)
+    {
+        Item* oh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+        return oh && oh->GetTemplate()->InventoryType == INVTYPE_SHIELD;
+    }
+
+    // best usable piece in the bags: kind 0 = one-hand weapon, 1 = shield, 2 = two-hand weapon
+    Item* ArmsBagGear(Player* bot, int kind)
+    {
+        Item* best = nullptr;
+        auto consider = [&](Item* it)
+        {
+            if (!it)
+                return;
+            ItemTemplate const* p = it->GetTemplate();
+            bool ok = kind == 1 ? (p->Class == ITEM_CLASS_ARMOR && p->InventoryType == INVTYPE_SHIELD)
+                    : kind == 0 ? (p->Class == ITEM_CLASS_WEAPON && (p->InventoryType == INVTYPE_WEAPON || p->InventoryType == INVTYPE_WEAPONMAINHAND))
+                                : (p->Class == ITEM_CLASS_WEAPON && p->InventoryType == INVTYPE_2HWEAPON &&
+                                   p->SubClass != ITEM_SUBCLASS_WEAPON_FISHING_POLE);
+            if (!ok || it->IsBroken() || bot->CanUseItem(it) != EQUIP_ERR_OK)
+                return;
+            if (!best || p->ItemLevel > best->GetTemplate()->ItemLevel)
+                best = it;
+        };
+        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+            consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i));
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            if (Bag* bag = bot->GetBagByPos(b))
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    consider(bag->GetItemByPos(uint8(j)));
+        return best;
+    }
+
+    bool ArmsEquipShield(Ctx& c)
+    {
+        Player* bot = c.bot;
+        Item* mh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+        if (!mh || mh->GetTemplate()->InventoryType != INVTYPE_2HWEAPON)
+            return false;
+        Item* one = ArmsBagGear(bot, 0);
+        Item* sh = ArmsBagGear(bot, 1);
+        if (!one || !sh)
+            return false;
+        uint16 const mhPos = (uint16(INVENTORY_SLOT_BAG_0) << 8) | EQUIPMENT_SLOT_MAINHAND;
+        uint16 const ohPos = (uint16(INVENTORY_SLOT_BAG_0) << 8) | EQUIPMENT_SLOT_OFFHAND;
+        ObjectGuid const twoH = mh->GetGUID();
+        bot->SwapItem(one->GetPos(), mhPos);
+        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) != one)
+            return false;
+        c.s->armsTwoH = twoH;
+        c.s->armsShieldMs = c.now;
+        bot->SwapItem(sh->GetPos(), ohPos);
+        Act(c, "equip one-hander + shield");
+        return ArmsShieldOn(bot);
+    }
+
+    bool ArmsEquipTwoH(Ctx& c)
+    {
+        Player* bot = c.bot;
+        Item* two = bot->GetItemByGuid(c.s->armsTwoH);
+        if (two && two->IsEquipped())
+        {
+            c.s->armsTwoH.Clear();
+            return true;
+        }
+        if (!two)
+            two = ArmsBagGear(bot, 2);
+        if (!two)
+        {
+            c.s->armsTwoH.Clear();
+            return false;
+        }
+        if (Item* oh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
+        {
+            ItemPosCountVec dest;
+            if (bot->CanStoreItem(NULL_BAG, NULL_SLOT, dest, oh, false) != EQUIP_ERR_OK)
+                return false;
+            bot->RemoveItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
+            bot->StoreItem(dest, oh, true);
+        }
+        bot->SwapItem(two->GetPos(), (uint16(INVENTORY_SLOT_BAG_0) << 8) | EQUIPMENT_SLOT_MAINHAND);
+        if (bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) != two)
+            return false;
+        c.s->armsTwoH.Clear();
+        c.s->armsShieldMs = c.now;
+        Act(c, "equip two-hander");
+        return true;
+    }
+
+    void ArmsReflect(Ctx& c, Player* t)
+    {
+        uint32 const bits = uint32(Pm(c, PRM_ARMS_REFLECT));
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (!(bits & 1u) || s.tab != 0)
+            return;
+        uint32 const sr = Rank(c, 23920);
+        if (!sr)
+            return;
+        Item* mh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+        bool const twoHOn = mh && mh->GetTemplate()->InventoryType == INVTYPE_2HWEAPON;
+        bool const shieldOn = ArmsShieldOn(bot);
+        bool const up = bot->HasAura(sr);
+        bool const free = !bot->HasUnitState(UNIT_STATE_STUNNED) && !Casting(bot) && !bot->HasAura(A_BLADESTORM);
+        // the kit (bit 2), checked every 3 s
+        if ((bits & 2u) && bot->GetLevel() >= 80 && twoHOn && c.now - s.armsKitMs > 3000)
+        {
+            s.armsKitMs = c.now;
+            if (!ArmsBagGear(bot, 1))
+                bot->AddItem(51533, 1);
+            if (!ArmsBagGear(bot, 0))
+                bot->AddItem(51521, 1);
+        }
+        // back to the two-hander once the reflect is used up / over (always out of combat)
+        if (!twoHOn && s.armsTwoH)
+        {
+            if (free && c.now - s.armsShieldMs > 1600 && (!up || !bot->IsInCombat()))
+                ArmsEquipTwoH(c);
+            if (!shieldOn)
+                return;
+        }
+        if (up || !free || bot->HasSpellCooldown(sr) || bot->GetPower(POWER_RAGE) < 150 || (!shieldOn && !twoHOn) ||
+            (!shieldOn && c.now - s.armsShieldMs < 1600))
+            return;
+        for (Player* e : c.enemies)
+        {
+            Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            if (!sp || sp->getState() != SPELL_STATE_PREPARING || sp->m_targets.GetUnitTarget() != bot)
+                continue;
+            SpellInfo const* si = sp->GetSpellInfo();
+            // what the core reflects (Spell.cpp m_canReflect)
+            if (si->DmgClass != SPELL_DAMAGE_CLASS_MAGIC || si->HasAttribute(SPELL_ATTR0_IS_ABILITY) || si->HasAttribute(SPELL_ATTR1_NO_REFLECTION) ||
+                si->HasAttribute(SPELL_ATTR0_NO_IMMUNITIES) || si->IsPositive())
+                continue;
+            int32 const left = sp->GetCastTimeRemaining();
+            if (sp->GetCastTime() < 800 || left > 1000 || left < 100)
+                continue;
+            bool const cc = BtPvp::IsCcSpell(si);
+            bool const idle = !t || !bot->IsWithinMeleeRange(t) || Rooted(bot);
+            if (!cc && !idle && Hp(bot) >= 60.0f)
+                continue;
+            if (!shieldOn && !ArmsEquipShield(c))
+                return;
+            if (CastM(c, bot, 23920, cc ? "spell reflection (cc)" : "spell reflection"))
+                return;
+        }
+    }
+
     bool ArmsMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        ArmsReflect(c, t);
         if (Pm(c, PRM_ARMS_SHATTER_SWAP) >= 0.5f)
             ArmsShatterPrep(c);
         // a stance is always needed (prep may leave us in none / defensive): battle
