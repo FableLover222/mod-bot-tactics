@@ -23,6 +23,7 @@ void AddSC_bot_tactics_guild80();
 void AddSC_bot_tactics_pvpmirror();
 void AddSC_bot_tactics_selfenchant();
 void AddSC_bot_tactics_movetrace();
+void AddSC_bot_tactics_raid_ease();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -47,4 +48,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_pvpmirror();
     AddSC_bot_tactics_selfenchant();
     AddSC_bot_tactics_movetrace();
+    AddSC_bot_tactics_raid_ease();
 }
