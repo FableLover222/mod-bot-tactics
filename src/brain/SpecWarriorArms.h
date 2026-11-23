@@ -197,6 +197,10 @@ namespace BrainImpl
             bool const idle = !t || !bot->IsWithinMeleeRange(t) || Rooted(bot);
             if (!cc && !idle && Hp(bot) >= 60.0f)
                 continue;
+            // the stance first (battle / defensive): r3b replays had the shield put on in berserker stance with the swap
+            // still blocked - no reflect, two global cooldowns gone
+            if (!StanceFor(c, sr))
+                return;
             if (!shieldOn && !ArmsEquipShield(c))
                 return;
             if (CastM(c, bot, 23920, cc ? "spell reflection (cc)" : "spell reflection"))
