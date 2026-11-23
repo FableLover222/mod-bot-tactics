@@ -1528,3 +1528,16 @@ BotTactics.RaidEase.Enable = 0
 BotTactics.RaidEase.SpellDamagePct = 20
 BotTactics.RaidEase.BlockKillers = 1
 BotTactics.RaidEase.MalygosSkip = 1
+
+#    Lists (comma separated; leave out to use the built-in defaults, see src/RaidEase.cpp DEF_*):
+#    BotTactics.RaidEase.BlockSpells        creature spell ids blocked in raids (any difficulty variant)
+#    BotTactics.RaidEase.BlockSpellNames    creature spells blocked by exact name
+#    BotTactics.RaidEase.BlockAnyCaster     spell ids blocked from any caster in raids (player self-casts)
+#    BotTactics.RaidEase.ScaleAlwaysSpells  spell ids cut even when a player is the caster
+#    BotTactics.RaidEase.BossDieAt          "entry:pct[!]" boss dies at pct% (! = next-tick kill)
+#    BotTactics.RaidEase.ThaddiusPair       1 = Stalagg and Feugen die together
+#    BotTactics.RaidEase.GunshipSeconds     ICC Gunship Battle won after this many seconds (0 = off)
+#    BotTactics.RaidEase.ValithriaSeconds   ICC Valithria healed to full after this many seconds (0 = off)
+BotTactics.RaidEase.ThaddiusPair = 1
+BotTactics.RaidEase.GunshipSeconds = 50
+BotTactics.RaidEase.ValithriaSeconds = 20

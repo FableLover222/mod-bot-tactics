@@ -1,50 +1,157 @@
 /*
- * mod-bot-tactics - raid ease (owner request 2026-11-23): raid mechanics hit much softer, boss health and melee stay.
+ * mod-bot-tactics - raid ease (owner request 2026-11-23/24): every WotLK raid up to ICC winnable by a bot raid
+ * ("zerg with loot"); boss health and melee stay, the mechanics that kill a raid that does not play them are cut.
  *
- * The owner raids with bots; the bots do not play every mechanic and "the mechanics still kill me". Instead of
- * scripting every boss, raid creature spells are made survivable everywhere at once:
- *   - SpellDamagePct: spell and periodic damage a raid creature (not a player-controlled unit) does to a player or a
- *     player's pet is cut to this percent (clouds, eruptions, breaths, explosions, add auras). Melee and boss health
- *     are untouched.
- *   - BlockKillers: in raid maps a creature cannot start a spell that instantly kills (SPELL_EFFECT_INSTAKILL on a
- *     non-self target), charms / possesses (mind control) or is a "Berserk" hard enrage.
- *   - MalygosSkip: Malygos dies when he drops to 50% instead of starting phase 2 (hover discs, then the drake phase).
- *     The instance's DONE handling still summons Alexstrasza and the loot.
- * Config (mod_bot_tactics.conf): BotTactics.RaidEase.Enable, .SpellDamagePct, .BlockKillers, .MalygosSkip.
- * Reloadable with .reload config.
+ *   SpellDamagePct   spell and periodic damage a raid creature (not a player-controlled unit) does to a player or a
+ *                    player's pet is cut to this percent. A few player self-casts that are really boss mechanics
+ *                    (ScaleAlwaysSpells: Maexxna Web Wrap, Sindragosa Asphyxiation / Backlash) are cut too.
+ *   BlockKillers     in raid maps a creature cannot start a spell that instantly kills a player, charms / possesses
+ *                    (mind control) or is a "Berserk" hard enrage.
+ *   BlockSpells      creature spells blocked by id (any difficulty variant of the id), BlockSpellNames by exact name:
+ *                    mechanics that need a player action bots do not do (Four Horsemen marks damage, Sartharion's
+ *                    drake immunities, Twin's Pact, Ice Tomb, Unchained Magic, ...). Defaults below; config overrides.
+ *   BossDieAt        "entry:pct" - the boss dies when a hit takes it to pct% (vehicle / platform phases). A trailing
+ *                    '!' kills it on the next tick through Unit::Kill (bosses whose script refuses lethal damage);
+ *                    the player damage requirement is waived so the loot stays.
+ *   Thaddius pair    the hit that would kill Stalagg also kills Feugen and the other way round (no 5 s sync needed).
+ *   ICC              Gunship Battle: won after GunshipSeconds in progress (the enemy ship's death handler runs);
+ *                    Valithria: healed to full after ValithriaSeconds in progress (her script completes the fight).
+ * Config (mod_bot_tactics.conf, BotTactics.RaidEase.*). Reloadable with .reload config.
  */
 
 #include "Config.h"
 #include "Creature.h"
+#include "CreatureAI.h"
+#include "InstanceScript.h"
 #include "Log.h"
 #include "Map.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "Transport.h"
 #include "Unit.h"
+#include <mutex>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
+    struct DieAt
+    {
+        uint32 pct = 0;
+        bool deferred = false;
+    };
+
     struct RaidEaseConfig
     {
         bool enable = false;
         uint32 spellDamagePct = 100;
         bool blockKillers = false;
-        bool malygosSkip = false;
+        std::unordered_set<uint32> blockIds;       // spell ids
+        std::unordered_set<uint32> blockDiffIds;   // SpellDifficulty ids of the blocked spells (10/25 N/H variants)
+        std::unordered_set<std::string> blockNames;
+        std::unordered_set<uint32> blockAny;       // blocked from any caster
+        std::unordered_set<uint32> scaleAlways;
+        std::unordered_map<uint32, DieAt> dieAt;
+        bool thaddiusPair = false;
+        uint32 gunshipSeconds = 0;
+        uint32 valithriaSeconds = 0;
     };
     RaidEaseConfig g_Re;
+    // The difficulty variants are looked up on first use: the first config load runs before the spell data is loaded.
+    std::once_flag* g_diffOnce = new std::once_flag();
 
-    constexpr uint32 NPC_MALYGOS = 28859;
+    // Default lists (see the raid reviews in E:\WoW\build\RAID_EASE.md).
+    constexpr char const* DEF_BLOCK_IDS =
+        "28836,"                                            // Four Horsemen: Mark damage
+        "28798,54100,"                                      // Faerlina: Frenzy
+        "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
+        "58766,57835,57935,58835,"                          // Sartharion: drake / Shadron immunities, Twilight Torment
+        "65875,67303,67304,67305,65876,67306,67307,67308,"  // Twin Val'kyr: Twin's Pact
+        "26662,47008,64238,"                                // Berserk ids (also blocked by name)
+        "61968,"                                            // Hodir: Flash Freeze
+        "62692,"                                            // Vezax: Aura of Despair (raid mana regen)
+        "64166,"                                            // Yogg-Saron: Extinguish All Life (P1 timer)
+        "62393,62560,"                                      // Thorim: Lightning Destruction orb, Berserk Friends
+        "64473";                                            // Ignis: Strength of the Creator stacks
+    // Blocked whoever casts them (scripts make the player cast them on himself).
+    constexpr char const* DEF_BLOCK_ANY = "62188,64848";  // Hodir Biting Cold damage, Vezax Aura of Despair follow-up
+    constexpr char const* DEF_BLOCK_NAMES = "Ice Tomb,Frost Beacon,Unchained Magic";  // Sindragosa
+    constexpr char const* DEF_SCALE_ALWAYS = "28622,71665,69770,64125,64126,63803";  // Web Wrap, Asphyxiation,
+                                                                                     // Backlash, Squeeze, Brain Link
+    constexpr char const* DEF_DIE_AT = "28859:50,36597:72!,32871:40";  // Malygos, the Lich King, Algalon (special)
+
+    constexpr uint32 NPC_STALAGG = 15929, NPC_FEUGEN = 15930;
+    constexpr uint32 NPC_ALGALON = 32871;
+    constexpr uint32 MAP_ULDUAR = 603;
+    constexpr uint32 NPC_RAZORSCALE = 33186, NPC_SARA = 33134, NPC_YOGG_BRAIN = 33890;
+    constexpr uint32 ULDUAR_DATA_BRANN_EASY_MODE = 802;          // all four Leviathan towers down (no hard mode)
+    constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
+    constexpr uint32 RAZORSCALE_AURA_STUNNED = 62794;
+    constexpr uint32 MAP_ICC = 631;
+    constexpr uint32 ICC_STATE_GUNSHIP = 2, ICC_STATE_VALITHRIA = 10;
+    constexpr uint32 NPC_SKYBREAKER = 37540, NPC_ORGRIMS_HAMMER = 37215, NPC_VALITHRIA = 36789;
+    constexpr uint32 GO_SKYBREAKER_H = 201811, GO_ORGRIMS_HAMMER_A = 201581;  // the ENEMY ship transports
+
+    std::vector<std::string> Split(std::string const& s)
+    {
+        std::vector<std::string> out;
+        std::stringstream ss(s);
+        std::string item;
+        while (std::getline(ss, item, ','))
+        {
+            size_t a = item.find_first_not_of(" \t"), b = item.find_last_not_of(" \t");
+            if (a != std::string::npos)
+                out.push_back(item.substr(a, b - a + 1));
+        }
+        return out;
+    }
 
     void LoadRaidEaseConfig()
     {
-        g_Re.enable = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.Enable", false);
-        g_Re.spellDamagePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.SpellDamagePct", 20));
-        g_Re.blockKillers = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.BlockKillers", true);
-        g_Re.malygosSkip = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.MalygosSkip", true);
-        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} BlockKillers={} MalygosSkip={}",
-            g_Re.enable ? 1 : 0, g_Re.spellDamagePct, g_Re.blockKillers ? 1 : 0, g_Re.malygosSkip ? 1 : 0);
+        RaidEaseConfig c;
+        c.enable = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.Enable", false);
+        c.spellDamagePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.SpellDamagePct", 20));
+        c.blockKillers = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.BlockKillers", true);
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BlockSpells", DEF_BLOCK_IDS)))
+            if (uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10)))
+            {
+                c.blockIds.insert(id);
+            }
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BlockSpellNames", DEF_BLOCK_NAMES)))
+            c.blockNames.insert(s);
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BlockAnyCaster", DEF_BLOCK_ANY)))
+            if (uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10)))
+                c.blockAny.insert(id);
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.ScaleAlwaysSpells", DEF_SCALE_ALWAYS)))
+            if (uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10)))
+                c.scaleAlways.insert(id);
+        // BossDieAt; the old MalygosSkip = 0 drops Malygos from the list.
+        bool const malygos = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.MalygosSkip", true);
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BossDieAt", DEF_DIE_AT)))
+        {
+            size_t colon = s.find(':');
+            if (colon == std::string::npos)
+                continue;
+            uint32 entry = uint32(std::strtoul(s.substr(0, colon).c_str(), nullptr, 10));
+            DieAt d;
+            d.pct = std::min<uint32>(99, uint32(std::strtoul(s.substr(colon + 1).c_str(), nullptr, 10)));
+            d.deferred = s.back() == '!';
+            if (entry && d.pct && (malygos || entry != 28859))
+                c.dieAt[entry] = d;
+        }
+        c.thaddiusPair = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.ThaddiusPair", true);
+        c.gunshipSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.GunshipSeconds", 50);
+        c.valithriaSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.ValithriaSeconds", 20);
+        g_Re = std::move(c);
+        g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
+        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} BlockKillers={} blockIds={} blockNames={} "
+            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={}", g_Re.enable ? 1 : 0, g_Re.spellDamagePct,
+            g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
+            g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds);
     }
 
     bool InRaid(Unit const* u)
@@ -56,14 +163,16 @@ namespace
     // A player, or a unit a player controls (pet, guardian, charmed).
     bool IsPlayerSide(Unit const* u) { return u && (u->IsPlayer() || u->IsControlledByPlayer()); }
 
-    // Damage that comes from the raid's side: a creature not controlled by a player, or no caster any more
-    // (a periodic aura whose caster despawned, e.g. a cloud).
+    // Damage from the raid's side: a creature not controlled by a player, or no caster any more (a periodic aura
+    // whose caster despawned, e.g. a cloud).
     bool IsRaidSource(Unit const* attacker) { return !attacker || !IsPlayerSide(attacker); }
 
-    void Scale(Unit* target, Unit* attacker, uint32& damage)
+    void Scale(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo)
     {
-        if (!g_Re.enable || g_Re.spellDamagePct >= 100 || !damage || !IsPlayerSide(target) || !InRaid(target) ||
-            !IsRaidSource(attacker))
+        if (!g_Re.enable || g_Re.spellDamagePct >= 100 || !damage || !IsPlayerSide(target) || !InRaid(target))
+            return;
+        bool const always = spellInfo && g_Re.scaleAlways.count(spellInfo->Id);
+        if (!always && !IsRaidSource(attacker))
             return;
         damage = std::max<uint32>(1, damage * g_Re.spellDamagePct / 100);
     }
@@ -86,6 +195,47 @@ namespace
         char const* name = spellInfo->SpellName[0];
         return name && std::string_view(name) == "Berserk";
     }
+
+    bool IsListed(SpellInfo const* spellInfo)
+    {
+        std::call_once(*g_diffOnce, []()
+        {
+            for (uint32 id : g_Re.blockIds)
+                if (uint32 diff = sSpellMgr->GetSpellDifficultyId(id))
+                    g_Re.blockDiffIds.insert(diff);
+        });
+        if (g_Re.blockIds.count(spellInfo->Id))
+            return true;
+        if (uint32 diff = sSpellMgr->GetSpellDifficultyId(spellInfo->Id); diff && g_Re.blockDiffIds.count(diff))
+            return true;
+        char const* name = spellInfo->SpellName[0];
+        return name && g_Re.blockNames.count(name);
+    }
+
+    // per instance: when the watched encounter state was first seen IN_PROGRESS (ms), and whether it was handled
+    struct IccWatch
+    {
+        uint32 gunshipSince = 0, valithriaSince = 0;
+        bool gunshipDone = false, valithriaDone = false;
+        // Ulduar
+        bool leviathanEasy = false;
+        uint32 razorscaleAirMs = 0;
+        uint32 yoggBrainMs = 0;
+        bool yoggNudged = false;
+        uint32 tick = 0;
+    };
+    std::mutex g_killLock;
+    std::unordered_set<ObjectGuid> g_killPending;  // deferred BossDieAt kills scheduled, not run yet
+    std::mutex g_iccLock;
+    std::unordered_map<uint32, IccWatch> g_icc;  // instance id -> state
+
+    Player* AnyAlivePlayer(Map* map)
+    {
+        for (auto const& ref : map->GetPlayers())
+            if (Player* p = ref.GetSource(); p && p->IsAlive() && p->IsInWorld())
+                return p;
+        return nullptr;
+    }
 }
 
 class RaidEaseUnitScript : public UnitScript
@@ -93,30 +243,82 @@ class RaidEaseUnitScript : public UnitScript
 public:
     RaidEaseUnitScript() : UnitScript("bot_tactics_raid_ease_unit") {}
 
-    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* /*spellInfo*/) override
+    void ModifySpellDamageTaken(Unit* target, Unit* attacker, int32& damage, SpellInfo const* spellInfo) override
     {
         if (damage <= 0)
             return;
         uint32 d = uint32(damage);
-        Scale(target, attacker, d);
+        Scale(target, attacker, d, spellInfo);
         damage = int32(d);
     }
 
-    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* /*spellInfo*/) override
+    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo) override
     {
-        Scale(target, attacker, damage);
+        Scale(target, attacker, damage, spellInfo);
     }
 
-    // Runs before the boss AI's DamageTaken: the hit that takes Malygos to 50% kills him, so phase 2 never starts.
-    uint32 DealDamage(Unit* /*attacker*/, Unit* victim, uint32 damage, DamageEffectType /*damagetype*/) override
+    // Runs before the boss AI's DamageTaken.
+    uint32 DealDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType /*damagetype*/) override
     {
-        if (!g_Re.enable || !g_Re.malygosSkip || !victim || !victim->IsCreature() || victim->GetEntry() != NPC_MALYGOS)
+        if (!g_Re.enable || !victim || !victim->IsCreature() || !damage)
+            return damage;
+        uint32 const entry = victim->GetEntry();
+
+        // Thaddius: the lethal hit on one add also kills the other (both then take their normal feign-death route).
+        if (g_Re.thaddiusPair && (entry == NPC_STALAGG || entry == NPC_FEUGEN) && damage >= victim->GetHealth())
+        {
+            static thread_local bool inPair = false;
+            if (!inPair)
+                if (Creature* other = victim->FindNearestCreature(entry == NPC_STALAGG ? NPC_FEUGEN : NPC_STALAGG, 250.0f))
+                    if (other->IsAlive() && !other->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                    {
+                        inPair = true;
+                        Unit::DealDamage(attacker, other, other->GetHealth());
+                        inPair = false;
+                    }
+            return damage;
+        }
+
+        auto it = g_Re.dieAt.find(entry);
+        if (it == g_Re.dieAt.end())
             return damage;
         uint32 const health = victim->GetHealth();
-        uint32 const half = uint32(victim->CountPctFromMaxHealth(50));
-        if (health > damage && health - damage <= half)
-            return health;
-        return damage;
+        uint32 const at = uint32(victim->CountPctFromMaxHealth(int32(it->second.pct)));
+        if (health <= damage || health - damage > at)
+            return damage;
+        // Algalon only wins through his own script: a hit to 1% sets his phase two, the next one the "fight won" branch
+        // (a plain lethal hit would kill him without the outro, chest or DONE).
+        if (entry == NPC_ALGALON)
+            return health > uint32(victim->CountPctFromMaxHealth(1)) ? health - uint32(victim->CountPctFromMaxHealth(1)) : damage;
+        if (!it->second.deferred)
+            return health;  // lethal now
+
+        // The script refuses lethal damage (e.g. the Lich King clamps it): kill it on the next tick, the way its own
+        // death event does, with the player-damage requirement waived so the loot stays.
+        Creature* boss = victim->ToCreature();
+        ObjectGuid const guid = boss->GetGUID();
+        bool first = false;
+        {
+            std::lock_guard<std::mutex> lock(g_killLock);
+            first = g_killPending.insert(guid).second;
+        }
+        if (first && !boss->HasUnitState(UNIT_STATE_EVADE))
+        {
+            boss->m_Events.AddEventAtOffset([boss, guid]()
+            {
+                {
+                    std::lock_guard<std::mutex> lock(g_killLock);
+                    g_killPending.erase(guid);
+                }
+                if (!boss->IsAlive())
+                    return;
+                boss->LowerPlayerDamageReq(boss->GetMaxHealth());
+                Unit::Kill(boss, boss);
+            }, 1ms);
+            LOG_INFO("module", "[RaidEase] {} ({}) killed at {}% ({})", boss->GetName(), entry, it->second.pct,
+                guid.ToString());
+        }
+        return std::min(damage, health - 1);
     }
 };
 
@@ -127,16 +329,148 @@ public:
 
     bool CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEffect const* /*triggeredByAura*/) override
     {
-        if (!g_Re.enable || !g_Re.blockKillers || !spell)
+        if (!g_Re.enable || !spell)
             return true;
+        // Mechanics a script makes the player cast on himself (Hodir Biting Cold, ...): blocked from anyone in a raid.
+        if (g_Re.blockAny.count(spell->GetSpellInfo()->Id) && spell->GetCaster() && spell->GetCaster()->GetMap() &&
+            spell->GetCaster()->GetMap()->IsRaid())
+            return false;
         Unit* caster = spell->GetCaster() ? spell->GetCaster()->ToUnit() : nullptr;
         if (!caster || !caster->IsCreature() || IsPlayerSide(caster) || !InRaid(caster))
             return true;
-        if (!IsKiller(spell->GetSpellInfo(), targets ? targets->GetUnitTarget() : nullptr))
-            return true;
-        LOG_DEBUG("module", "[RaidEase] blocked {} ({}) from {}", spell->GetSpellInfo()->Id,
-            spell->GetSpellInfo()->SpellName[0], caster->GetName());
-        return false;
+        SpellInfo const* si = spell->GetSpellInfo();
+        bool const block = IsListed(si) || (g_Re.blockKillers && IsKiller(si, targets ? targets->GetUnitTarget() : nullptr));
+        if (block)
+            LOG_DEBUG("module", "[RaidEase] blocked {} ({}) from {}", si->Id, si->SpellName[0], caster->GetName());
+        return !block;
+    }
+};
+
+// ICC encounters bots cannot play at all: the Gunship Battle (cannons, boarding) and Valithria (heal her to full).
+class RaidEaseMapScript : public AllMapScript
+{
+public:
+    RaidEaseMapScript() : AllMapScript("bot_tactics_raid_ease_map", { ALLMAPHOOK_ON_MAP_UPDATE }) {}
+
+    // Ulduar: Leviathan without tower hard mode; Razorscale brought down (bots do not use the harpoons); Yogg-Saron's
+    // phase two (illusions, tentacles, Brain) skipped after a while. Called once a second.
+    static void UlduarUpdate(Map* map, InstanceScript* inst, IccWatch& w, uint32 elapsed)
+    {
+        if (!w.leviathanEasy)
+        {
+            w.leviathanEasy = true;
+            inst->SetData(ULDUAR_DATA_BRANN_EASY_MODE, 1);
+            LOG_INFO("module", "[RaidEase] Ulduar {}: Leviathan towers down (easy mode)", map->GetInstanceId());
+        }
+        Player* p = AnyAlivePlayer(map);
+        if (!p)
+            return;
+
+        // Razorscale hovers out of reach until harpooned: land her every 30 s while she flies in combat.
+        if (Creature* razor = p->FindNearestCreature(NPC_RAZORSCALE, 250.0f))
+        {
+            if (razor->IsInCombat() && razor->IsFlying() && !razor->HasAura(RAZORSCALE_AURA_STUNNED) && razor->IsAIEnabled)
+            {
+                w.razorscaleAirMs += elapsed;
+                if (w.razorscaleAirMs >= 30000)
+                {
+                    w.razorscaleAirMs = 0;
+                    razor->AI()->DoAction(RAZORSCALE_ACTION_GROUND);
+                    LOG_INFO("module", "[RaidEase] Ulduar {}: Razorscale grounded", map->GetInstanceId());
+                }
+            }
+            else
+                w.razorscaleAirMs = 0;
+        }
+
+        // Yogg-Saron phase two: once the Brain is up, 50 s later the "Brain damaged" action starts phase three.
+        if (Creature* brain = p->FindNearestCreature(NPC_YOGG_BRAIN, 400.0f))
+        {
+            w.yoggBrainMs += elapsed;
+            if (!w.yoggNudged && w.yoggBrainMs >= 50000)
+                if (Creature* sara = p->FindNearestCreature(NPC_SARA, 400.0f))
+                    if (sara->IsAIEnabled)
+                    {
+                        w.yoggNudged = true;
+                        sara->AI()->DoAction(YOGG_ACTION_BRAIN_DAMAGED);
+                        LOG_INFO("module", "[RaidEase] Ulduar {}: Yogg-Saron phase two skipped", map->GetInstanceId());
+                    }
+            (void)brain;
+        }
+        else
+        {
+            w.yoggBrainMs = 0;
+            w.yoggNudged = false;
+        }
+    }
+
+    void OnMapUpdate(Map* map, uint32 diff) override
+    {
+        if (!g_Re.enable || !map || (map->GetId() != MAP_ICC && map->GetId() != MAP_ULDUAR))
+            return;
+        InstanceMap* im = map->ToInstanceMap();
+        InstanceScript* inst = im ? im->GetInstanceScript() : nullptr;
+        if (!inst)
+            return;
+
+        std::lock_guard<std::mutex> lock(g_iccLock);
+        IccWatch& w = g_icc[map->GetInstanceId()];
+        w.tick += diff;
+        if (w.tick < 1000)
+            return;
+        uint32 const elapsed = w.tick;
+        w.tick = 0;
+
+        if (map->GetId() == MAP_ULDUAR)
+        {
+            UlduarUpdate(map, inst, w, elapsed);
+            return;
+        }
+
+        // Gunship Battle
+        if (g_Re.gunshipSeconds && inst->GetBossState(ICC_STATE_GUNSHIP) == IN_PROGRESS && !w.gunshipDone)
+        {
+            w.gunshipSince += elapsed;
+            if (w.gunshipSince >= g_Re.gunshipSeconds * 1000)
+                if (Player* p = AnyAlivePlayer(map))
+                    for (uint32 shipEntry : { NPC_SKYBREAKER, NPC_ORGRIMS_HAMMER })
+                        if (Creature* ship = p->FindNearestCreature(shipEntry, 1000.0f))
+                            if (ship->GetTransport() && (ship->GetTransport()->GetEntry() == GO_SKYBREAKER_H ||
+                                                         ship->GetTransport()->GetEntry() == GO_ORGRIMS_HAMMER_A) &&
+                                ship->IsAIEnabled)
+                            {
+                                w.gunshipDone = true;
+                                LOG_INFO("module", "[RaidEase] ICC {}: Gunship Battle won after {} s", map->GetInstanceId(),
+                                    w.gunshipSince / 1000);
+                                ship->AI()->JustDied(nullptr);
+                                break;
+                            }
+        }
+        else if (inst->GetBossState(ICC_STATE_GUNSHIP) != IN_PROGRESS)
+        {
+            w.gunshipSince = 0;
+            w.gunshipDone = false;
+        }
+
+        // Valithria Dreamwalker
+        if (g_Re.valithriaSeconds && inst->GetBossState(ICC_STATE_VALITHRIA) == IN_PROGRESS && !w.valithriaDone)
+        {
+            w.valithriaSince += elapsed;
+            if (w.valithriaSince >= g_Re.valithriaSeconds * 1000)
+                if (Player* p = AnyAlivePlayer(map))
+                    if (Creature* val = p->FindNearestCreature(NPC_VALITHRIA, 300.0f))
+                    {
+                        w.valithriaDone = true;
+                        LOG_INFO("module", "[RaidEase] ICC {}: Valithria healed to full after {} s", map->GetInstanceId(),
+                            w.valithriaSince / 1000);
+                        Unit::DealHeal(p, val, val->GetMaxHealth());
+                    }
+        }
+        else if (inst->GetBossState(ICC_STATE_VALITHRIA) != IN_PROGRESS)
+        {
+            w.valithriaSince = 0;
+            w.valithriaDone = false;
+        }
     }
 };
 
@@ -152,5 +486,6 @@ void AddSC_bot_tactics_raid_ease()
 {
     new RaidEaseUnitScript();
     new RaidEaseSpellScript();
+    new RaidEaseMapScript();
     new RaidEaseWorldScript();
 }
