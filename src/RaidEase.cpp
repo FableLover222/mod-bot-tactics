@@ -86,12 +86,12 @@ namespace
 
     constexpr uint32 NPC_STALAGG = 15929, NPC_FEUGEN = 15930;
     constexpr uint32 NPC_ALGALON = 32871;
-    constexpr uint32 MAP_ULDUAR = 603;
+    constexpr uint32 RE_MAP_ULDUAR = 603;
     constexpr uint32 NPC_RAZORSCALE = 33186, NPC_SARA = 33134, NPC_YOGG_BRAIN = 33890;
     constexpr uint32 ULDUAR_DATA_BRANN_EASY_MODE = 802;          // all four Leviathan towers down (no hard mode)
     constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
     constexpr uint32 RAZORSCALE_AURA_STUNNED = 62794;
-    constexpr uint32 MAP_ICC = 631;
+    constexpr uint32 RE_MAP_ICC = 631;
     constexpr uint32 ICC_STATE_GUNSHIP = 2, ICC_STATE_VALITHRIA = 10;
     constexpr uint32 NPC_SKYBREAKER = 37540, NPC_ORGRIMS_HAMMER = 37215, NPC_VALITHRIA = 36789;
     constexpr uint32 GO_SKYBREAKER_H = 201811, GO_ORGRIMS_HAMMER_A = 201581;  // the ENEMY ship transports
@@ -406,7 +406,7 @@ public:
 
     void OnMapUpdate(Map* map, uint32 diff) override
     {
-        if (!g_Re.enable || !map || (map->GetId() != MAP_ICC && map->GetId() != MAP_ULDUAR))
+        if (!g_Re.enable || !map || (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR))
             return;
         InstanceMap* im = map->ToInstanceMap();
         InstanceScript* inst = im ? im->GetInstanceScript() : nullptr;
@@ -421,7 +421,7 @@ public:
         uint32 const elapsed = w.tick;
         w.tick = 0;
 
-        if (map->GetId() == MAP_ULDUAR)
+        if (map->GetId() == RE_MAP_ULDUAR)
         {
             UlduarUpdate(map, inst, w, elapsed);
             return;

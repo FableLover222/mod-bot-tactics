@@ -299,6 +299,11 @@
     X(TEAM_BURST_HOLD,          "team.burst_hold",              0,   0, 100)   /* arena R1d, melee (RoleMelee.h): the kit's burst cooldowns wait while the enemy healer is free and above this mana % (0 = off; before: on contact, Bladestorm 11 s into the fight) */ \
     X(TEAM_BURST_HOLD_HP,       "team.burst_hold_hp",          30,   0, 100)   /* ... released when the kill target is below this */ \
     X(TEAM_BURST_HOLD_S,        "team.burst_hold_s",           80,   0, 600)   /* ... or this many seconds after the first melee contact */ \
+    X(TEAM_LEASH,               "team.leash",                   0,   0, 1)     /* arena cohesion (Cohesion.h): a DPS bot (brain or old AI) with a living healer walks back when it is beyond team.leash_yd from the healer (or out of its sight beyond 20 yd) - unless its victim is below 25% or the healer has been in hard CC for > 4 s */ \
+    X(TEAM_LEASH_YD,            "team.leash_yd",               36,  20, 60)    /* ... leash length */ \
+    X(TEAM_LEASH_STOP_YD,       "team.leash_stop_yd",          28,  10, 50)    /* ... the walk back ends inside this with sight of the healer */ \
+    X(TEAM_HEALER_RANGE,        "team.healer_range",            0,   0, 1)     /* arena cohesion: a healer (any spec, brain or old AI) walks to its most hurt teammate when that one is beyond team.healer_yd or out of sight beyond 18 yd (not while a melee is on it / casting / another ally in reach is below 55%) */ \
+    X(TEAM_HEALER_YD,           "team.healer_yd",              38,  20, 60)    /* ... */ \
     X(HPAL_HL_HP,               "hpal.hl_hp",                  70,   0, 101)   /* hpal.cds bit 8: Holy Light instead of Flash of Light for an ally below this HP % */ \
     X(HPAL_HL_MANA,             "hpal.hl_mana",                25,   0, 100)   /* ... while our mana is above this % */ \
     X(HPAL_CDS,                 "hpal.cds",                     0,   0, 15)     /* arena R1e, Holy paladin bits (owner's guide): 1 Divine Sacrifice while the partner is attacked below 60% (85% under a burst cooldown), 2 Righteous Fury kept up (Improved Righteous Fury), 4 Avenging Wrath as a healing cooldown once Divine Shield is used up, 8 Holy Light instead of Flash of Light for an ally below 70% while mana is above 25% */

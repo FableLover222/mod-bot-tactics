@@ -213,6 +213,13 @@ namespace BrainImpl
         uint32 discMs[3] = {0, 0, 0}; // core.shared_cd_fix: our last Recklessness / Retaliation / Shield Wall
         uint32 kickTradeUntil = 0;   // ... casts are not held / cancelled for a kick until then
         uint32 lastPeelMs = 0;
+        // team.leash / team.healer_range (Cohesion.h)
+        bool cohWalk = false;          // walking back to the healer / to the hurt teammate
+        uint32 cohWalkStart = 0;       // ... since
+        uint32 cohBlockUntil = 0;      // gave up (no progress): no new walk before
+        uint32 cohHealerCcSince = 0;   // our healer has been in hard CC since (0 = free)
+        uint32 cohAccum = 0;           // old-AI path: ms since the last check
+        uint32 cohInst = 0;            // arena instance the fields above belong to
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;
         uint32 lastBreakMs = 0;      // Disc R3: last PvP trinket / Every Man for Himself use

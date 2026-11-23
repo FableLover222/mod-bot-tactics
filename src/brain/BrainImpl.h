@@ -25,6 +25,7 @@
 #include "brain/RoleHealer.h"
 #include "brain/RoleMelee.h"
 #include "brain/Professions.h"
+#include "brain/Cohesion.h"
 #include "brain/SpecHunterMM.h"
 #include "brain/SpecPriestDisc.h"
 #include "brain/SpecWarriorArms.h"
@@ -403,7 +404,16 @@ namespace BrainImpl
         return nullptr;
     }
 
+    bool HookInner(Player* bot, PlayerbotAI* ai, uint32 elapsed);
+
     bool Hook(Player* bot, PlayerbotAI* ai, uint32 elapsed)
+    {
+        if (HookInner(bot, ai, elapsed))
+            return true;
+        return CohesionOld(bot, ai, elapsed);
+    }
+
+    bool HookInner(Player* bot, PlayerbotAI* ai, uint32 elapsed)
     {
         Battleground* bg = bot->GetBattleground();
         Where where = Where::Arena;
@@ -857,6 +867,10 @@ namespace BrainImpl
 
         // professions (core.prof_use): glove / boot / belt use effects, bomb stun, Lifeblood (brain/Professions.h)
         if (ProfTick(c))
+            return true;
+
+        // team.leash / team.healer_range (Cohesion.h)
+        if (where == Where::Arena && CohesionStep(c))
             return true;
 
         switch (def->role)
