@@ -170,8 +170,8 @@ namespace BrainImpl
                     AR_SWAP = 256, AR_SHOUT = 512 };
     inline bool ArmsR3(Ctx& c, uint32 bit)
     {
-        // (only while our target is a non-melee: armsVsCaster is set every tick in ArmsMaintain. Against Ret / Unholy DK
-        // three r3 bundles won 42 of 320 duels where core.forced_move alone won 48 of 184 - no bit could be named, so
+        // (only while our target is a non-melee: armsVsCaster is set every tick in ArmsMaintain. Against Ret / Unholy DK the
+        // bits brought nothing - r3 = 127: 10 of 43 and 10 of 46 duels, core.forced_move alone 25 of 92 and 23 of 92 - so
         // against a melee target the rules stay exactly as they were.)
         return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && c.s->armsVsCaster && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
     }
@@ -847,10 +847,9 @@ namespace BrainImpl
         }
         // arms.caster_lock bit 2: Piercing Howl (10 yd, no stance, cannot be dodged / parried) on an unsnared target that
         // is just out of reach - the 5-10 yd dead zone where Hamstring does not reach (R1: 20% of a Frost mage duel)
-        // (arms.r3 AR_OPEN: not in the Charge / Intercept flight, right after it, or on a stunned / melee target - r3c
+        // (R3, with the bit: not in the Charge / Intercept flight, right after it, or on a stunned / melee target - r3c
         // replays: Charge 3.3 s, Howl 3.8 s on the charge-stunned paladin, first Mortal Strike 5.4 s)
-        bool const howlHold = ArmsR3(c, AR_OPEN) && (IsMeleeP(tgt) || ForcedMove(c) || c.now - s.lastGapMs < 1500 ||
-                                                    tgt->HasAuraType(SPELL_AURA_MOD_STUN));
+        bool const howlHold = IsMeleeP(tgt) || ForcedMove(c) || c.now - s.lastGapMs < 1500 || tgt->HasAuraType(SPELL_AURA_MOD_STUN);
         if (k.slowAoe == W_HOWL && !howlHold && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 2u) && !inMelee && d <= 9.0f && !Slowed(tgt) &&
             !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) && !DamageImmune(tgt) && !InBreakableCc(tgt) && Los(bot, tgt) &&
             !OurCcNear(c, 12.0f) && !SnareImmune(c, tgt, W_HOWL) && CastM(c, bot, W_HOWL, "piercing howl (kiter)"))
