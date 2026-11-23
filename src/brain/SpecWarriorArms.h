@@ -226,6 +226,7 @@ namespace BrainImpl
     bool ArmsMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
+        c.s->armsVsCaster = t ? !IsMeleeP(t) : (c.enemies.size() == 1 && !IsMeleeP(c.enemies[0]));
         ArmsReflect(c, t);
         if (Pm(c, PRM_ARMS_SHATTER_SWAP) >= 0.5f)
             ArmsShatterPrep(c);

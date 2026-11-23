@@ -197,6 +197,7 @@ namespace BrainImpl
         uint32 armsReserveMs = 0;    // arms.ms_uptime: last ms a rage spender was skipped for Mortal Strike
         ObjectGuid armsTwoH;         // arms.reflect: the two-hander we took off for one-hander + shield (empty = it is on)
         uint32 armsTwoHEntry = 0;    // arms.reflect: item entry of the two-hander last seen in the main hand
+        bool armsVsCaster = false;   // arms.r3: our target is a non-melee (the r3 rules act only then)
         uint32 armsShieldMs = 0;     // arms.reflect: last weapon swap (1.5 s weapon-change timer)
         uint32 armsKitMs = 0;        // arms.reflect bit 2: last bag check for the one-hander + shield
         uint32 stanceFor = 0;        // warrior: spell the last stance swap was made for, until it goes out (StanceFor)

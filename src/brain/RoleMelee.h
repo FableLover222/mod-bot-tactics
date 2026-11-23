@@ -170,7 +170,10 @@ namespace BrainImpl
                     AR_SWAP = 256, AR_SHOUT = 512 };
     inline bool ArmsR3(Ctx& c, uint32 bit)
     {
-        return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
+        // (only while our target is a non-melee: armsVsCaster is set every tick in ArmsMaintain. Against Ret / Unholy DK
+        // three r3 bundles won 42 of 320 duels where core.forced_move alone won 48 of 184 - no bit could be named, so
+        // against a melee target the rules stay exactly as they were.)
+        return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && c.s->armsVsCaster && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
     }
 
     // AR_BURST: a damage reduction on u that outlasts most of a Bladestorm / the Recklessness charges
