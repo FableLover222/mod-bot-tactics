@@ -236,7 +236,10 @@ namespace BrainImpl
         // arms.r3 AR_SWAP: no swap for a spell that the running global cooldown still blocks. The swap came up to 1.5 s
         // before the cast could (berserker for Recklessness right after a Mortal Strike / Shattering Throw); when the
         // reason was gone by then the cast never came and the rage above 25 was lost for nothing (72 -> 25, twice).
-        if (ArmsR3(c, AR_SWAP) && si->StartRecoveryTime && c.bot->GetGlobalCooldownMgr().HasGlobalCooldown(si))
+        // (only out of battle stance: the way back for Overpower / Rend must not wait - r3c cells vs Disc with the first
+        // version: Mortal Strike took every free global cooldown in berserker stance, 14.4 s there instead of 10.2,
+        // Overpower on a cast 3.0 instead of 4.5 per duel, 1 of 24 won instead of 5)
+        if (ArmsR3(c, AR_SWAP) && form == FORM_BATTLESTANCE && si->StartRecoveryTime && c.bot->GetGlobalCooldownMgr().HasGlobalCooldown(si))
             return false;
         // the stance is held for the spell of the last swap (an interrupt may still take it), and no swap for a spell
         // whose last swap was wasted
