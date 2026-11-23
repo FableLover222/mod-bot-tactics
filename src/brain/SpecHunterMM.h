@@ -240,6 +240,29 @@ namespace BrainImpl
                     return true;
                 }
             }
+        // hunter.r3 H3_TRAP: the lone caster - Viper Sting into our trap, Freezing Arrow on it when it stands still
+        if (HunterR3(c, H3_TRAP) && c.enemies.size() == 1 && !IsMeleeP(c.enemies[0]) && !Casting(bot))
+        {
+            Player* e = c.enemies[0];
+            float const de = Dist(bot, e);
+            if (InBreakableCc(e))
+            {
+                uint32 const vs = Rank(c, H_VIPERSTING);
+                if (vs && !e->HasAura(vs, bot->GetGUID()) && e->GetMaxPower(POWER_MANA) > 0 &&
+                    e->GetPower(POWER_MANA) * 100 / e->GetMaxPower(POWER_MANA) > 8 && mana > 8.0f && de < 34.0f && Los(bot, e) &&
+                    Cast(c, e, H_VIPERSTING, "viper sting (into our trap)"))
+                    return true;
+            }
+            else if (!Controlled(e) && !e->isMoving() && !DamageImmune(e) && !FearImmune(e) && Hp(e) > 45.0f && de > 8.0f && de < 38.0f &&
+                     Los(bot, e) && !OwnDotOn(c, e) && Ready(c, Rank(c, H_FREEZEARROW)) &&
+                     BtPvp::DrAllows(e, Rank(c, H_FREEZEARROW)) && CastAt(c, e, H_FREEZEARROW, "freezing arrow (caster)"))
+            {
+                if (Pet* pet = bot->GetPet())
+                    if (pet->IsAlive() && pet->GetVictim() == e)
+                        PetAttack(c, nullptr);
+                return true;
+            }
+        }
         // hunter.r3 H3_SCREAM: a priest with Psychic Scream ready walks into its 8 yd - Scatter Shot, else Disengage
         if (HunterR3(c, H3_SCREAM) && !onMe && !Casting(bot))
             for (Player* e : c.enemies)

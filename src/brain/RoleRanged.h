@@ -73,7 +73,10 @@ namespace BrainImpl
     //   H3_MANA   a healer is the target: Aspect of the Viper from 30% mana (was 12%: below 30% for 10 of 44 s), Dragonhawk
     //             back at 60%.
     //   H3_SCREAM a priest with Psychic Scream ready comes within 12 yd: Scatter Shot it, else Disengage.
-    enum : uint32 { H3_RANGE = 1, H3_FEIGN = 2, H3_PS = 4, H3_MANA = 8, H3_SCREAM = 16 };
+    //   H3_TRAP   1v1 vs a caster / healer: Freezing Arrow on it whenever it stands still, has none of our damage over
+    //             time (Viper Sting is the sting: hunter.r1 bit 1) and is not in reach of a kill; Viper Sting goes into
+    //             the trap (no damage, the drain runs on). Base: 0 Freezing Arrows and 0 Scatter Shots per Disc duel.
+    enum : uint32 { H3_RANGE = 1, H3_FEIGN = 2, H3_PS = 4, H3_MANA = 8, H3_SCREAM = 16, H3_TRAP = 32 };
     inline bool HunterR3(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_R3)) & bit) != 0;
@@ -609,6 +612,19 @@ namespace BrainImpl
                     return;
                 }
             }
+            // hunter.r3 H3_RANGE: our trap on a caster that reaches 30 yd - the free moment to step out of its reach
+            if (HunterR3(c, H3_RANGE) && c.enemies.size() == 1 && !casting && !Rooted(bot))
+            {
+                CcWin w;
+                float x, y, z;
+                if (OurCcWindow(c, w) && !IsMeleeP(w.t) && w.endMs > 1200 && HunterShotRange(c) - HunterEnemyReach(w.t) >= 8.0f &&
+                    Dist(bot, w.t) < HunterShotRange(c) - 4.0f && AwayPoint(c, w.t, 8.0f, nullptr, x, y, z))
+                {
+                    PetAttack(c, nullptr);
+                    MoveTo(c, x, y, z, "cc window: out of its reach");
+                    return;
+                }
+            }
             // our own CC on the enemy: bandage / heal / rebuff / distance instead of standing (CcWindow.h)
             if (CcWindowTick(c, false))
             {
@@ -656,10 +672,24 @@ namespace BrainImpl
                 farR = myR - 2.5f;
                 s.shotFar = myR - 1.5f;
                 float const d0 = Dist(bot, tgt);
+                // (r3a cells: a priest that follows keeps us inside its reach for good - 106 "outrange" moves and 0.8
+                // Auto Shots per duel, 13k damage instead of 38k. So one try of 3 s; when the target is still in reach
+                // after it, it is chasing: stand and fight, next try 12 s later.)
                 if (d0 < reach + 1.5f)
-                    s.rangeRun = true;
+                {
+                    if (!s.rangeRun && c.now - s.rangeRunEndMs > 12000)
+                    {
+                        s.rangeRun = true;
+                        s.rangeRunStartMs = c.now;
+                    }
+                }
                 else if (d0 >= std::min(reach + 5.0f, farR - 1.0f))
                     s.rangeRun = false;
+                if (s.rangeRun && c.now - s.rangeRunStartMs > 3000)
+                {
+                    s.rangeRun = false;
+                    s.rangeRunEndMs = c.now;
+                }
                 if (s.rangeRun && !Rooted(bot))
                 {
                     // (as in the kite: an armed Auto Shot keeps us turned to the target on the run)

@@ -185,6 +185,8 @@ namespace BrainImpl
         uint64 bgFocusLogged = 0;  // BG R1: the objective target last logged ("bg: focus ...")
         bool kiteRun = false;    // hunter.fable_variant HF_STAND: run phase of the kite cycle (gap not open yet)
         bool rangeRun = false;   // hunter.r3 H3_RANGE: stepping out of a 30 yd caster's reach
+        uint32 rangeRunStartMs = 0;  // ... since
+        uint32 rangeRunEndMs = 0;    // ... last try that did not get us out (the target follows): no new try for 12 s
         float shotFar = 0.0f;    // hunter.r3 H3_RANGE: Auto Shot is armed up to this distance (0 = 34 yd)
         bool viperLow = false;   // hunter.r3 H3_MANA: Aspect of the Viper phase (30% .. 60% mana)
         // melee
