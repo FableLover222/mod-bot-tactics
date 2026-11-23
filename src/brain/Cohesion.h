@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - PvP brain: arena team cohesion (team.leash, team.healer_range).
  *
- * Owner 2026-11-24: a Sapped enemy's teammate runs too far away to kill, and the healer cannot heal its companion.
+ * Owner 2026-11-24: a Sapped enemy's teammate runs too farYd away to kill, and the healer cannot heal its companion.
  * Replays (parena_20261124_*): an enemy DPS was > 40 yd from its own healer in 59% of the samples of a Holy paladin
  * team, 40% of a Resto shaman team, 0-2% with Disc (RoleHealer.h walks to its partner). Neither the DPS roles (chase /
  * approach regardless of the healer) nor the old playerbots healer AI have a partner range rule.
@@ -38,7 +38,7 @@ namespace BrainImpl
         bool const amHealer = IsHealerP(bot);
 
         Player* goal = nullptr;  // whom we walk to
-        float far = 0.0f, stop = 0.0f, noLosFrom = 0.0f;
+        float farYd = 0.0f, stop = 0.0f, noLosFrom = 0.0f;
         if (amHealer)
         {
             if (!hrange || c.allies.size() < 2)
@@ -58,8 +58,8 @@ namespace BrainImpl
                 }
             }
             goal = worst;
-            far = Pm(c, PRM_TEAM_HEALER_YD);
-            stop = std::min(28.0f, far - 6.0f);
+            farYd = Pm(c, PRM_TEAM_HEALER_YD);
+            stop = std::min(28.0f, farYd - 6.0f);
             noLosFrom = 18.0f;
             // a melee player on us: the role layer's kite wins
             for (Unit* at : bot->getAttackers())
@@ -111,8 +111,8 @@ namespace BrainImpl
                     return false;
                 }
             goal = h;
-            far = Pm(c, PRM_TEAM_LEASH_YD);
-            stop = std::min(Pm(c, PRM_TEAM_LEASH_STOP_YD), far - 4.0f);
+            farYd = Pm(c, PRM_TEAM_LEASH_YD);
+            stop = std::min(Pm(c, PRM_TEAM_LEASH_STOP_YD), farYd - 4.0f);
             noLosFrom = 20.0f;
         }
         if (!goal || goal == bot || !goal->IsInWorld() || goal->GetMap() != bot->GetMap())
@@ -139,7 +139,7 @@ namespace BrainImpl
         {
             if (int32(s.cohBlockUntil - c.now) > 0)
                 return false;
-            if (!(d > far || (d > noLosFrom && !los)))
+            if (!(d > farYd || (d > noLosFrom && !los)))
                 return false;
             // a cast in progress is not broken for a walk (an instant caster re-checks next tick)
             if (CohCasting(bot))
