@@ -256,7 +256,7 @@ namespace BrainImpl
         uint32 shout = Rank(c, W_BATTLESHOUT);
         // (R3: a hold of Battle Shout / Retaliation until after the first Mortal Strike was tried as arms.r3 bit 128 and
         // taken out again - the freed global cooldown went to Hamstring / Piercing Howl on the stunned target, the shout
-        // came 5 s later instead: r3c cells with it 6 of 47 vs an Unholy DK and 2 of 47 vs Disc, without it 10 of 46
+        // came 5 s later instead: r3c cells with it 6 of 47 vs an Unholy DK and 2 of 44 vs Disc, without it 10 of 46
         // and 10 of 46. The shout before contact overlaps the Charge / Intercept flight and is needed anyway.)
         if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
