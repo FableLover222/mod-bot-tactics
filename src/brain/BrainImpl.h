@@ -433,6 +433,9 @@ namespace BrainImpl
             // battleground preparation: buff the group (PrebuffTeam.h)
             if (bg && bg->GetStatus() == STATUS_WAIT_JOIN && PrebuffTeam(bot, ai, bg))
                 return true;
+            // druid.forms bit 1: back into the form before the fight (out of combat the brain is off in a BG)
+            if (bg && bot->getClass() == CLASS_DRUID && bg->GetStatus() == STATUS_IN_PROGRESS && DruidBgForm(bot, bg))
+                return true;
             // cheap exits first: this runs for every bot on every AI update
             if (!g_duelOn.load(std::memory_order_relaxed) && !g_worldOn.load(std::memory_order_relaxed) &&
                 !g_bgOn.load(std::memory_order_relaxed) && !g_anyOverride.load(std::memory_order_relaxed))

@@ -137,14 +137,36 @@ namespace BrainImpl
                 }
                 if (PreAura(c, 1126, "prebuff mark of the wild"))
                     return true;
+                // (the self casts of this class log like PbCast does: the PREBUFF lines had no form / Prowl entries)
+                auto selfCast = [&](uint32 first, char const* what)
+                {
+                    if (!Cast(c, bot, first, what))
+                        return false;
+                    LOG_INFO("module", "PREBUFF {} -> {}: {} ({})", bot->GetName(), bot->GetName(), what, Rank(c, first));
+                    return true;
+                };
+                // arena / BG preparation: a Feral druid goes Cat Form (+ Prowl in the arena: in a BG the run to the fight
+                // would be slowed) before the gates, a Restoration druid in the arena the same with druid.forms bit 2 (Tree
+                // of Life comes once healing starts). Thorns first: the playerbots buff strategy would shift us out for it.
+                Battleground* pbg = prep ? bot->GetBattleground() : nullptr;
+                bool const arena = pbg && pbg->isArena();
+                if (prep && (tab == 1 || (tab == 2 && arena && (uint32(Pm(c, PRM_DRUID_FORMS) + 0.5f) & 2u))))
+                {
+                    if (Rank(c, B_THORNS) && !bot->HasAura(Rank(c, B_THORNS)) && selfCast(B_THORNS, "prebuff thorns"))
+                        return true;
+                    if (bot->GetShapeshiftForm() != FORM_CAT)
+                        return selfCast(B_CAT, "prebuff cat form");
+                    if (arena && !bot->HasStealthAura())
+                        return selfCast(B_PROWL, "prebuff prowl");
+                    return false;
+                }
                 if (oppMelee && PreAura(c, B_THORNS, "prebuff thorns"))
                     return true;
-                if (tab == 0 && PreAura(c, B_MOONKIN, "prebuff moonkin form"))
+                if (tab == 0 && Rank(c, B_MOONKIN) && !bot->HasAura(Rank(c, B_MOONKIN)) && selfCast(B_MOONKIN, "prebuff moonkin form"))
                     return true;
-                if (tab == 2 && Rank(c, B_REJUV) && !bot->HasAura(Rank(c, B_REJUV), bot->GetGUID()) &&
-                    Cast(c, bot, B_REJUV, "prebuff rejuvenation"))
+                if (tab == 2 && Rank(c, B_REJUV) && !bot->HasAura(Rank(c, B_REJUV), bot->GetGUID()) && selfCast(B_REJUV, "prebuff rejuvenation"))
                     return true;
-                if (tab == 2 && PreAura(c, B_TREE, "prebuff tree of life"))
+                if (tab == 2 && Rank(c, B_TREE) && !bot->HasAura(Rank(c, B_TREE)) && selfCast(B_TREE, "prebuff tree of life"))
                     return true;
                 return false;
             }
@@ -182,4 +204,41 @@ namespace BrainImpl
     }
 
     bool Prebuff(Ctx& c, Player* opp) { return PrebuffSelf(c, opp, -1, nullptr); }
+
+    // druid.forms bit 1: battleground in progress, out of combat (the brain is off there and the playerbots non-combat
+    // strategies never shift, so a druid walked into the fight in caster form): with an enemy player within 60 yd and no
+    // form, Moonkin / Cat / Tree of Life. true = the shift went out.
+    bool DruidBgForm(Player* bot, Battleground* bg)
+    {
+        if (!bot->IsAlive() || bot->IsMounted() || bot->IsInCombat() || bot->GetShapeshiftForm() != FORM_NONE || bot->IsInWater() ||
+            bot->HasUnitState(UNIT_STATE_LOST_CONTROL) || bot->GetVehicle() || bot->IsBeingTeleported() || Casting(bot))
+            return false;
+        uint8 tab = AiFactory::GetPlayerSpecTab(bot);
+        std::atomic<float> const* pv = PrmRow(bot->GetGUID().GetRawValue(), CLASS_DRUID, tab);
+        if (!(uint32(pv[PRM_DRUID_FORMS].load(std::memory_order_relaxed) + 0.5f) & 1u))
+            return false;
+        bool enemyNear = false;
+        for (auto const& kv : bg->GetPlayers())
+        {
+            Player* p = kv.second;
+            if (p && p->IsAlive() && p->GetBgTeamId() != bot->GetBgTeamId() && p->GetMap() == bot->GetMap() &&
+                bot->GetExactDist(p) < 60.0f)
+            {
+                enemyNear = true;
+                break;
+            }
+        }
+        if (!enemyNear)
+            return false;
+        Ctx c;
+        c.bot = bot;
+        c.s = &StateOf(bot);
+        c.now = getMSTime();
+        c.world = true;
+        c.pv = pv;
+        uint32 first = tab == 0 ? B_MOONKIN : (tab == 1 ? B_CAT : B_TREE);
+        if (!Rank(c, first))
+            return false;
+        return Cast(c, bot, first, tab == 0 ? "bg form (moonkin)" : (tab == 1 ? "bg form (cat)" : "bg form (tree of life)"));
+    }
 }  // namespace BrainImpl

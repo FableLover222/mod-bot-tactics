@@ -20,7 +20,7 @@ namespace BrainImpl
         B_GRASP = 16689, B_TREANTS = 33831, B_FAERIE = 770, B_CAT = 768, B_REJUV = 774, B_REGROWTH = 8936,
         B_HT = 5185, B_NOURISH = 50464, B_LIFEBLOOM = 33763, B_SWIFTMEND = 18562, B_WILDGROWTH = 48438,
         B_REMOVECURSE = 2782, B_ABOLISHPOISON = 2893, B_NS = 17116, B_TREE = 33891, B_BASH = 5211, B_BEAR = 5487,
-        B_THORNS = 467,
+        B_THORNS = 467, B_PROWL = 5215,
         BA_SOLAR = 48517, BA_LUNAR = 48518
     };
 
@@ -44,6 +44,9 @@ namespace BrainImpl
         return k;
     }
     Kit const KIT_DRUID_BALANCE = MakeBalanceKit();
+
+    // druid.forms bits (Params.h)
+    uint32 DruidForms(Ctx& c) { return uint32(Pm(c, PRM_DRUID_FORMS) + 0.5f); }
 
     struct DruidMem
     {

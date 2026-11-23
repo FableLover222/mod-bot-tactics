@@ -175,6 +175,26 @@ namespace BrainImpl
         return attacked && bark && Hp(bot) < 85.0f && !bot->HasAura(bark) && Cast(c, bot, B_BARKSKIN, "barkskin (in cc)", true);
     }
 
+    // druid.forms bit 2: the arena opens, we sit in Cat Form + Prowl: stay hidden until healing is needed (someone hurt, an
+    // enemy close, us attacked) or 20 s passed; then the Tree of Life shift below breaks the stealth
+    bool RestoProwlHold(Ctx& c, Player* low, Player* onMe)
+    {
+        Player* bot = c.bot;
+        if (!(DruidForms(c) & 2u) || !c.bg || !c.bg->isArena() || !bot->HasStealthAura() || bot->IsInCombat() || onMe ||
+            c.bg->GetStartTime() > 20000 || Hp(low) < 95.0f || Hp(bot) < 95.0f)
+            return false;
+        for (Player* e : c.enemies)
+            if (Dist(bot, e) < 25.0f)
+                return false;
+        return true;
+    }
+
+    // druid.forms bit 4: team fight, more than one enemy left: no offense out of Tree of Life, back into it at once
+    bool RestoTreeKeep(Ctx& c)
+    {
+        return (DruidForms(c) & 4u) && !c.bot->duel && !(c.enemies.size() <= 1 && c.hidden.empty());
+    }
+
     bool RDruEmergency(Ctx& c, Player* low, Player* onMe, Player* partner)
     {
         Player* bot = c.bot;
@@ -188,7 +208,8 @@ namespace BrainImpl
         // rooted with a melee on us: shift out (Cat Form), Tree of Life comes back in Utility
         if (Rooted(bot) && !Controlled(bot) && (onMe || attacked) && DruidShiftFree(c, "shift out of root"))
             return true;
-        if (bot->GetShapeshiftForm() == FORM_CAT && c.now - DruidOf(c).shiftMs > 300)
+        if (bot->GetShapeshiftForm() == FORM_CAT && c.now - DruidOf(c).shiftMs > 300 &&
+            !RestoProwlHold(c, low, onMe))
         {
             uint32 tree = Rank(c, B_TREE);
             if (tree ? Cast(c, bot, B_TREE, "tree of life") : false)
@@ -279,6 +300,8 @@ namespace BrainImpl
         if (100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < need)
             return false;  // mana for heals first
         uint32 tree = Rank(c, B_TREE);
+        if (tree && RestoTreeKeep(c))
+            return false;  // druid.forms bit 4: the Utility hook puts us into the tree, no offense out of it
         if (tree && bot->HasAura(tree))
         {
             bot->RemoveAurasDueToSpell(tree);
@@ -340,7 +363,8 @@ namespace BrainImpl
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         uint32 tree = Rank(c, B_TREE);
         // back into the tree once someone is hurt (outside it only for the offense, see RDruOffense)
-        if (tree && !bot->HasAura(tree) && Hp(low) < (c.enemies.size() == 1 ? 45.0f : 80.0f) && Cast(c, bot, B_TREE, "tree of life"))
+        if (tree && !bot->HasAura(tree) && (Hp(low) < (c.enemies.size() == 1 ? 45.0f : 80.0f) || RestoTreeKeep(c)) &&
+            !RestoProwlHold(c, low, nullptr) && Cast(c, bot, B_TREE, "tree of life"))
             return true;
         if (mana < 40.0f && Cast(c, bot, B_INNERVATE, "innervate self"))
             return true;

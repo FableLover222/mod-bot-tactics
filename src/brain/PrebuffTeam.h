@@ -100,6 +100,13 @@ namespace BrainImpl
         return si && Dist(c.bot, t) <= si->GetMaxRange(true, c.bot) - 0.5f && Los(c.bot, t);
     }
 
+    // the cast would go out now (rank known, reagents, attempt budget, no cooldown / GCD): a druid drops its form only then
+    bool PbCanNow(Ctx& c, Unit* t, uint32 first)
+    {
+        uint32 id = Rank(c, first);
+        return id && PbReagents(c.bot, id) && PbAllow(c, t, first) && Ready(c, id) && !Casting(c.bot);
+    }
+
     // one buff cast: known (rank by the bot's spells), reagents in the bags, attempt budget, then the brain's Cast
     bool PbCast(Ctx& c, Unit* t, uint32 first, char const* what)
     {
@@ -147,7 +154,8 @@ namespace BrainImpl
                     allGrouped = false;
             if (allGrouped)
             {
-                drop();
+                if (PbCanNow(c, bot, group))
+                    drop();
                 if (PbCast(c, bot, group, what))
                     return true;
             }
@@ -157,7 +165,8 @@ namespace BrainImpl
         for (Player* p : miss)
             if (PbReach(c, p, Rank(c, single)))
             {
-                drop();
+                if (PbCanNow(c, p, single))
+                    drop();
                 if (PbCast(c, p, single, what))
                     return true;
             }
@@ -259,8 +268,8 @@ namespace BrainImpl
         for (Player* p : team)
             if (p != c.bot && IsMeleeP(p) && !FamAura(p, B_THORNS, 240000) && Rank(c, B_THORNS) && PbReach(c, p, Rank(c, B_THORNS)))
             {
-                if (c.bot->GetShapeshiftForm() == FORM_CAT || c.bot->GetShapeshiftForm() == FORM_BEAR ||
-                    c.bot->GetShapeshiftForm() == FORM_DIREBEAR)
+                if (PbCanNow(c, p, B_THORNS) && (c.bot->GetShapeshiftForm() == FORM_CAT || c.bot->GetShapeshiftForm() == FORM_BEAR ||
+                                                 c.bot->GetShapeshiftForm() == FORM_DIREBEAR))
                     c.bot->RemoveAurasByType(SPELL_AURA_MOD_SHAPESHIFT);
                 if (PbCast(c, p, B_THORNS, "prebuff thorns (teammate)"))
                     return true;
