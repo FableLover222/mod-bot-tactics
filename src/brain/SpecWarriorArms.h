@@ -55,7 +55,8 @@ namespace BrainImpl
     // the same tick. So one reflect costs two global cooldowns (in, back) and a few seconds of one-hand damage - it is
     // spent on a CC cast at us, and on a nuke only while we cannot hit anyway (target out of reach) or are below 60%.
     // Bit 1 = use it; bit 2 = put a one-hander + shield (51521 / 51533, the 264 PvP pieces) into the bags when they are
-    // missing (the bench clears spare gear; on live this belongs into the loadout).
+    // missing (the bench clears spare gear; on live this belongs into the loadout). EXPERIMENTAL: the bench's gear pin and
+    // bag cleanup and the playerbots equip-upgrade action do not know about the swap.
     bool ArmsShieldOn(Player* bot)
     {
         Item* oh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
@@ -123,6 +124,10 @@ namespace BrainImpl
         }
         if (!two)
             two = ArmsBagGear(bot, 2);
+        // (bit 2, bench: the bag cleanup between rounds destroyed the two-hander of a warrior that ended a duel with the
+        // shield on - r3b lane 4 fought seven duels unarmed. Out of combat a new one of the same entry is taken.)
+        if (!two && (uint32(Pm(c, PRM_ARMS_REFLECT)) & 2u) && c.s->armsTwoHEntry && !bot->IsInCombat() && bot->AddItem(c.s->armsTwoHEntry, 1))
+            two = ArmsBagGear(bot, 2);
         if (!two)
         {
             c.s->armsTwoH.Clear();
@@ -169,6 +174,14 @@ namespace BrainImpl
             if (!ArmsBagGear(bot, 0))
                 bot->AddItem(51521, 1);
         }
+        if (twoHOn)
+            s.armsTwoHEntry = mh->GetEntry();
+        // the two-hander is off although we are not in a swap of ours (gear changed under us between duels): put it back
+        else if (!s.armsTwoH && s.armsTwoHEntry && free && c.now - s.armsShieldMs > 1600 && !up)
+        {
+            ArmsEquipTwoH(c);
+            return;
+        }
         // back to the two-hander once the reflect is used up / over (always out of combat)
         if (!twoHOn && s.armsTwoH)
         {
@@ -195,7 +208,9 @@ namespace BrainImpl
                 continue;
             bool const cc = BtPvp::IsCcSpell(si);
             bool const idle = !t || !bot->IsWithinMeleeRange(t) || Rooted(bot);
-            if (!cc && !idle && Hp(bot) >= 60.0f)
+            // (a nuke is reflected only while we cannot hit anyway: vs a Disc priest in melee every Mind Blast - real or
+            // faked - cost two global cooldowns)
+            if (!cc && !idle)
                 continue;
             // the stance first (battle / defensive): r3b replays had the shield put on in berserker stance with the swap
             // still blocked - no reflect, two global cooldowns gone
