@@ -162,9 +162,9 @@ namespace BrainImpl
     //   AR_MAGE   vs a mage the medallion is not spent on a root (Every Man for Himself went on the Water Elemental's
     //             Freeze 0.2 s into the duel; Deep Freeze, 5 s, came at 7.4 s): Bladestorm (arms.caster_lock bit 4) and
     //             the gap closers answer roots, the medallion is for Deep Freeze / Polymorph.
-    //   AR_OPEN   Battle Shout and Retaliation (both on the global cooldown) wait for the first Mortal Strike: the shout
-    //             went out 0.1 s before the Charge, so nothing could be pressed during the Charge stun.
-    //   AR_SWAP   no stance swap for a spell while the global cooldown still blocks it.
+    //   AR_OPEN   no Heroic Throw during a Charge / Intercept flight or in the 2.5 s after it (its global cooldown covered
+    //             the Charge stun: Charge 8.9 s, throw 9.1 s, stun over 10.5 s, no Mortal Strike).
+    //   AR_SWAP   no swap out of battle stance for a spell while the global cooldown still blocks it.
     //   AR_SHOUT  Intimidating Shout on a lone caster that kites us inside 8 yd while we are snared / rooted.
     enum : uint32 { AR_GAP = 1, AR_RAGE = 2, AR_BURST = 4, AR_OPCAST = 8, AR_DISARM = 16, AR_HAM = 32, AR_MAGE = 64, AR_OPEN = 128,
                     AR_SWAP = 256, AR_SHOUT = 512 };

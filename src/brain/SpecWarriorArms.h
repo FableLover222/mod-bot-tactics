@@ -254,19 +254,11 @@ namespace BrainImpl
             Act(c, "battle stance (from defensive)");
         }
         uint32 shout = Rank(c, W_BATTLESHOUT);
-        // arms.r3 AR_OPEN: Battle Shout / Retaliation are on the global cooldown - the shout went out 0.1 s before the
-        // Charge and locked the whole Charge stun (first Mortal Strike 3.0 s after the Charge landed). With an enemy
-        // within 30 yd both wait until Mortal Strike is on cooldown.
-        bool openHold = false;
-        if (ArmsR3(c, AR_OPEN))
-        {
-            uint32 const msId = Rank(c, W_MORTAL);
-            if (msId && bot->GetSpellCooldownDelay(msId) < 1500)
-                for (Player* e : c.enemies)
-                    if (Dist(bot, e) < 30.0f)
-                        openHold = true;
-        }
-        if (!openHold && shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
+        // (R3: a hold of Battle Shout / Retaliation until after the first Mortal Strike was tried as arms.r3 bit 128 and
+        // taken out again - the freed global cooldown went to Hamstring / Piercing Howl on the stunned target, the shout
+        // came 5 s later instead: r3c cells with it 6 of 47 vs an Unholy DK and 2 of 47 vs Disc, without it 10 of 46
+        // and 10 of 46. The shout before contact overlaps the Charge / Intercept flight and is needed anyway.)
+        if (shout && !HasMightBlessing(bot) && !bot->HasAura(shout) && !bot->HasAura(47436) && !bot->HasAura(469) && !bot->HasAura(47440) &&
             Cast(c, bot, W_BATTLESHOUT, "battle shout"))
             return true;
         if (t && bot->GetPower(POWER_RAGE) < uint32(Pm(c, PRM_ARMS_BLOODRAGE_RAGE) * 10.0f) && Hp(bot) > Pm(c, PRM_ARMS_BLOODRAGE_HP) &&
@@ -310,14 +302,7 @@ namespace BrainImpl
         // Retaliation when a melee beats on us below 70% (battle stance; v108: was 50%, the old Arms casts it every duel);
         // v110: at once vs a melee in contact (a 1v1 warrior fight lasts ~25 s: below 70% it came too late, 0.5 per
         // fight vs the old Arms 1.0)
-        // (arms.r3 AR_OPEN: after the Mortal Strike, not instead of it)
-        bool retalHold = false;
-        if (ArmsR3(c, AR_OPEN) && t && bot->IsWithinMeleeRange(t) && !DamageImmune(t) && !InBreakableCc(t))
-        {
-            uint32 const msId = Rank(c, W_MORTAL);
-            retalHold = msId && bot->GetSpellCooldownDelay(msId) < 1500 && bot->GetPower(POWER_RAGE) >= 300;
-        }
-        if (!retalHold && (Hp(bot) < Pm(c, PRM_ARMS_RETAL_HP) || (c.enemies.size() == 1 && Pm(c, PRM_ARMS_RETAL_1V1) >= 0.5f)) && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
+        if ((Hp(bot) < Pm(c, PRM_ARMS_RETAL_HP) || (c.enemies.size() == 1 && Pm(c, PRM_ARMS_RETAL_1V1) >= 0.5f)) && MeleeOn(c, bot, 5.0f) && CastM(c, bot, W_RETALIATION, "retaliation"))
             return true;
         // v108: Intimidating Shout as a defensive when low and a melee is on us (time for Enraged Regeneration / a
         // potion): the rotation does not hit a target in our breakable CC
