@@ -844,7 +844,11 @@ namespace BrainImpl
         }
         // arms.caster_lock bit 2: Piercing Howl (10 yd, no stance, cannot be dodged / parried) on an unsnared target that
         // is just out of reach - the 5-10 yd dead zone where Hamstring does not reach (R1: 20% of a Frost mage duel)
-        if (k.slowAoe == W_HOWL && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 2u) && !inMelee && d <= 9.0f && !Slowed(tgt) &&
+        // (arms.r3 AR_OPEN: not in the Charge / Intercept flight, right after it, or on a stunned / melee target - r3c
+        // replays: Charge 3.3 s, Howl 3.8 s on the charge-stunned paladin, first Mortal Strike 5.4 s)
+        bool const howlHold = ArmsR3(c, AR_OPEN) && (IsMeleeP(tgt) || ForcedMove(c) || c.now - s.lastGapMs < 1500 ||
+                                                    tgt->HasAuraType(SPELL_AURA_MOD_STUN));
+        if (k.slowAoe == W_HOWL && !howlHold && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 2u) && !inMelee && d <= 9.0f && !Slowed(tgt) &&
             !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) && !DamageImmune(tgt) && !InBreakableCc(tgt) && Los(bot, tgt) &&
             !OurCcNear(c, 12.0f) && !SnareImmune(c, tgt, W_HOWL) && CastM(c, bot, W_HOWL, "piercing howl (kiter)"))
             return;
