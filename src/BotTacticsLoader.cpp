@@ -25,6 +25,7 @@ void AddSC_bot_tactics_selfenchant();
 void AddSC_bot_tactics_movetrace();
 void AddSC_bot_tactics_raid_ease();
 void AddSC_bot_tactics_arena_food();
+void AddSC_bot_tactics_target_call();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -51,4 +52,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_movetrace();
     AddSC_bot_tactics_raid_ease();
     AddSC_bot_tactics_arena_food();
+    AddSC_bot_tactics_target_call();
 }
