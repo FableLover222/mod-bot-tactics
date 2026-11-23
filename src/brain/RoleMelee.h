@@ -187,7 +187,7 @@ namespace BrainImpl
     {
         if (!t || c.bot->getClass() != CLASS_WARRIOR)
             return false;
-        bool const r3 = ArmsR3(c, AR_RAGE);
+        bool const r3 = ArmsR3(c, AR_RAGE) && !IsMeleeP(t);  // (r3a cells: vs Ret / DK the rage rules cost wins - 20 of 89 against 29 of 91 without; a melee on us feeds rage, the fight is 30 s)
         if (Pm(c, PRM_ARMS_MS_UPTIME) < 0.5f && !r3)
             return false;
         uint32 ms = Rank(c, W_MORTAL);
@@ -971,7 +971,7 @@ namespace BrainImpl
                     continue;
                 // arms.r3 AR_BURST: not into a damage reduction; Bladestorm right after a Mortal Strike; no berserker swap
                 // for Recklessness with rage to lose
-                if ((b == W_BLADESTORM || b == W_RECKLESS) && ArmsR3(c, AR_BURST))
+                if ((b == W_BLADESTORM || b == W_RECKLESS) && ArmsR3(c, AR_BURST) && !IsMeleeP(tgt))
                 {
                     if (ArmsWallUp(tgt))
                         continue;

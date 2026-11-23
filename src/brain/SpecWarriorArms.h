@@ -380,7 +380,7 @@ namespace BrainImpl
         // Heroic Strike: next-swing rage dump (off-GCD), keep rage for Mortal Strike / Pummel
         // (arms.r3 AR_RAGE: a real dump only - 65 rage, or 50 while Mortal Strike is 3+ s away)
         uint32 hsRage = uint32(Pm(c, PRM_ARMS_HS_RAGE));
-        if (ArmsR3(c, AR_RAGE))
+        if (ArmsR3(c, AR_RAGE) && !IsMeleeP(t))
         {
             uint32 const msId = Rank(c, W_MORTAL);
             hsRage = msId && bot->GetSpellCooldownDelay(msId) >= 3000 ? 50 : 65;
