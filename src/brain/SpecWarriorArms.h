@@ -322,7 +322,10 @@ namespace BrainImpl
             return false;
         uint32 rage = bot->GetPower(POWER_RAGE) / 10;
         // kiting target out of reach: Heroic Throw (30 yd, 1 min cd; the Prot brain has it, Arms never threw)
-        if (!bot->IsWithinMeleeRange(t) && Dist(bot, t) > Pm(c, PRM_ARMS_THROW_MIN_YD) && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
+        // (arms.r3 AR_OPEN: not during a Charge / Intercept or right after it - the throw went out in the Charge flight
+        // and its global cooldown covered the whole Charge stun)
+        bool const throwHold = ArmsR3(c, AR_OPEN) && (ForcedMove(c) || c.now - c.s->lastGapMs < 2500);
+        if (!throwHold && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > Pm(c, PRM_ARMS_THROW_MIN_YD) && CastM(c, t, W_HEROIC_THROW, "heroic throw"))
             return true;
         // arms.r3 AR_OPCAST: Unrelenting Assault - an Overpower on a casting target halves its spell damage and healing
         // for 6 s; a Taste for Blood proc (60503, 9 s) on a caster waits for that cast while it has > 4 s left

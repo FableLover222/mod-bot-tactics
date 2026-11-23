@@ -165,8 +165,9 @@ namespace BrainImpl
     //   AR_OPEN   Battle Shout and Retaliation (both on the global cooldown) wait for the first Mortal Strike: the shout
     //             went out 0.1 s before the Charge, so nothing could be pressed during the Charge stun.
     //   AR_SWAP   no stance swap for a spell while the global cooldown still blocks it.
+    //   AR_SHOUT  Intimidating Shout on a lone caster that kites us inside 8 yd while we are snared / rooted.
     enum : uint32 { AR_GAP = 1, AR_RAGE = 2, AR_BURST = 4, AR_OPCAST = 8, AR_DISARM = 16, AR_HAM = 32, AR_MAGE = 64, AR_OPEN = 128,
-                    AR_SWAP = 256 };
+                    AR_SWAP = 256, AR_SHOUT = 512 };
     inline bool ArmsR3(Ctx& c, uint32 bit)
     {
         return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
@@ -846,6 +847,14 @@ namespace BrainImpl
         if (k.slowAoe == W_HOWL && (uint32(Pm(c, PRM_ARMS_CASTER_LOCK)) & 2u) && !inMelee && d <= 9.0f && !Slowed(tgt) &&
             !tgt->HasAura(A_HOF) && !tgt->HasAura(A_BLADESTORM) && !DamageImmune(tgt) && !InBreakableCc(tgt) && Los(bot, tgt) &&
             !OurCcNear(c, 12.0f) && !SnareImmune(c, tgt, W_HOWL) && CastM(c, bot, W_HOWL, "piercing howl (kiter)"))
+            return;
+        // arms.r3 AR_SHOUT: a lone caster kites us inside 8 yd (we are snared / rooted, it is out of reach): Intimidating
+        // Shout - the targeted enemy cowers on the spot for 8 s. We walk up, bandage, and hit as the fear ends (CcWindow).
+        // r3a duels vs a Frost mage: 5-8 yd for 5.5 s and 8-25 yd for 14 s of 36 s, 0 Shouts before 35% health.
+        if (ArmsR3(c, AR_SHOUT) && c.enemies.size() == 1 && !IsMeleeP(tgt) && !inMelee && d <= 7.0f && Slowed(bot) &&
+            !bot->HasAura(A_BLADESTORM) && !FearImmune(tgt) && !DamageImmune(tgt) && !InBreakableCc(tgt) && !Controlled(tgt) &&
+            Los(bot, tgt) && !tgt->HasAura(Rank(c, W_REND), bot->GetGUID()) && BtPvp::DrAllows(tgt, Rank(c, W_INTIMIDATE)) &&
+            CastM(c, tgt, W_INTIMIDATE, "intimidating shout (kiter)"))
             return;
         if (!IsMeleeP(tgt) && !inMelee && d > 5.5f && d < 30.0f && Hp(tgt) > 15.0f)
         {
