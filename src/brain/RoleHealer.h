@@ -254,8 +254,10 @@ namespace BrainImpl
         // (rogue-priest TEMP arm, Disc TX_TRIAGE 16384: only allies in range and line of sight - a heal at an ally
         // behind a wall fails and the next-lowest ally in sight got nothing)
         bool triage = bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (DiscTeamX(c) & 16384u);
+        bool const skipImmune = Pm(c, PRM_TEAM_HEAL_SKIP_IMMUNE) > 0.5f;
         for (Player* a : c.allies)
-            if (Hp(a) < Hp(low) && (!triage || (Dist(bot, a) < 40.0f && Los(bot, a))))
+            if (Hp(a) < Hp(low) && (!triage || (Dist(bot, a) < 40.0f && Los(bot, a))) &&
+                (a == bot || !skipImmune || !(a->HasAura(A_ICE_BLOCK) || a->HasAura(A_DIVINE_SHIELD))))
                 low = a;
         float lh = Hp(low);
         Player* lastT = LastHealerLeft(c) ? DamageTarget(c) : nullptr;
