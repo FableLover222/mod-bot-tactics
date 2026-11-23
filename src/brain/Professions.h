@@ -128,7 +128,9 @@ namespace BrainImpl
                 Act(c, "lifeblood");
 
         // Nitro Boosts: escape (ranged / healer / low HP) or close the gap (melee)
-        if (!rooted)
+        // core.nitro_duel = 0 (R3): no Nitro Boosts in a duel. 5% of the uses backfire (46014: launched ~250 yd up for
+        // ~9 s = out of the duel area, duel lost); until core.forced_move our next move order cut the launch short.
+        if (!rooted && !(bot->duel && Pm(c, PRM_CORE_NITRO_DUEL) < 0.5f))
             if (Item* boots = PfEnchItem(bot, EQUIPMENT_SLOT_FEET, 3606))
             {
                 bool const meleeBot = IsMeleeP(bot);
