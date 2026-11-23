@@ -133,7 +133,10 @@ namespace BrainImpl
             {
                 bool const meleeBot = IsMeleeP(bot);
                 bool go = false;
-                if (melee && meleeD < 12.0f && (!meleeBot || hp < 35.0f) && (hp < 70.0f || c.s->st == St::Kite))
+                // core.nitro_melee_escape = 0 (R3): a melee bot does not run from a melee - its low-HP "escape" use only
+                // rolls the 5% backfire (46014 launches us out of the duel area; with core.forced_move the launch is no
+                // longer cut short by our next move order: 3 of 24 duels lost that way in one cell)
+                if (melee && meleeD < 12.0f && (!meleeBot || (hp < 35.0f && Pm(c, PRM_CORE_NITRO_MELEE_ESCAPE) > 0.5f)) && (hp < 70.0f || c.s->st == St::Kite))
                     go = true;
                 else if (meleeBot && tgt && !Controlled(tgt) && !melee)
                 {
