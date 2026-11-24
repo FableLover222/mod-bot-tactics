@@ -165,8 +165,8 @@ namespace BrainImpl
                 if (PfCastItem(c, tgt, PF_ROCKET, gl, "pyro rocket"))
                     return false;
 
-        // stun: Frag Belt, else a Cobalt Frag Bomb
-        if (td > 3.0f && td < 28.0f && bot->IsWithinLOSInMap(tgt))
+        // stun: Frag Belt, else a Cobalt Frag Bomb - not in arena (explosives banned there, ArenaBans.cpp; owner 11-24)
+        if (!bot->InArena() && td > 3.0f && td < 28.0f && bot->IsWithinLOSInMap(tgt))
         {
             bool peel = melee && meleeD < 10.0f && !IsMeleeP(bot) && hp < 80.0f;
             bool finish = Hp(tgt) < 45.0f && PfBurst(c, tgt);

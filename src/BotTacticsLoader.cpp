@@ -28,6 +28,7 @@ void AddSC_bot_tactics_arena_food();
 void AddSC_bot_tactics_target_call();
 void AddSC_bot_tactics_raid_rush();
 void AddSC_bot_tactics_raid_glory();
+void AddSC_bot_tactics_arena_bans();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -57,4 +58,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_target_call();
     AddSC_bot_tactics_raid_rush();
     AddSC_bot_tactics_raid_glory();
+    AddSC_bot_tactics_arena_bans();
 }

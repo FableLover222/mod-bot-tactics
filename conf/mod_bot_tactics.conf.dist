@@ -1619,3 +1619,11 @@ BotTactics.RaidRush.NudgeSecs = 10
 #        Default:     1
 
 BotTactics.RaidGlory.Enable = 1
+
+#    BotTactics.ArenaBan.Enable / BotTactics.ArenaBan.Spells
+#        Description: in arena nobody can use engineering explosives (Trade Goods / Explosives items) or the listed
+#                     spells (default: Frag Belt 67890) - the WotLK Classic rule.
+#        Default:     1 / "67890"
+
+BotTactics.ArenaBan.Enable = 1
+BotTactics.ArenaBan.Spells = "67890"
