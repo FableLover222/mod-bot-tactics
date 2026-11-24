@@ -312,6 +312,9 @@ namespace BrainImpl
         // emergencies (instant, usable while moving) -------------------------------------------------------
         if (sp.Emergency && sp.Emergency(c, low, onMe, partner))
             return;
+        // ctl.mode bit 2 (Control.h): an instant peel for a pressed teammate (Psychic Scream, Hammer of Justice ...) before the heals
+        if (CtlHealerPeel(c))
+            return;
         // core.anti_restealth (AntiRestealth.h): team healthy, a rogue runs or is feared: DoT it
         if (lh >= 70.0f && !onMe && AntiRestealth(c))
             return;
