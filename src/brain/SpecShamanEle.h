@@ -47,6 +47,8 @@ namespace BrainImpl
         uint32 lustMs = 0;    // Arena R2: last Heroism / Bloodlust try
         uint32 wfMs = 0;      // Arena R2 (shaman.resto2 bit 64): last Windfury Totem for the melee partner
         uint32 soeMs = 0;     // ... last Strength of Earth Totem
+        uint32 springMs = 0;  // RSHAM R4 (shaman.resto4 bit 2): last Mana Spring Totem
+        uint32 wsKeepMs = 0;  // RSHAM R4 (shaman.resto4 bit 1): last Water Shield of the keep-up rule
     };
     std::mutex g_shamLock;
     std::unordered_map<uint64, ShamMem> g_sham;

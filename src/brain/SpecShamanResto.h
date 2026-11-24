@@ -19,6 +19,7 @@ namespace BrainImpl
         RS_TOTEM = 4,  // totems by enemy comp: Tremor kept up vs a warlock / priest, Grounding also for a long cast at us
         RS_MANA = 8,   // mana: Mana Tide at shaman.resto_tide_mana, Cleanse Spirit / offense limits, Water Shield kept up
         RS_WOLF = 16,  // Ghost Wolf away from a slowed melee while the team is healthy (needs the instant Ghost Wolf talent)
+        E_MANASPRING = 5675,  // Mana Spring Totem rank 1 (RSHAM R4)
         E_TIDALWAVES = 53390  // Tidal Waves buff: Healing Wave cast time -30% (2 charges, from Riptide / Chain Heal)
     };
 
@@ -70,6 +71,23 @@ namespace BrainImpl
     };
 
     bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }
+
+    // shaman.resto4 (RSHAM R4, 2026-11-25). Rogue + Restoration vs rogue + Disc, resto3=255 + mana floor 50 (bench5, 15
+    // matches, 1 won): the partner died first in 12, after the shaman ran dry (24% mana at 60 s; the enemy Disc ~70%).
+    // Casts in the first 60 s: 6.1 Riptides, 4.9 Lesser Healing Waves, 6.4 Purges, 3.2 Earth Shields, but 1.2 Water
+    // Shields - with Improved Water Shield (3/3 in the PvP premade) every Riptide and most Lesser Healing Waves eat an
+    // orb (428 mana each), and the shield was gone most of the time (recast only every 15 s, never over our own Earth
+    // Shield). Team fights only (two enemies or more, no duel).
+    //   RS4_WSKEEP Water Shield back as soon as it is gone (lowest ally above 60%, 2 s apart), and refreshed at 1 orb
+    //              while everyone is above 80% and no melee is on us. Not over our own Earth Shield.
+    //   RS4_SPRING Mana Spring Totem within 28 yd (the gate one stays behind): team above 70%, mana below 95%, every 12
+    //              s at most, not while Mana Tide stands.
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2 };
+    bool RSham4(Ctx& c, uint32 bit)
+    {
+        return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
+               (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & bit) != 0;
+    }
 
     // arena: an enemy alive that none of us has in sight (a rogue in stealth since the gates)
     bool RShamArenaUnseen(Ctx& c)
@@ -440,6 +458,26 @@ namespace BrainImpl
                     sm.tremorMs = c.now;
                     return true;
                 }
+        // RS4_WSKEEP / RS4_SPRING (see the enum)
+        if (RSham4(c, RS4_WSKEEP) && !RShamOwnEarthShield(c) && c.now - sm.wsKeepMs > 2000)
+        {
+            uint32 ws = Rank(c, E_WATERSHIELD);
+            Aura* wa = ws ? bot->GetAura(ws) : nullptr;
+            if (ws && ((!wa && lh >= 60.0f) || (wa && wa->GetCharges() <= 1 && lh >= 80.0f && !onMe)) &&
+                Cast(c, bot, E_WATERSHIELD, wa ? "water shield (refresh)" : "water shield (keep)"))
+            {
+                sm.wsKeepMs = c.now;
+                sm.shieldMs = c.now;
+                return true;
+            }
+        }
+        if (RSham4(c, RS4_SPRING) && lh >= 70.0f && mana < 95.0f && c.now - sm.springMs > 12000 &&
+            !TotemNear(c, E_MANASPRING, 28.0f) && !TotemNear(c, E_MANATIDE, 28.0f))
+        {
+            sm.springMs = c.now;
+            if (Cast(c, bot, E_MANASPRING, "mana spring totem (keep)"))
+                return true;
+        }
         // RS_MANA: Water Shield is the mana of a long fight; the shared utility recasts it only once nothing else is
         // left to do, which under pressure is never
         if (fixMana && lh >= 50.0f)
