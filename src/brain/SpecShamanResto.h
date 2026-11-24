@@ -94,8 +94,8 @@ namespace BrainImpl
     // is below 35%. true = offense on t is allowed.
     bool RShamOffOk(Ctx& c, Player* t)
     {
-        float const floor = Pm(c, PRM_SHAMAN_RESTO_MANA_FLOOR);
-        if (floor <= 0.0f)
+        float const minMana = Pm(c, PRM_SHAMAN_RESTO_MANA_FLOOR);
+        if (minMana <= 0.0f)
             return true;
         if (RShamArenaUnseen(c))
             return false;
@@ -107,7 +107,7 @@ namespace BrainImpl
                 healer = true;
         if (!healer || (t && Hp(t) < 35.0f))
             return true;
-        return 100.0f * c.bot->GetPower(POWER_MANA) / std::max<uint32>(1, c.bot->GetMaxPower(POWER_MANA)) > floor;
+        return 100.0f * c.bot->GetPower(POWER_MANA) / std::max<uint32>(1, c.bot->GetMaxPower(POWER_MANA)) > minMana;
     }
     bool RShamEco(Ctx& c)
     {
