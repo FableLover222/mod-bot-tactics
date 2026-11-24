@@ -323,7 +323,16 @@
     X(DISC_OOM_HEAL_HP,         "disc.oom_heal_hp",            50,   0, 100)   /* ... below this HP: Penance on the ally / self, then Flash Heal */ \
     X(HPAL_HL_HP,             "hpal.hl_hp",                  70,   0, 101)   /* hpal.cds bit 8: Holy Light instead of Flash of Light for an ally below this HP % */ \
     X(HPAL_HL_MANA,             "hpal.hl_mana",                25,   0, 100)   /* ... while our mana is above this % */ \
-    X(HPAL_CDS,                 "hpal.cds",                     0,   0, 15)     /* arena R1e, Holy paladin bits (owner's guide): 1 Divine Sacrifice while the partner is attacked below 60% (85% under a burst cooldown), 2 Righteous Fury kept up (Improved Righteous Fury), 4 Avenging Wrath as a healing cooldown once Divine Shield is used up, 8 Holy Light instead of Flash of Light for an ally below 70% while mana is above 25% */
+    X(HPAL_CDS,                 "hpal.cds",                     0,   0, 15)     /* arena R1e, Holy paladin bits (owner's guide): 1 Divine Sacrifice while the partner is attacked below 60% (85% under a burst cooldown), 2 Righteous Fury kept up (Improved Righteous Fury), 4 Avenging Wrath as a healing cooldown once Divine Shield is used up, 8 Holy Light instead of Flash of Light for an ally below 70% while mana is above 25% */ \
+    X(CTL_MODE,                 "ctl.mode",                     0,   0, 15)    /* arena control (Control.h) bits: 1 enemy healer CC for a kill window, 2 peel CC, 4 healers step in to peel, 8 chain the healer CC */ \
+    X(CTL_OFF_HP,               "ctl.off_hp",                  70,   0, 101)   /* bit 1: kill target below this opens a window (or it is stunned, or a teammate bursts) */ \
+    X(CTL_OFF_KILL_HP,          "ctl.off_kill_hp",             40,   0, 101)   /* bit 1: short CCs (Coil, HoJ, Scatter, Horror, Silence, Gouge) below this, in a stun or a burst */ \
+    X(CTL_OFF_SAFE_HP,          "ctl.off_safe_hp",             60,   0, 100)   /* bit 1: a healer's own offensive CC only with every ally above this */ \
+    X(CTL_CHAIN_HP,             "ctl.chain_hp",                85,   0, 101)   /* bit 8: next CC on the enemy healer as the last one ends, kill target below this */ \
+    X(CTL_PEEL_HP,              "ctl.peel_hp",                 60,   0, 101)   /* bit 2: a DPS (or we) below this with an enemy on it */ \
+    X(CTL_PEEL_HEAL_HP,         "ctl.peel_heal_hp",            85,   0, 101)   /* bit 2: our healer below this with an enemy on it */ \
+    X(CTL_PEEL_KILL_HP,         "ctl.peel_kill_hp",            45,   0, 101)   /* bit 2: a breakable peel CC on our own kill target only below this */ \
+    X(CTL_WALK_YD,              "ctl.walk_yd",                  8,   0, 20)    /* walk at most this far into the reach of a CC */
 // clang-format on
 
 namespace BrainImpl

@@ -872,6 +872,9 @@ namespace BrainImpl
         // arena R1 switches (Params, default 0), independent of the team bits
         if (!c.world && !c.bot->duel)
         {
+            // ctl.mode (Control.h): the control layer - healer CC for kill windows, peels, chains
+            if (CtlTick(c, k))
+                return true;
             if (Pm(c, PRM_TEAM_DEF_TRADE) > 0.5f && TeamDefTrade(c, k))
                 return true;
             if (Pm(c, PRM_TEAM_KILL_WINDOW) > 0.5f && TeamKillWindow(c, k))

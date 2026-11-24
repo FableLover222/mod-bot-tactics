@@ -56,6 +56,7 @@
 #include "brain/Prebuff.h"
 #include "brain/PrebuffTeam.h"
 #include "brain/Team.h"
+#include "brain/Control.h"
 #include "brain/AntiRestealth.h"
 
 namespace BrainImpl

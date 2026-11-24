@@ -956,6 +956,8 @@ namespace BrainImpl
     bool TeamHold(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
     void TeamOnCast(Ctx& c, Unit* tgt, uint32 id, SpellInfo const* si);
     bool TeamTick(Ctx& c, Kit const& k);
+    bool CtlTick(Ctx& c, Kit const& k);  // Control.h (ctl.mode)
+    bool CtlHealerPeel(Ctx& c);         // Control.h: a healer's instant peel before its heals
     bool AntiRestealth(Ctx& c);  // AntiRestealth.h (core.anti_restealth)
 
     uint32 TeamBits(Ctx& c);
