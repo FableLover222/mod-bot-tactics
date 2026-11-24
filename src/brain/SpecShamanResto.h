@@ -93,7 +93,10 @@ namespace BrainImpl
     //              fewer than two enemies on it; Riptide below 75% (85) unless two enemies are on the target.
     //   RS4_PURGEECO the every-4-s RS3_PURGE only for an absorb shield (kill target, partner's target, a healer) or a heal
     //              buff on the kill target / partner's target every 6 s - no Spellsteal-list buffs.
-    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8, RS4_HEALECO = 16, RS4_PURGEECO = 32 };
+    //   RS4_SHIELDPURGE (R1 Ret partner vs rogue + Disc: the enemy rogue went below 30% in 5 of 15 matches, PW:S / heals
+    //              ate the Ret's damage) the absorb shield on our partner's target is Purged at once (1.5 s apart, team
+    //              above 50%, mana above 15%), right after Riptide - 350 mana against the Disc's 900-mana shield.
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8, RS4_HEALECO = 16, RS4_PURGEECO = 32, RS4_SHIELDPURGE = 64 };
     bool RSham4(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -429,6 +432,18 @@ namespace BrainImpl
             ripHp = std::min<float>(ripHp, 75.0f);
         if (lh < ripHp && Cast(c, low, E_RIPTIDE, "riptide"))
             return true;
+        // RS4_SHIELDPURGE (see the enum): the absorb shield on the enemy our partner hits comes off at once
+        if (RSham4(c, RS4_SHIELDPURGE) && !trained && lh >= 50.0f && mana > 15.0f && c.now - sm.purgeMs > 1500 &&
+            partner && partner != bot)
+            if (Unit* pvU = partner->GetVictim())
+                if (Player* pv = pvU->ToPlayer())
+                    if (pv->IsAlive() && !InBreakableCc(pv) && !DamageImmune(pv) && Dist(partner, pv) < 30.0f &&
+                        Dist(bot, pv) < 30.0f && Los(bot, pv) && ElePurgeShield(pv) &&
+                        Cast(c, pv, E_PURGE, "purge (shield on partner's target)"))
+                    {
+                        sm.purgeMs = c.now;
+                        return true;
+                    }
         // self-peel: Earthbind / Frost Shock the melee on us, Hex it when we are low
         if (onMe)
         {
