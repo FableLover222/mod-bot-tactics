@@ -1526,6 +1526,8 @@ BotTactics.MoveTrace.Stacks = 1
 #    BotTactics.RaidEase.TrashHitCapPct  One hit (auto-attack or spell) of a NON-boss raid creature may take at most
 #                                        this percent of the victim's max health (Deathbound Ward, Svalna, ...).
 #                                        0 = off. Default 35.
+#    BotTactics.RaidEase.MeleeNonTankPct Auto-attack damage (boss and trash) on players that are not tanks by spec
+#                                        (and on pets), in percent. Tanks keep full melee. Default 30.
 
 BotTactics.RaidEase.Enable = 0
 BotTactics.RaidEase.SpellDamagePct = 20
