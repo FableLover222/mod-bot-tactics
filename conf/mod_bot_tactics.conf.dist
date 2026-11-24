@@ -459,6 +459,14 @@ BotTactics.Gate.RingAreas = "12"
 BotTactics.Gate.RingPoints = 96
 BotTactics.Gate.SlotSpacing = 14
 
+#    BotTactics.Gate.AutoCenter / AutoCenterRadius
+#        1 = when the ring is built, survey the ground within AutoCenterRadius yd (10-150) of X/Y/Z on a 3 yd grid
+#        and move the spot to the centroid of the points whose area is in RingAreas (needs >= 20 such points).
+#        For a small duel area whose centre is not known exactly (Dalaran, Circle of Wills). The survey log lines
+#        ("[GateDuels] survey: ...") list the area ids found and the bounding box either way when a ring fails.
+BotTactics.Gate.AutoCenter = 0
+BotTactics.Gate.AutoCenterRadius = 60
+
 #    BotTactics.Gate.Crowd / Pairs
 #        Bots at the spot (duelists + spectators, 2-100) and duel pairs (at most Crowd / 2). A pair rests
 #        RestMin-RestMax s between duels, so about half the pairs fight at any moment. The 12-40 yd ring

@@ -138,7 +138,9 @@ namespace
         std::unordered_set<uint32> preferZones{12, 1519};
         uint32 tickMs = 1500, recruitPerTick = 3, cooldownMs = 300000, candidateRefreshMs = 10000;
         bool useBtPvp = true;
-        bool pvpGear = false;          // BotTactics.Gate.PvpGear
+        bool autoCenter = false;       // BotTactics.Gate.AutoCenter: move the spot to the RingAreas ground near it
+        float autoCenterRadius = 60.0f;
+        bool pvpGear = false;         // BotTactics.Gate.PvpGear
         int32 pvpGearSeason = -1;      // BotTactics.Gate.PvpGearSeason: -1 = highest open season
         uint32 pvpGearPerTick = 1;     // bots geared per recruit tick (EquipSeason is a few ms of factory work)
         bool ladderPersist = true;
@@ -592,10 +594,68 @@ namespace
         GLog("ring: grid at the spot not loaded yet, using 16 unchecked points until it is");
     }
 
+    // Area survey around the configured spot (AutoCenter / a failed ring): samples a 3 yd grid of radius
+    // AutoCenterRadius whose ground is within 12 yd of the spot's z, logs the area ids found and where the RingAreas
+    // ones lie (count, bounding box, centroid, z range). With apply (BotTactics.Gate.AutoCenter) the spot moves to that
+    // centroid. Used to locate a small duel area (Dalaran, Circle of Wills) without verified coordinates.
+    void SurveyAreas(Map* map, bool apply)
+    {
+        std::map<uint32, uint32> seen;
+        uint32 n = 0, hit = 0;
+        double sx = 0, sy = 0, sz = 0;
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+        float const r = cfg.autoCenterRadius;
+        for (float dx = -r; dx <= r; dx += 3.0f)
+            for (float dy = -r; dy <= r; dy += 3.0f)
+            {
+                float px = cfg.x + dx, py = cfg.y + dy;
+                float pz = map->GetHeight(px, py, cfg.z + 5.0f, true, 30.0f);
+                if (pz <= INVALID_HEIGHT || std::fabs(pz - cfg.z) > 12.0f)
+                    continue;
+                uint32 area = map->GetAreaId(PHASEMASK_NORMAL, px, py, pz);
+                ++n;
+                ++seen[area];
+                if (!RingAreaOk(area))
+                    continue;
+                ++hit;
+                sx += px;
+                sy += py;
+                sz += pz;
+                minX = std::min(minX, px);
+                maxX = std::max(maxX, px);
+                minY = std::min(minY, py);
+                maxY = std::max(maxY, py);
+                minZ = std::min(minZ, pz);
+                maxZ = std::max(maxZ, pz);
+            }
+        std::string areas;
+        for (auto const& [id, c] : seen)
+            areas += Acore::StringFormat("{}{}x{}", areas.empty() ? "" : ", ", id, c);
+        GLog("survey: {} ground samples within {:.0f} yd of {:.1f},{:.1f},{:.1f}; areas seen: {}", n, r, cfg.x, cfg.y,
+             cfg.z, areas.empty() ? "none" : areas);
+        if (!hit)
+        {
+            GLog("survey: no sample is in a RingAreas area that allows duels - the spot is wrong or RingAreas is");
+            return;
+        }
+        float cx = float(sx / hit), cy = float(sy / hit), cz = float(sz / hit);
+        GLog("survey: {} samples in RingAreas, x {:.1f}..{:.1f} y {:.1f}..{:.1f} z {:.1f}..{:.1f}, centroid "
+             "{:.1f},{:.1f},{:.1f}{}", hit, minX, maxX, minY, maxY, minZ, maxZ, cx, cy, cz,
+             apply ? (hit >= 20 ? " -> spot moved there (AutoCenter)" : " (too few samples, spot kept)") : "");
+        if (apply && hit >= 20)
+        {
+            cfg.x = cx;
+            cfg.y = cy;
+            cfg.z = cz;
+        }
+    }
+
     void BuildRing(Map* map)
     {
         g.ring.clear();
         g.ringProvisional = false;
+        if (cfg.autoCenter && !cfg.ringAreas.empty())
+            SurveyAreas(map, true);
         float sz = cfg.z;
         float h = map->GetHeight(cfg.x, cfg.y, cfg.z + 5.0f, true, 30.0f);
         if (h > INVALID_HEIGHT && std::fabs(h - cfg.z) < 10.0f)
@@ -625,6 +685,8 @@ namespace
         uint32 valid = uint32(g.ring.size());
         if (valid < 8)
         {
+            if (!cfg.autoCenter)
+                SurveyAreas(map, false); // tell where the RingAreas ground really is
             // could not validate: fall back to unchecked points at the spot height (as the Lua did)
             float r = (cfg.ringMin + cfg.ringMax) / 2.0f;
             for (uint32 i = 0; i < 16; ++i)
@@ -2510,6 +2572,9 @@ namespace
         cfg.cooldownMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.ReleaseCooldownSecs", 300) * 1000;
         cfg.candidateRefreshMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.CandidateRefreshSecs", 10) * 1000;
         cfg.useBtPvp = sConfigMgr->GetOption<bool>("BotTactics.Gate.UseBtPvp", true);
+        cfg.autoCenter = sConfigMgr->GetOption<bool>("BotTactics.Gate.AutoCenter", false);
+        cfg.autoCenterRadius =
+            std::clamp(sConfigMgr->GetOption<float>("BotTactics.Gate.AutoCenterRadius", 60.0f), 10.0f, 150.0f);
         cfg.pvpGear = sConfigMgr->GetOption<bool>("BotTactics.Gate.PvpGear", false);
         cfg.pvpGearSeason = std::clamp<int32>(sConfigMgr->GetOption<int32>("BotTactics.Gate.PvpGearSeason", -1), -1, 4);
         cfg.pvpGearPerTick =
