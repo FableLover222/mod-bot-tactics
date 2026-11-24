@@ -1538,9 +1538,12 @@ BotTactics.RaidEase.MalygosSkip = 1
 #    BotTactics.RaidEase.ThaddiusPair       1 = Stalagg and Feugen die together
 #    BotTactics.RaidEase.GunshipSeconds     ICC Gunship Battle won after this many seconds (0 = off)
 #    BotTactics.RaidEase.ValithriaSeconds   ICC Valithria healed to full after this many seconds (0 = off)
+#    BotTactics.RaidEase.YoggPhase1Seconds  Ulduar Yogg-Saron phase one ended after this many seconds if a Guardian
+#                                           of Yogg-Saron is alive (Sara only loses health to those) (0 = off)
 BotTactics.RaidEase.ThaddiusPair = 1
 BotTactics.RaidEase.GunshipSeconds = 50
 BotTactics.RaidEase.ValithriaSeconds = 20
+BotTactics.RaidEase.YoggPhase1Seconds = 240
 
 #
 #    BotTactics.ArenaFood.Enable

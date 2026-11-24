@@ -17,6 +17,7 @@
  *   Thaddius pair    the hit that would kill Stalagg also kills Feugen and the other way round (no 5 s sync needed).
  *   ICC              Gunship Battle: won after GunshipSeconds in progress (the enemy ship's death handler runs);
  *                    Valithria: healed to full after ValithriaSeconds in progress (her script completes the fight).
+ *   Ulduar           Yogg-Saron phase one: ended after YoggPhase1Seconds (a guardian "hits" Sara, her script goes on).
  * Config (mod_bot_tactics.conf, BotTactics.RaidEase.*). Reloadable with .reload config.
  */
 
@@ -60,6 +61,7 @@ namespace
         bool thaddiusPair = false;
         uint32 gunshipSeconds = 0;
         uint32 valithriaSeconds = 0;
+        uint32 yoggP1Seconds = 0;
     };
     RaidEaseConfig g_Re;
     // The difficulty variants are looked up on first use: the first config load runs before the spell data is loaded.
@@ -97,6 +99,8 @@ namespace
     constexpr uint32 ULDUAR_DATA_BRANN_EASY_MODE = 802;          // all four Leviathan towers down (no hard mode)
     constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
     constexpr uint32 RAZORSCALE_AURA_STUNNED = 62794;
+    constexpr uint32 RE_NPC_YOGG_BODY = 33288, RE_NPC_YOGG_GUARDIAN = 33136;  // Yogg (phase 2+), Guardian of Yogg
+    constexpr uint32 RE_BOSS_YOGG = 12;                                       // Ulduar boss state index
     constexpr uint32 RE_MAP_ICC = 631;
     constexpr uint32 RE_MAP_NAXX = 533;
     constexpr uint32 NPC_LOATHEB = 16011, SPELL_FUNGAL_CREEP = 29232;  // the spore's death buff: +50% crit
@@ -154,12 +158,14 @@ namespace
         c.thaddiusPair = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.ThaddiusPair", true);
         c.gunshipSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.GunshipSeconds", 50);
         c.valithriaSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.ValithriaSeconds", 20);
+        c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
         LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} BlockKillers={} blockIds={} blockNames={} "
-            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={}", g_Re.enable ? 1 : 0, g_Re.spellDamagePct,
+            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={}", g_Re.enable ? 1 : 0,
+            g_Re.spellDamagePct,
             g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
-            g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds);
+            g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds);
     }
 
     bool InRaid(Unit const* u)
@@ -230,6 +236,8 @@ namespace
         uint32 razorscaleAirMs = 0;
         uint32 yoggBrainMs = 0;
         bool yoggNudged = false;
+        uint32 yoggP1Ms = 0;
+        bool yoggP1Nudged = false;
         uint32 tick = 0;
     };
     std::mutex g_killLock;
@@ -409,6 +417,29 @@ public:
         {
             w.yoggBrainMs = 0;
             w.yoggNudged = false;
+        }
+
+        // Yogg-Saron phase one: Sara only loses health to a hit from a Guardian of Yogg-Saron (its death nova), so a
+        // raid that does not kill guardians next to her stalls here. After YoggPhase1Seconds a guardian "hits" her for
+        // the rest of her health (her script then starts phase two). Needs a living guardian: clouds spawn them.
+        if (g_Re.yoggP1Seconds && inst->GetBossState(RE_BOSS_YOGG) == IN_PROGRESS && !w.yoggP1Nudged &&
+            !p->FindNearestCreature(RE_NPC_YOGG_BODY, 400.0f))
+        {
+            w.yoggP1Ms += elapsed;
+            if (w.yoggP1Ms >= g_Re.yoggP1Seconds * 1000)
+                if (Creature* sara = p->FindNearestCreature(NPC_SARA, 400.0f))
+                    if (Creature* guardian = p->FindNearestCreature(RE_NPC_YOGG_GUARDIAN, 400.0f))
+                    {
+                        w.yoggP1Nudged = true;
+                        LOG_INFO("module", "[RaidEase] Ulduar {}: Yogg-Saron phase one ended after {} s",
+                            map->GetInstanceId(), w.yoggP1Ms / 1000);
+                        Unit::DealDamage(guardian, sara, sara->GetHealth());
+                    }
+        }
+        else if (inst->GetBossState(RE_BOSS_YOGG) != IN_PROGRESS)
+        {
+            w.yoggP1Ms = 0;
+            w.yoggP1Nudged = false;
         }
     }
 
