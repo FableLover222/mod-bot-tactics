@@ -74,6 +74,9 @@ namespace
         "28371,54427,"                                      // Gluth: Enrage (tank hit speed; melee is not cut)
         "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
         "28433,"                                            // Naxx trash: Living Poison Explode (Construct corridor)
+        "71088,"                                            // ICC trash: Pustulating Horror Blight Bomb (28k blast)
+        "71123,"                                            // ICC Stinky / Precious: Decimate (everyone to 15% health)
+        "70460,"                                            // ICC Frost Freeze Trap: Coldflame Jets (10k every 0.25 s)
         "58766,57835,57935,58835,"                          // Sartharion: drake / Shadron immunities, Twilight Torment
         "65875,67303,67304,67305,65876,67306,67307,67308,"  // Twin Val'kyr: Twin's Pact
         "26662,47008,64238,"                                // Berserk ids (also blocked by name)
