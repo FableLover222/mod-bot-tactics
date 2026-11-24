@@ -1522,10 +1522,10 @@ BotTactics.MoveTrace.Stacks = 1
 #    BotTactics.RaidEase.BlockKillers    1 = in raids a creature cannot cast an instant kill on a player, mind
 #                                        control (charm / possess) or a "Berserk" hard enrage. Default 1.
 #    BotTactics.RaidEase.MalygosSkip     1 = Malygos dies at 50% (no hover-disc or drake phase); Alexstrasza
+#                                        and the loot still come. Default 1.
 #    BotTactics.RaidEase.TrashHitCapPct  One hit (auto-attack or spell) of a NON-boss raid creature may take at most
 #                                        this percent of the victim's max health (Deathbound Ward, Svalna, ...).
 #                                        0 = off. Default 35.
-#                                        and the loot still come. Default 1.
 
 BotTactics.RaidEase.Enable = 0
 BotTactics.RaidEase.SpellDamagePct = 20
