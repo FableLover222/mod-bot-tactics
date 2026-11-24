@@ -54,7 +54,11 @@ namespace BrainImpl
     //   RS3_CLEANSE Cleanse Spirit: a real control (stun / fear / silence / Hex ...) at once, a curse snare or a root every
     //               12 s, Wound Poison only on a target below 50% every 12 s; no poison snares.
     //   RS3_ECO     team fight: the mana rules of shaman.resto2 bit 1 without its Healing Wave rule.
-    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8 };
+    //   RS3_CLAW    Stoneclaw Totem as a shield (Glyph of Stoneclaw Totem, in the PvP premade: an absorb of 4x the
+    //               totem's health on us for 15 s, 30 s cooldown) when we are attacked and below 75%. It takes the earth
+    //               slot: not over a Tremor Totem against a priest / warlock / warrior unless we are below 40%.
+    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16 };
+
     bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }
     bool RShamEco(Ctx& c)
     {
@@ -299,6 +303,17 @@ namespace BrainImpl
             // (RS_HEAL: not into a DoT - our own Flame Shock breaks the Hex on its next tick)
             if (hp < 55.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, E_HEX)) &&
                 (!fixHeal || !BtPvp::HasDamageOverTime(onMe)) && CastSafe(c, 1700) && Cast(c, onMe, E_HEX, "hex (self-peel)"))
+                return true;
+        }
+        if (RSham3(c, RS3_CLAW) && hp < 75.0f && (onMe || AttackersOf(c, bot) > 0) && bot->HasAura(SH_GLYPH_STONECLAW) &&
+            !bot->HasAura(SH_STONECLAW_SHIELD))
+        {
+            bool fearTeam = false;
+            for (Player* e : c.enemies)
+                if (e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_WARLOCK || e->getClass() == CLASS_WARRIOR)
+                    fearTeam = true;
+            if ((hp < 40.0f || !(fearTeam && TotemNear(c, E_TREMOR, 28.0f))) &&
+                Cast(c, bot, E_STONECLAW, "stoneclaw totem (shield)"))
                 return true;
         }
         // the partner under pressure: Earth Shield on it, Frost Shock its melee
