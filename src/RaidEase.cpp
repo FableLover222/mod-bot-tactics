@@ -93,6 +93,8 @@ namespace
     constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
     constexpr uint32 RAZORSCALE_AURA_STUNNED = 62794;
     constexpr uint32 RE_MAP_ICC = 631;
+    constexpr uint32 RE_MAP_NAXX = 533;
+    constexpr uint32 NPC_LOATHEB = 16011, SPELL_FUNGAL_CREEP = 29232;  // the spore's death buff: +50% crit
     constexpr uint32 ICC_STATE_GUNSHIP = 2, ICC_STATE_VALITHRIA = 10;
     constexpr uint32 NPC_SKYBREAKER = 37540, NPC_ORGRIMS_HAMMER = 37215, NPC_VALITHRIA = 36789;
     constexpr uint32 GO_SKYBREAKER_H = 201811, GO_ORGRIMS_HAMMER_A = 201581;  // the ENEMY ship transports
@@ -405,9 +407,24 @@ public:
         }
     }
 
+    // Naxxramas: Loatheb is a damage race won with the spores' Fungal Creep (+50% crit); bots only hit a spore that
+    // walks into them. Everyone keeps Fungal Creep for the whole fight. Called once a second.
+    static void NaxxUpdate(Map* map)
+    {
+        Player* p = AnyAlivePlayer(map);
+        Creature* loatheb = p ? p->FindNearestCreature(NPC_LOATHEB, 300.0f) : nullptr;
+        if (!loatheb || !loatheb->IsInCombat())
+            return;
+        for (auto const& ref : map->GetPlayers())
+            if (Player* pl = ref.GetSource())
+                if (pl->IsAlive() && !pl->HasAura(SPELL_FUNGAL_CREEP))
+                    pl->AddAura(SPELL_FUNGAL_CREEP, pl);
+    }
+
     void OnMapUpdate(Map* map, uint32 diff) override
     {
-        if (!g_Re.enable || !map || (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR))
+        if (!g_Re.enable || !map ||
+            (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR && map->GetId() != RE_MAP_NAXX))
             return;
         InstanceMap* im = map->ToInstanceMap();
         InstanceScript* inst = im ? im->GetInstanceScript() : nullptr;
@@ -422,6 +439,11 @@ public:
         uint32 const elapsed = w.tick;
         w.tick = 0;
 
+        if (map->GetId() == RE_MAP_NAXX)
+        {
+            NaxxUpdate(map);
+            return;
+        }
         if (map->GetId() == RE_MAP_ULDUAR)
         {
             UlduarUpdate(map, inst, w, elapsed);
