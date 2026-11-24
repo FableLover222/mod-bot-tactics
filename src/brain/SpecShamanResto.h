@@ -82,11 +82,19 @@ namespace BrainImpl
     //              while everyone is above 80% and no melee is on us. Not over our own Earth Shield.
     //   RS4_SPRING Mana Spring Totem within 28 yd (the gate one stays behind): team above 70%, mana below 95%, every 12
     //              s at most, not while Mana Tide stands.
-    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2 };
+    //   RS4_TRAINED we are the one attacked and below 60% (owner's live matches vs Resto shaman teams: the shaman died
+    //              first in 14 of 23, 15-40 s in; bench: 3 Tremors, Grounding, Purge and Water Shield went out between
+    //              25% and 40% under the rogue): Stoneclaw shield below 45%, own Riptide, Earth Shield on us (held
+    //              there while trained); no Tremor ahead of a fear, kept-up Grounding, Purge or enemy-healer Hex.
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4 };
     bool RSham4(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
                (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & bit) != 0;
+    }
+    bool RShamTrained(Ctx& c, Player* onMe)
+    {
+        return RSham4(c, RS4_TRAINED) && Hp(c.bot) < 60.0f && (onMe || AttackersOf(c, c.bot) > 0);
     }
 
     // arena: an enemy alive that none of us has in sight (a rogue in stealth since the gates)
@@ -278,6 +286,9 @@ namespace BrainImpl
         for (Player* a : c.allies)
             if (a->HasAura(es, bot->GetGUID()))
                 holder = a;
+        // (RS4_TRAINED: the shield stays on us while we are the one trained)
+        if (holder == bot && RShamTrained(c, onMe))
+            return false;
         bool ptPressed = pt != bot && (MeleeOn(c, pt, 8.0f) || AttackersOf(c, pt) > 0);
         Player* want = onMe ? bot : (ptPressed ? pt : (holder ? holder : (AttackersOf(c, bot) > 0 ? bot : pt)));
         // shaman.resto2 bit 16 (Arena R2): the partner that a melee is on keeps the shield also while a melee is on us (it
@@ -341,6 +352,24 @@ namespace BrainImpl
             uint32 const rt = Rank(c, E_RIPTIDE);
             if (rt && !bot->HasAura(rt, bot->GetGUID()) && Cast(c, bot, E_RIPTIDE, "riptide (opener)"))
                 return true;
+        }
+        // RS4_TRAINED (see the enum): our own survival first
+        bool const trained = RShamTrained(c, onMe);
+        if (trained)
+        {
+            if (hp < 45.0f && bot->HasAura(SH_GLYPH_STONECLAW) && !bot->HasAura(SH_STONECLAW_SHIELD) &&
+                Cast(c, bot, E_STONECLAW, "stoneclaw totem (trained)"))
+                return true;
+            uint32 const rt = Rank(c, E_RIPTIDE);
+            if (rt && !bot->HasAura(rt, bot->GetGUID()) && Cast(c, bot, E_RIPTIDE, "riptide (trained)"))
+                return true;
+            uint32 const es = Rank(c, E_EARTHSHIELD);
+            if (es && !bot->HasAura(es, bot->GetGUID()) && c.now - sm.esMs > 3000 &&
+                (!partner || partner == bot || Hp(partner) > 50.0f) && Cast(c, bot, E_EARTHSHIELD, "earth shield (trained)"))
+            {
+                sm.esMs = c.now;
+                return true;
+            }
         }
         RacialSustain(c, onMe != nullptr);
         if (mana < (fixMana ? Pm(c, PRM_SHAMAN_RESTO_TIDE_MANA) : 35.0f) && Cast(c, bot, E_MANATIDE, "mana tide totem"))
@@ -441,7 +470,7 @@ namespace BrainImpl
                 if (Dist(bot, a) < 20.0f && Cast(c, bot, E_GROUNDING, "grounding totem"))
                     return true;
             }
-        if (RSham3(c, RS3_GROUND) && lh >= 35.0f && RShamGroundKeep(c, mana))
+        if (RSham3(c, RS3_GROUND) && !trained && lh >= 35.0f && RShamGroundKeep(c, mana))
             return true;
         // Tremor Totem: a teammate (or we) feared / charmed
         for (Player* a : c.allies)
@@ -450,7 +479,7 @@ namespace BrainImpl
                 return true;
         // RS_TOTEM: against a warlock / priest the Tremor Totem stands before the fear (a feared shaman drops nothing).
         // Not while a melee is on us (the earth slot is Earthbind's then), at most every 20 s, not below 20% mana.
-        if (fixTotem && !onMe && mana > 20.0f && c.now - sm.tremorMs > 20000 && !TotemNear(c, E_TREMOR, 28.0f))
+        if (fixTotem && !onMe && !trained && mana > 20.0f && c.now - sm.tremorMs > 20000 && !TotemNear(c, E_TREMOR, 28.0f))
             for (Player* e : c.enemies)
                 if ((e->getClass() == CLASS_WARLOCK || e->getClass() == CLASS_PRIEST) && Dist(bot, e) < 36.0f &&
                     Cast(c, bot, E_TREMOR, "tremor totem (fear comp)"))
@@ -493,7 +522,7 @@ namespace BrainImpl
         // shaman.resto2 RS2_PURGE / RS2_HEX (see the enum)
         // (R2i: only with nobody below 75%, an absorb shield only, at most every 6 s - the first run purged 7.2 times per
         // match ahead of the heals and was dry at 60 s)
-        if (RSham2(c, RS2_PURGE) && lh >= 75.0f && mana > 30.0f && c.now - sm.purgeMs > 6000)
+        if (RSham2(c, RS2_PURGE) && !trained && lh >= 75.0f && mana > 30.0f && c.now - sm.purgeMs > 6000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
             Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
@@ -508,7 +537,7 @@ namespace BrainImpl
         // RS3_PURGE: Purge is "highly spammable" (guides): any enemy in reach with an absorb shield, a heal over time,
         // Prayer of Mending or a Spellsteal-worthy buff, every 4 s, team above 60%, mana above 35% (the old AI 6.8 per
         // match, the brain 0 - the RS2_PURGE rule wants the kill target and nobody below 75%)
-        if (RSham3(c, RS3_PURGE) && c.enemies.size() >= 2 && lh >= 60.0f && mana > 35.0f && c.now - sm.purgeMs > 4000)
+        if (RSham3(c, RS3_PURGE) && !trained && c.enemies.size() >= 2 && lh >= 60.0f && mana > 35.0f && c.now - sm.purgeMs > 4000)
         {
             // (shaman.resto_mana_floor: below the floor only the absorb shield on the enemy we are killing)
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
@@ -522,7 +551,7 @@ namespace BrainImpl
                     return true;
                 }
         }
-        if (RSham2(c, RS2_HEX) && lh >= 60.0f && c.now - sm.hexMs > 2000)
+        if (RSham2(c, RS2_HEX) && !trained && lh >= 60.0f && c.now - sm.hexMs > 2000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
             Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
