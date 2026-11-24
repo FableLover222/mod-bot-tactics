@@ -111,7 +111,7 @@ public:
 
         for (auto const& [guid, real] : ObjectAccessor::GetPlayers())
         {
-            if (!real || !real->IsInWorld() || GET_PLAYERBOT_AI(real) || !real->GetMap() || !real->GetMap()->IsRaid())
+            if (!real || !real->IsInWorld() || (GET_PLAYERBOT_AI(real) && !IsSelfBot(real)) || !real->GetMap() || !real->GetMap()->IsRaid())
                 continue;
             Group* group = real->GetGroup();
             if (!group || !group->isRaidGroup())
@@ -149,7 +149,7 @@ public:
             uint32 moved = 0, rezzed = 0;
             for (Player* m : members)
             {
-                bool const bot = GET_PLAYERBOT_AI(m) != nullptr;
+                bool const bot = GET_PLAYERBOT_AI(m) != nullptr && !IsSelfBot(m);
                 if (bot && m != tank && !m->GetTransport() && !m->GetVehicle() && !m->IsBeingTeleported())
                 {
                     if (!m->IsAlive())

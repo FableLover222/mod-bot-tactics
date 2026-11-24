@@ -82,7 +82,7 @@ public:
             for (auto const& ref : map->GetPlayers())
             {
                 Player* p = ref.GetSource();
-                if (!p || GET_PLAYERBOT_AI(p) || p->HasAchieved(achId))
+                if (!p || (GET_PLAYERBOT_AI(p) && !IsSelfBot(p)) || p->HasAchieved(achId))
                     continue;
                 p->CompletedAchievement(ach);
                 MailReins(p, big ? g.mail25 : g.mail10, ach->name[0] ? ach->name[0] : "Glory");
