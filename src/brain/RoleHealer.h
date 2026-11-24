@@ -617,7 +617,8 @@ namespace BrainImpl
         // the priest kept its last 30% of mana for heals it could no longer afford)
         bool finish = dt && c.enemies.size() == 1 && Hp(dt) < Pm(c, PRM_HEALER_FINISH_HP);
         // v129: 1v1 against a healer: damage is what ends it (bench dampening), spend the mana on it down to 8%
-        bool healerDuel = (c.enemies.size() == 1 && IsHealerP(c.enemies[0])) || lastT;
+        bool healerDuel = (c.enemies.size() == 1 && IsHealerP(c.enemies[0]) &&
+                           !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c))) || lastT;
         // TB_MANA (64, Team.h): in an arena team fight damage spells only above 60% mana (both healers of a 2v2 mirror are at 0%
         // by 60-80 s: the priest's free-cast time went into Smite / Holy Fire / Mind Blast, and casting stops the spirit regen)
         float dmgMana = (!c.world && !healerDuel && !finish && (TeamBits(c) & 64u)) ? 60.0f : Pm(c, PRM_HEALER_DMG_MANA);

@@ -305,7 +305,13 @@
     X(TEAM_HEALER_RANGE,        "team.healer_range",            0,   0, 1)     /* arena cohesion: a healer (any spec, brain or old AI) walks to its most hurt teammate when that one is beyond team.healer_yd or out of sight beyond 18 yd (not while a melee is on it / casting / another ally in reach is below 55%) */ \
     X(TEAM_HEALER_YD,           "team.healer_yd",              38,  20, 60)    /* ... */ \
     X(TEAM_HEAL_SKIP_IMMUNE,    "team.heal_skip_immune",        0,   0, 1)     /* healer layer: the lowest-ally heal target skips a teammate in Ice Block / Divine Shield (heals fail on it; the healer idled until the block ended) - it heals the next one, or itself, or goes on to damage */ \
-    X(HPAL_HL_HP,               "hpal.hl_hp",                  70,   0, 101)   /* hpal.cds bit 8: Holy Light instead of Flash of Light for an ally below this HP % */ \
+    X(CORE_CLOAK_IMMUNE,        "core.cloak_immune",            1,   0, 1)     /* Cloak of Shadows (31224) counts as spell immunity for the priest Disc damage casts and anti-restealth (SpellImmune, Core.h); 0 = old */ \
+    X(CORE_TRINKET_FIX,         "core.trinket_fix",             0,   0, 3)     /* BreakCc bits: 1 a CC that ends on damage is not trinketed while a hostile DoT ticks on us (it breaks by itself), 2 an enemy healer that only has us targeted is not a second attacker */ \
+    X(HEALER_DUEL_FIX,          "healer.duel_fix",              0,   0, 1)     /* healer duel / "last enemy" mode needs the enemy team to have no unseen (stealthed / vanished) member alive */ \
+    X(DISC_AR_FIX,              "disc.ar_fix",                  0,   0, 3)     /* anti-restealth bits: 1 no "runs" cast while the rogue fights an ally (its victim, or an ally within 8 yd while it is in combat), 2 mana floor (disc.ar_mana_hit / disc.ar_mana_dot) */ \
+    X(DISC_AR_MANA_HIT,         "disc.ar_mana_hit",            40,   0, 100)   /* ... bit 2: cast-time anti-restealth hits (Mind Blast, Holy Fire) only above this own mana % */ \
+    X(DISC_AR_MANA_DOT,         "disc.ar_mana_dot",            20,   0, 100)   /* ... bit 2: any anti-restealth cast only above this own mana % */ \
+    X(HPAL_HL_HP,             "hpal.hl_hp",                  70,   0, 101)   /* hpal.cds bit 8: Holy Light instead of Flash of Light for an ally below this HP % */ \
     X(HPAL_HL_MANA,             "hpal.hl_mana",                25,   0, 100)   /* ... while our mana is above this % */ \
     X(HPAL_CDS,                 "hpal.cds",                     0,   0, 15)     /* arena R1e, Holy paladin bits (owner's guide): 1 Divine Sacrifice while the partner is attacked below 60% (85% under a burst cooldown), 2 Righteous Fury kept up (Improved Righteous Fury), 4 Avenging Wrath as a healing cooldown once Divine Shield is used up, 8 Holy Light instead of Flash of Light for an ally below 70% while mana is above 25% */
 // clang-format on

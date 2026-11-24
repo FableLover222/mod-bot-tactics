@@ -49,6 +49,18 @@ namespace BrainImpl
             return e->getClass() == CLASS_DRUID && e->GetShapeshiftForm() == FORM_CAT;
         }
 
+        // disc.ar_fix bit 1: e fights an ally (its victim, or in combat with one within 8 yd): it is not escaping
+        bool FightsAlly(Ctx& c, Player* e)
+        {
+            if (!e->IsInCombat())
+                return false;
+            Unit* v = e->GetVictim();
+            for (Player* a : c.allies)
+                if (a != c.bot && (a == v || Dist(a, e) < 8.0f))
+                    return true;
+            return false;
+        }
+
         // any damage-over-time on e from one of our allies
         bool AllyDotOn(Ctx& c, Unit* e)
         {
@@ -95,13 +107,17 @@ namespace BrainImpl
             switch (bot->getClass())
             {
                 case CLASS_PRIEST:
+                {
+                    bool const holyLow =
+                        (uint32(Pm(c, PRM_DISC_AR_FIX)) & 2u) && ManaPct(bot) < Pm(c, PRM_DISC_AR_MANA_HIT);
                     if (!haveDot && (TryCast(c, e, SW_PAIN, "sw:pain (anti-restealth)") || TryCast(c, e, DEVOURING, "devouring plague (anti-restealth)") ||
-                                     TryCast(c, e, HOLY_FIRE, "holy fire (anti-restealth)", true)))
+                                     (!holyLow && TryCast(c, e, HOLY_FIRE, "holy fire (anti-restealth)", true))))
                         return true;
                     if (hit && (TryCast(c, e, MIND_BLAST, "mind blast (anti-restealth)", true) ||
                                 (Hp(e) < 25.0f && TryCast(c, e, SW_DEATH, "sw:death (anti-restealth)"))))
                         return true;
                     break;
+                }
                 case CLASS_WARLOCK:
                     if (!haveDot && (TryCast(c, e, CORRUPTION, "corruption (anti-restealth)") || TryCast(c, e, AGONY, "curse of agony (anti-restealth)")))
                         return true;
@@ -250,9 +266,13 @@ namespace BrainImpl
             return false;
         // a melee on us that is not the rogue: not now
         Player* onMe = MeleeOn(c, bot, 6.0f);
+        uint32 const arFix = uint32(Pm(c, PRM_DISC_AR_FIX));
+        float const myMana = ManaPct(bot);
+        if ((arFix & 2u) && bot->getPowerType() == POWER_MANA && myMana < Pm(c, PRM_DISC_AR_MANA_DOT))
+            return false;
         for (Player* e : c.enemies)
         {
-            if (!ar::Stealthy(e) || e == onMe || DamageImmune(e) || e->HasAuraType(SPELL_AURA_MOD_STUN) || e->HasStealthAura())
+            if (!ar::Stealthy(e) || e == onMe || SpellImmune(c, e) || e->HasAuraType(SPELL_AURA_MOD_STUN) || e->HasStealthAura())
                 continue;
             if (onMe && Hp(bot) < 60.0f)
                 return false;
@@ -262,6 +282,8 @@ namespace BrainImpl
             bool feared = e->HasAuraType(SPELL_AURA_MOD_FEAR);
             bool ooc = !e->IsInCombat();
             bool runs = d > 12.0f && e->GetVictim() != bot && !feared;
+            if (runs && (arFix & 1u) && ar::FightsAlly(c, e))
+                runs = false;
             if (!feared && !ooc && !runs)
                 continue;
             // feared and still in combat with a long fear left: hitting now only breaks it
@@ -271,6 +293,9 @@ namespace BrainImpl
                 continue;
             // direct hits only where a DoT cannot keep him in combat (out of combat now, or he runs with nothing on him)
             bool hit = ooc || runs || feared;
+            // disc.ar_fix bit 2: no cast-time hit (Mind Blast, Holy Fire) on a low bar
+            if ((arFix & 2u) && bot->getPowerType() == POWER_MANA && myMana < Pm(c, PRM_DISC_AR_MANA_HIT))
+                hit = false;
             if (ar::Pressure(c, e, hit))
                 return true;
         }

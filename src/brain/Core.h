@@ -428,6 +428,22 @@ namespace BrainImpl
         return u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK) || u->HasAura(A_DETERRENCE);
     }
 
+    // Cloak of Shadows (rogue): immune to spells for 5 s; physical hits still land (so not part of DamageImmune)
+    bool SpellImmune(Ctx const& c, Unit* u)
+    {
+        return DamageImmune(u) || (Pm(c, PRM_CORE_CLOAK_IMMUNE) > 0.5f && u->HasAura(31224));
+    }
+
+    // an enemy of the arena team that is alive but not visible now (stealth / vanish, or never seen since the gates)
+    bool EnemyUnseen(Ctx& c)
+    {
+        if (!c.hidden.empty())
+            return true;
+        return c.bg && c.bg->isArena() &&
+               c.bg->GetAlivePlayersCountByTeam(c.bot->GetBgTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE) >
+                   c.enemies.size();
+    }
+
     bool PhysImmune(Unit* u)
     {
         if (u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK))
@@ -1060,12 +1076,54 @@ namespace BrainImpl
     // v106: Will of the Forsaken first on a fear / charm / sleep (its own cooldown); the medallion from 2 s left (was
     // 2.5 s: an Intercept / Gnaw / Concussion Blow stun on a low bot was never broken) and also when two enemies
     // are on us (the old AI's "burst" rule).
+    // core.trinket_fix bit 1: every hard control on u ends on damage (Frag Bomb, Gouge, Blind, Polymorph ...)
+    bool CcOnlyBreaksOnDamage(Unit* u)
+    {
+        bool any = false;
+        for (auto const& kv : u->GetAppliedAuras())
+        {
+            if (kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            bool cc = si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) ||
+                      si->HasAura(SPELL_AURA_MOD_CONFUSE) || si->HasAura(SPELL_AURA_MOD_CHARM) ||
+                      si->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE) ||
+                      (si->GetAllEffectsMechanicMask() & ((1ULL << MECHANIC_POLYMORPH) | (1ULL << MECHANIC_SAPPED) |
+                                                          (1ULL << MECHANIC_DISORIENTED) | (1ULL << MECHANIC_FREEZE) |
+                                                          (1ULL << MECHANIC_HORROR)));
+            if (!cc)
+                continue;
+            if (!BtPvp::BreaksOnDamage(si))
+                return false;
+            any = true;
+        }
+        return any;
+    }
+
+    // a damage-over-time of an enemy ticks on u
+    bool HostileDotOn(Unit* u)
+    {
+        for (AuraEffect const* eff : u->GetAuraEffectsByType(SPELL_AURA_PERIODIC_DAMAGE))
+        {
+            Unit* cu = eff->GetCaster();
+            if (cu && u->IsHostileTo(cu))
+                return true;
+        }
+        return false;
+    }
+
     bool BreakCc(Ctx& c)
     {
         Player* bot = c.bot;
         int32 left = HardCcLeft(bot);
         if (left < int32(Pm(c, PRM_CORE_TRINKET_MIN_CC_MS)))
             return false;
+        uint32 const tfix = uint32(Pm(c, PRM_CORE_TRINKET_FIX));
+        if ((tfix & 1u) && CcOnlyBreaksOnDamage(bot) && HostileDotOn(bot))
+        {
+            Act(c, "hold trinket (dot breaks the cc)");
+            return false;
+        }
         if (bot->HasSpell(WOTF) && !bot->HasSpellCooldown(WOTF) &&
             (bot->HasAuraType(SPELL_AURA_MOD_FEAR) || bot->HasAuraType(SPELL_AURA_MOD_CHARM) ||
              bot->HasAuraWithMechanic(1ULL << MECHANIC_SLEEP)) &&
@@ -1076,7 +1134,7 @@ namespace BrainImpl
         }
         int on = 0;
         for (Player* e : c.enemies)
-            if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+            if (e->GetVictim() == bot || (e->GetTarget() == bot->GetGUID() && !((tfix & 2u) && IsHealerP(e))))
                 ++on;
         // disc.guard bit 4 (Disc R1): the partner is in danger earlier than "below 50%" - below disc.guard_ps_hp + 5 while
         // it is hard-CC'd itself (>= 1.5 s: it has no defensive) with an enemy on it. Our heal / PS is its only answer.

@@ -52,7 +52,11 @@ namespace BrainImpl
     // v129: a 1v1 against a healer (mirror, Holy paladin, Resto shaman): mana goes to damage, not to PoM on a healthy
     // self or to dispelling every DoT (Disc mirror v128: 11.7 PoM and 8.5 self dispels per round, 23k damage vs the
     // old priest's 73k from Smite / Holy Fire; the dampened end phase went to the side that had dealt the damage, 1-15)
-    bool HealerDuel(Ctx& c) { return c.enemies.size() == 1 && IsHealerP(c.enemies[0]); }
+    bool HealerDuel(Ctx& c)
+    {
+        return c.enemies.size() == 1 && IsHealerP(c.enemies[0]) &&
+               !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));
+    }
 
     // v120: an enemy that dispels magic off itself (priest, paladin) takes our SW:Pain / Devouring Plague right away;
     // re-applying it every GCD (Disc mirror: 10 SW:P per round) burned our mana. Against those, one DoT per 8 s.
@@ -501,7 +505,7 @@ namespace BrainImpl
             if (hymn && Ready(c, hymn) && !InterruptThreat(c, 3000))
             {
                 Player* ft = DamageTarget(c);
-                if (ft && !InBreakableCc(ft) && !DamageImmune(ft) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
+                if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
                     return true;
                 if (Cast(c, bot, P_HYMN_HOPE, "regen: hymn of hope"))
                     return true;
@@ -838,7 +842,7 @@ namespace BrainImpl
             return false;
         Player* bot = c.bot;
         Player* t = DamageTarget(c);
-        if (!t || InBreakableCc(t) || DamageImmune(t) || Hp(t) >= Pm(c, PRM_DISC_ASSIST_TGT_HP) || Dist(bot, t) > 36.0f || !Los(bot, t))
+        if (!t || InBreakableCc(t) || SpellImmune(c, t) || Hp(t) >= Pm(c, PRM_DISC_ASSIST_TGT_HP) || Dist(bot, t) > 36.0f || !Los(bot, t))
             return false;
         if (c.co->ccPending == t->GetGUID() && c.now - c.co->ccPendingMs < 1500)
             return false;
@@ -887,7 +891,7 @@ namespace BrainImpl
             100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < Pm(c, PRM_DISC_FIEND_MANA))
         {
             Player* ft = DamageTarget(c);
-            if (ft && !InBreakableCc(ft) && !DamageImmune(ft) && Cast(c, ft, P_FIEND, "eco: shadowfiend"))
+            if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && Cast(c, ft, P_FIEND, "eco: shadowfiend"))
                 return true;
         }
         // v130: 1v1 vs a healer: no top-ups - every heal is mana the race needs for damage (Disc mirror v129/v130: the
@@ -938,7 +942,7 @@ namespace BrainImpl
             return true;
         // v114b: trained but healthy: offense on the melee (matrix: Disc vs Sub rogue, 6 of 16 rounds over 120 s - the
         // priest sat at full HP topping itself up while the rogue never dropped below 55%)
-        if (onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !DamageImmune(onMe) && DiscOffense(c, onMe, true))
+        if (onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && DiscOffense(c, onMe, true))
             return true;
         // trained and nothing else to press: no empty GCD - top ourselves up, else hit the melee with Mind Blast
         if (onMe && CastSafe(c, 2000))
@@ -964,7 +968,7 @@ namespace BrainImpl
         // disc.team_dispel: heal buffs off the kill target while a teammate is on it (team above 60%, mana above the floor)
         if (Pm(c, PRM_DISC_TEAM_DISPEL) > 0.5f && !c.world && !bot->duel && c.allies.size() > 1 && dt && !IsHealerP(dt) && lh >= 60.0f &&
             mana > Pm(c, PRM_DISC_TEAM_DISPEL_MANA) && c.now - c.s->lastTeamDispelMs > uint32(Pm(c, PRM_DISC_TEAM_DISPEL_GAP_MS)) &&
-            !InBreakableCc(dt) && !DamageImmune(dt) && Dist(bot, dt) < 30.0f && Los(bot, dt))
+            !InBreakableCc(dt) && !SpellImmune(c, dt) && Dist(bot, dt) < 30.0f && Los(bot, dt))
         {
             bool mateOn = false;
             for (Player* a : c.allies)
@@ -996,7 +1000,7 @@ namespace BrainImpl
     bool DiscDamage(Ctx& c, Player* dt, float lh, bool wantStill)
     {
         Player* bot = c.bot;
-        bool lastOne = c.enemies.size() == 1;
+        bool lastOne = c.enemies.size() == 1 && !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));
         bool screamFar = OnCd(bot, Rank(c, P_SCREAM)) && bot->GetSpellCooldownDelay(Rank(c, P_SCREAM)) > 8000;
         uint32 swp = Rank(c, P_SWP);
         // Disc R1 (disc.mana_eco bit 1): team fight with an enemy DPS alive - below disc.eco_filler_mana no filler damage
@@ -1007,7 +1011,7 @@ namespace BrainImpl
                     100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < Pm(c, PRM_DISC_ECO_FILLER_MANA);
         for (Player* e : c.enemies)
         {
-            if (InBreakableCc(e) || DamageImmune(e) || e->HasAura(swp, bot->GetGUID()))
+            if (InBreakableCc(e) || SpellImmune(c, e) || e->HasAura(swp, bot->GetGUID()))
                 continue;
             if (poor && e != dt)
                 continue;
@@ -1054,7 +1058,7 @@ namespace BrainImpl
             !(dt && Hp(dt) < 50.0f) && (Pm(c, PRM_DISC_BURN_STEP) > 0.5f || CastSafe(c, 3000)))  // (burn_step: a kick on it locks Shadow only - no hold)
             for (Player* e : c.enemies)
             {
-                if (!IsHealerP(e) || InBreakableCc(e) || DamageImmune(e) || !e->GetMaxPower(POWER_MANA) || e->getPowerType() != POWER_MANA)
+                if (!IsHealerP(e) || InBreakableCc(e) || SpellImmune(c, e) || !e->GetMaxPower(POWER_MANA) || e->getPowerType() != POWER_MANA)
                     continue;
                 if (e->GetPower(POWER_MANA) * 100 < e->GetMaxPower(POWER_MANA) * 12)
                     continue;
@@ -1066,7 +1070,7 @@ namespace BrainImpl
         if (dt && !InBreakableCc(dt))
         {
             // v114b: execute / DoT / Mind Blast / offensive Penance first, then Holy Fire and Smite while standing
-            if (!DamageImmune(dt) && (!poor || Hp(dt) < 50.0f) && DiscOffense(c, dt, false))
+            if (!SpellImmune(c, dt) && (!poor || Hp(dt) < 50.0f) && DiscOffense(c, dt, false))
                 return true;
             if (poor)
                 return false;
