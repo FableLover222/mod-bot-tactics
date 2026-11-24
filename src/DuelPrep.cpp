@@ -992,6 +992,16 @@ public:
             }
             if (had)
                 p->SetControlled(false, UNIT_STATE_ROOT);
+            // Safety net (owner 2026-11-24: Dalaran crowd bot Caerine fought a whole duel rooted - the gate spectator
+            // hold and this prep root share UNIT_STATE_ROOT and one path left it set). A random bot in a duel is
+            // never held by us: lift a root that no aura explains and the spectator "stay" strategy.
+            if (PlayerbotAI* ai = GET_PLAYERBOT_AI(p); ai && sRandomPlayerbotMgr.IsRandomBot(p))
+            {
+                if (p->HasUnitState(UNIT_STATE_ROOT) && !p->HasAuraType(SPELL_AURA_MOD_ROOT))
+                    p->SetControlled(false, UNIT_STATE_ROOT);
+                if (ai->HasStrategy("stay", BOT_STATE_NON_COMBAT))
+                    ai->ChangeStrategy("-stay", BOT_STATE_NON_COMBAT);
+            }
         }
     }
 };
