@@ -7,6 +7,19 @@
 
 namespace BrainImpl
 {
+    // Raise Dead: spell_dk_raise_dead resets 46584's cooldown after the cast (the real cooldown is on the ghoul summon),
+    // so a guardian ghoul (no Master of Ghouls: GetPet() stays null) or a failed summon made the brain recast it every
+    // GCD - 32 casts in one arena and no damage (Keedori, 2026-11-24). One try per 2 minutes (the talented cooldown).
+    inline bool RaiseDeadReady(Ctx& c)
+    {
+        return !c.s->raiseDeadMs || getMSTimeDiff(c.s->raiseDeadMs, c.now) >= 120000;
+    }
+    inline bool RaiseDeadDone(Ctx& c)
+    {
+        c.s->raiseDeadMs = c.now ? c.now : 1;
+        return true;
+    }
+
     // ------------------------------------------------------------------------------------------------
     // Fable variant (challenge 2026-11-17): the same Unholy brain with a rune / runic power plan for a 1v1.
     // Switch: dk.fable_variant (Params.h), default 0 = everything below is skipped. 1 = all parts; any other value is a
@@ -195,7 +208,7 @@ namespace BrainImpl
             return true;
         // the ghoul comes back in melee too (after Death Pact: its damage and the next Gnaw for one GCD)
         Pet* pet = bot->GetPet();
-        if ((!pet || !pet->IsAlive()) && t && Cast(c, bot, D_RAISEDEAD, "raise dead"))
+        if ((!pet || !pet->IsAlive()) && t && RaiseDeadReady(c) && Cast(c, bot, D_RAISEDEAD, "raise dead") && RaiseDeadDone(c))
             return true;
         return false;
     }
@@ -411,7 +424,8 @@ namespace BrainImpl
         if (horn && !bot->HasAura(horn) && Cast(c, bot, D_HORN, "horn of winter"))
             return true;
         Pet* pet = bot->GetPet();
-        if ((!pet || !pet->IsAlive()) && t && Dist(bot, t) > Pm(c, PRM_UDK_RAISEDEAD_YD) && Cast(c, bot, D_RAISEDEAD, "raise dead"))
+        if ((!pet || !pet->IsAlive()) && t && Dist(bot, t) > Pm(c, PRM_UDK_RAISEDEAD_YD) && RaiseDeadReady(c) &&
+            Cast(c, bot, D_RAISEDEAD, "raise dead") && RaiseDeadDone(c))
             return true;
         return false;
     }

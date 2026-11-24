@@ -211,6 +211,7 @@ namespace BrainImpl
         uint32 engageMs = 0;         // team.burst_hold: first melee contact with a target in this fight
         uint32 lastRfMs = 0;         // hpal.cds: last Righteous Fury cast (no re-buy into a dispeller)
         uint32 discMs[3] = {0, 0, 0}; // core.shared_cd_fix: our last Recklessness / Retaliation / Shield Wall
+        uint32 raiseDeadMs = 0;       // last Raise Dead (SpecDkUnholy RaiseDeadReady: the core resets its cooldown)
         uint32 kickTradeUntil = 0;   // ... casts are not held / cancelled for a kick until then
         uint32 lastPeelMs = 0;
         // team.leash / team.healer_range (Cohesion.h)
