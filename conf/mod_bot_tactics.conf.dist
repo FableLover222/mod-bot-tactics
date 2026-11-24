@@ -592,6 +592,11 @@ BotTactics.Gate.Challenge.WaitSecs = 60
 BotTactics.Gate.ActiveZones = "12,1519"
 BotTactics.Gate.ActiveRange = 400
 
+#    BotTactics.Gate.ActiveMaxDz
+#        > 0: the ActiveRange test also needs the player within this many yd of the spot's height (ActiveZones still
+#        match on their own - leave them empty then). For Dalaran: the Underbelly is under the city streets.
+BotTactics.Gate.ActiveMaxDz = 0
+
 #    BotTactics.Gate.Factions
 #        "alliance" (default, the old behaviour), "horde" or "both": which random bots are recruited. With "both"
 #        the pairing is faction-blind (Alliance vs Horde duels are fine in a duel area).

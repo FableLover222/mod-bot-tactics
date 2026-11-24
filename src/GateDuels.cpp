@@ -132,6 +132,7 @@ namespace
         float challengeRange = 50.0f;
         uint32 challengeIdleMs = 20000, challengeChance = 10, challengeCooldownMs = 150000, challengeWaitMs = 60000;
         float activeRange = 400.0f;
+        float activeMaxDz = 0.0f;      // BotTactics.Gate.ActiveMaxDz (0 = off)
         std::unordered_set<uint32> activeZones{12, 1519};
         uint32 factions = 1; // GATE_FACT_* bit mask of the recruited factions (BotTactics.Gate.Factions)
         // zones whose bots are recruited first (BotTactics.Gate.PreferZones); empty = no preference
@@ -2357,6 +2358,16 @@ namespace
     }
 
     // Cheap: only the (few) real players are looked at; the full player list is scanned every 10 s.
+    // ActiveZones, or within ActiveRange yd (2D) and, when ActiveMaxDz > 0, within that many yd of the spot's height
+    // (Dalaran: the Underbelly lies under the city streets, a zone id cannot tell them apart).
+    bool NearSpot(Player* p)
+    {
+        if (cfg.activeZones.count(p->GetZoneId()))
+            return true;
+        return DistSpot(p) <= cfg.activeRange &&
+               (cfg.activeMaxDz <= 0.0f || std::fabs(p->GetPositionZ() - cfg.z) <= cfg.activeMaxDz);
+    }
+
     Player* ActivePlayer()
     {
         if (!g.realScanned || g.now - g.lastRealScan >= 10000)
@@ -2366,7 +2377,7 @@ namespace
             Player* p = FindP(rg);
             if (!p || !p->IsInWorld() || p->GetMapId() != cfg.mapId)
                 continue;
-            if (cfg.activeZones.count(p->GetZoneId()) || DistSpot(p) <= cfg.activeRange)
+            if (NearSpot(p))
                 return p;
         }
         return nullptr;
@@ -2377,7 +2388,7 @@ namespace
     bool NearGate(Player* p)
     {
         return p && p->IsInWorld() && p->GetMapId() == cfg.mapId &&
-               (cfg.activeZones.count(p->GetZoneId()) || DistSpot(p) <= cfg.activeRange);
+               NearSpot(p);
     }
 
     // The reference real player (kept while he stays near, else the one nearest the spot) and the band around his
@@ -2559,6 +2570,7 @@ namespace
         cfg.challengeCooldownMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Challenge.CooldownSecs", 150) * 1000;
         cfg.challengeWaitMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Challenge.WaitSecs", 60) * 1000;
         cfg.activeRange = sConfigMgr->GetOption<float>("BotTactics.Gate.ActiveRange", 400.0f);
+        cfg.activeMaxDz = std::max(0.0f, sConfigMgr->GetOption<float>("BotTactics.Gate.ActiveMaxDz", 0.0f));
         cfg.activeZones = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Gate.ActiveZones", "12,1519"));
         cfg.preferZones = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Gate.PreferZones", "12,1519"));
         {
