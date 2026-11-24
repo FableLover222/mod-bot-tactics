@@ -209,6 +209,385 @@ namespace BrainImpl
         return (Rooted(m) && d >= 7.0f) || (Slowed(m) && d >= 12.0f);
     }
 
+    // hunter.vs_melee (Params.h; all three hunter specs; 0 = the rules before). Arena replay
+    // parena_20261124_211927_Red_2v2 (Assassination rogue + Disc vs MM hunter + Disc): the hunter spent most of the
+    // match 0-4 yd from the rogue under Crippling Poison (30% run speed). Every tick with the rogue in reach went to
+    // HF_MELEE "raptor strike (cannot outrun)" (59 samples) or a kite at 30% speed (50). The anti-melee tools sit
+    // behind 1v1-only rules (HF_TRAP Scatter -> Freezing Arrow: c.enemies.size() == 1; HF_STEALTH Flare: no enemy
+    // visible); Master's Call on ourselves waits for "the melee is free and Disengage is down" (HF_NOWASTE; the rogue
+    // is clipped, so never); Disengage waits for a slowed melee and lands us 15 yd away still at 30%; Deterrence waits
+    // for 35% health. 0 Scatter Shots, Freezing Arrows, Deterrences, Flares.
+    //   HM_CHAIN    the melee on us gets our short hold (MM Scatter Shot - no minimum range -, BM Intimidation, SV
+    //               Wyvern Sting) when the long CC can follow (or we are low and an escape can); then pet and shots
+    //               off it, out of its reach (Disengage, Master's Call, walk), Freezing Arrow on it - or Freezing Trap
+    //               at our feet when it stands on us (it walks through when the hold ends). No hold on a unit with
+    //               our team's damage over time on it (it would break at once).
+    //   HM_DETER    Deterrence into the burst: health fell 18% within 3 s with a melee within 6 yd (below 80%), or the
+    //               moment a stun / loss of control on us ends with the melee on us (below 75%). During it: face the
+    //               melee (as hunter.r1 bit 8; parry / deflect work from the front only).
+    //   HM_FREE     snared / rooted with a melee within 8 yd: Master's Call on ourselves (removes Crippling Poison /
+    //               Hamstring and keeps snares off for 4 s), then Wing Clip / Frost Trap in melee and Disengage away.
+    //   HM_NORAPTOR HF_MELEE's stand-and-Raptor-Strike only as the last resort: Disengage, Master's Call and the short
+    //               hold all on cooldown.
+    //   HM_PET      the pet goes onto the melee on us (not onto the shot target), and its root / stun (Pin, Web, Venom
+    //               Web Spray, Sonic Blast) and BM Intimidation peel it.
+    //   HM_FLARE    arena: Flare while a never-seen enemy is in stealth (on the point between us and our healer), and
+    //               on the spot where a stealthed enemy vanished within the last 3 s.
+    enum : uint32 { HM_CHAIN = 1, HM_DETER = 2, HM_FREE = 4, HM_NORAPTOR = 8, HM_PET = 16, HM_FLARE = 32 };
+    enum : uint32
+    {
+        HM_INTIM = 19577, HM_INTIM_STUN = 24394, HM_WYVERN = 19386, HM_FTRAP = 1499, HM_FLARE_ID = 1543
+    };
+    inline bool HunterVm(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_VS_MELEE)) & bit) != 0;
+    }
+
+    // damage over time from our team (us, our pet, a teammate) on u: a Scatter Shot / Wyvern Sting would break at once
+    bool HmTeamDotOn(Ctx& c, Unit* u)
+    {
+        for (AuraType at : {SPELL_AURA_PERIODIC_DAMAGE, SPELL_AURA_PERIODIC_LEECH, SPELL_AURA_PERIODIC_DAMAGE_PERCENT})
+            for (AuraEffect const* eff : u->GetAuraEffectsByType(at))
+            {
+                if (CcOurs(c, eff->GetCasterGUID()))
+                    return true;
+                for (Player* a : c.allies)
+                    if (a->GetGUID() == eff->GetCasterGUID())
+                        return true;
+            }
+        return false;
+    }
+
+    // our short hold on e (Scatter Shot, the pet's Intimidation stun, Wyvern Sting): ms left, 0 = none
+    int32 HmHoldMs(Ctx& c, Unit* e, bool& sleep)
+    {
+        Player* bot = c.bot;
+        int32 best = 0;
+        sleep = false;
+        if (uint32 sc = Rank(c, H_SCATTER))
+            if (Aura* a = e->GetAura(sc, bot->GetGUID()))
+                best = std::max(best, a->GetDuration());
+        if (Aura* a = e->GetAura(HM_INTIM_STUN))
+            if (Pet* pet = bot->GetPet())
+                if (a->GetCasterGUID() == pet->GetGUID() || a->GetCasterGUID() == bot->GetGUID())
+                    best = std::max(best, a->GetDuration());
+        if (uint32 wy = Rank(c, HM_WYVERN))
+            if (Aura* a = e->GetAura(wy, bot->GetGUID()))
+                if (a->GetDuration() > best)
+                {
+                    best = a->GetDuration();
+                    sleep = true;
+                }
+        return best;
+    }
+
+    bool HmPetOk(Player* bot)
+    {
+        Pet* pet = bot->GetPet();
+        return pet && pet->IsAlive() && !Controlled(pet) && pet->GetDistance(bot) < 40.0f;
+    }
+
+    // HM_NORAPTOR: an escape / hold is still ready - keep running instead of standing in melee
+    bool HmEscapeLeft(Ctx& c, Kit const& k, Player* m)
+    {
+        Player* bot = c.bot;
+        if (k.escape && !Rooted(bot) && !OnCd(bot, Rank(c, k.escape)))
+            return true;
+        if (k.freedomSelf && HmPetOk(bot) && !OnCd(bot, Rank(c, k.freedomSelf)))
+            return true;
+        uint32 const sc = Rank(c, H_SCATTER);
+        if (sc && !OnCd(bot, sc) && BtPvp::DrAllows(m, sc))
+            return true;
+        if (HmPetOk(bot) && !OnCd(bot, Rank(c, HM_INTIM)))
+            return true;
+        uint32 const wy = Rank(c, HM_WYVERN);
+        return wy && !OnCd(bot, wy) && BtPvp::DrAllows(m, wy);
+    }
+
+    // HM_PET: the unit the pet attacks instead of the shot target (the melee on us), or nullptr
+    Unit* HmPetPeel(Ctx& c, Player* onMe)
+    {
+        if (!HunterVm(c, HM_PET) || !onMe || PhysImmune(onMe) || InBreakableCc(onMe) || Dist(c.bot, onMe) > 8.0f)
+            return nullptr;
+        return onMe;
+    }
+
+    // HM_PET: the pet's own root / stun on the melee on us, BM Intimidation (off-GCD; never ends the tick)
+    void HmPetCc(Ctx& c, Player* m)
+    {
+        Player* bot = c.bot;
+        Pet* pet = bot->GetPet();
+        if (!m || !pet || !pet->IsAlive() || Controlled(pet) || Controlled(m) || Rooted(m) || InBreakableCc(m) ||
+            PhysImmune(m) || Dist(bot, m) > 8.0f || pet->GetCurrentSpell(CURRENT_GENERIC_SPELL))
+            return;
+        // Pin (crab), Web (spider), Venom Web Spray (silithid), Sonic Blast (bat): every rank, highest first
+        static uint32 const PET_CC[] = {53548, 53547, 53546, 53545, 53544, 50245, 4167,  55509, 55508, 55507,
+                                        55506, 55505, 54706, 53568, 53567, 53566, 53565, 53564, 50519};
+        for (uint32 id : PET_CC)
+            if (pet->HasSpell(id) && !pet->HasSpellCooldown(id))
+            {
+                if (pet->CastSpell(m, id, false) == SPELL_CAST_OK)
+                {
+                    Act(c, "pet cc (melee on us)");
+                    return;
+                }
+                break;
+            }
+        if (Rank(c, HM_INTIM) && pet->GetDistance(m) < 6.0f && !m->HasAuraType(SPELL_AURA_MOD_STUN) &&
+            BtPvp::DrAllows(m, Rank(c, HM_INTIM)) && Hp(bot) < 90.0f)
+            Cast(c, bot, HM_INTIM, "intimidation (peel)", true);
+    }
+
+    // HM_DETER: health ring (one sample per 500 ms) and the drop over the last 3 s
+    float HmHpDrop(Ctx& c)
+    {
+        BotState& s = *c.s;
+        float const hp = Hp(c.bot);
+        if (!s.hmHpMs || c.now - s.hmHpMs > 5000)
+        {
+            for (float& v : s.hmHp)
+                v = hp;
+            s.hmHpMs = c.now;
+        }
+        else if (c.now - s.hmHpMs >= 500)
+        {
+            s.hmHpI = uint8((s.hmHpI + 1) % 6);
+            s.hmHp[s.hmHpI] = hp;
+            s.hmHpMs = c.now;
+        }
+        float hi = hp;
+        for (float v : s.hmHp)
+            hi = std::max(hi, v);
+        return hi - hp;
+    }
+
+    bool HmDeter(Ctx& c, Kit const& k, Player* onMe, float drop)
+    {
+        Player* bot = c.bot;
+        uint32 const det = Rank(c, k.immune);
+        if (!det || bot->HasAura(det) || OnCd(bot, det))
+            return false;
+        Player* m = MeleeOn(c, bot, 6.0f);
+        if (!m && onMe && Dist(bot, onMe) <= 6.0f)
+            m = onMe;
+        if (!m || PhysImmune(m))
+            return false;
+        float const hp = Hp(bot);
+        bool const burst = drop >= 18.0f && hp < 80.0f;
+        bool const afterCc = c.s->ctrlEndMs && c.now - c.s->ctrlEndMs < 1500 && hp < 75.0f;
+        if (!burst && !afterCc)
+            return false;
+        if (Cast(c, bot, k.immune, burst ? "deterrence (melee burst on us)" : "deterrence (out of the stun)", true))
+        {
+            c.s->kiteUntil = c.now + 5000;
+            return true;
+        }
+        return false;
+    }
+
+    // HM_CHAIN: hold -> out -> Freezing Arrow / Trap
+    bool HmChain(Ctx& c, Kit const& k, Player* tgt, Player* onMe)
+    {
+        Player* bot = c.bot;
+        // 1. a melee in our hold: nothing of ours on it, out of its reach, then the long CC
+        for (Player* e : c.enemies)
+        {
+            if (!IsMeleeP(e) || Dist(bot, e) > 20.0f)
+                continue;
+            bool sleep = false;
+            int32 const left = HmHoldMs(c, e, sleep);
+            if (left <= 0)
+                continue;
+            bool const stun = e->HasAura(HM_INTIM_STUN);
+            if (Pet* pet = bot->GetPet())
+                if (pet->GetVictim() == e && !stun)
+                    PetAttack(c, tgt && tgt != e && !InBreakableCc(tgt) ? tgt : nullptr);
+            if (Spell* ar = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+                if (ar->m_targets.GetUnitTarget() == e && !stun)
+                    bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            float const d = Dist(bot, e);
+            uint32 const fa = Rank(c, H_FREEZEARROW);
+            bool const longOk = !sleep && left > 300 && !DamageImmune(e) && fa && BtPvp::DrAllows(e, fa);
+            // (CastSpell refuses it inside a minimum range - then the step out below)
+            if (longOk && Ready(c, fa) && CastAt(c, e, H_FREEZEARROW, "freezing arrow (melee in our hold)"))
+            {
+                PetAttack(c, tgt && tgt != e && !InBreakableCc(tgt) ? tgt : nullptr);
+                return true;
+            }
+            if (d >= 9.0f)
+                continue;
+            float lf = 0.0f;
+            if (left > 600 && !Rooted(bot) && k.escape && Ready(c, Rank(c, k.escape)) && LeapFacing(c, e, lf))
+            {
+                if (MovingNow(bot))
+                    StopMove(c);
+                bot->SetOrientation(lf);
+                bot->SetFacingTo(lf);
+                if (Cast(c, bot, k.escape, "disengage (out of the hold)"))
+                    return true;
+            }
+            if (Slowed(bot) && k.freedomSelf && HmPetOk(bot) &&
+                Cast(c, bot, k.freedomSelf, "master's call (out of the hold)", true))
+                return true;
+            uint32 const ft = Rank(c, HM_FTRAP);
+            if (longOk && d <= 3.5f && left > 800 && ft && Ready(c, ft) &&
+                Cast(c, bot, HM_FTRAP, "freezing trap (feet, melee in our hold)"))
+                return true;
+            float x, y, z;
+            if (!Rooted(bot) && AwayPoint(c, e, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
+            {
+                if (bot->GetVictim() == e)
+                    bot->AttackStop();
+                MoveTo(c, x, y, z, "step out (melee in our hold)");
+                return true;
+            }
+        }
+        // 2. start it on the melee on us
+        if (!onMe || Controlled(onMe) || InBreakableCc(onMe) || PhysImmune(onMe) || DamageImmune(onMe) ||
+            onMe->HasAura(A_BLADESTORM) || Dist(bot, onMe) > 8.0f)
+            return false;
+        if (tgt && tgt != onMe && Hp(tgt) < 25.0f && Hp(bot) > 50.0f)
+            return false;  // the kill comes first
+        uint32 const fa = Rank(c, H_FREEZEARROW);
+        uint32 const ft = Rank(c, HM_FTRAP);
+        bool const longNext = (fa && !OnCd(bot, fa) && BtPvp::DrAllows(onMe, fa)) || (ft && !OnCd(bot, ft));
+        bool const escNext = (k.escape && !OnCd(bot, Rank(c, k.escape))) ||
+                             (k.freedomSelf && HmPetOk(bot) && !OnCd(bot, Rank(c, k.freedomSelf)));
+        if (!longNext && !(Hp(bot) < 55.0f && escNext))
+            return false;
+        bool const dot = HmTeamDotOn(c, onMe);
+        uint32 const sc = Rank(c, H_SCATTER);
+        if (sc && !dot && BtPvp::DrAllows(onMe, sc) &&
+            Cast(c, onMe, H_SCATTER, "scatter shot (melee on us, trap next)"))
+        {
+            PetAttack(c, tgt && tgt != onMe && !InBreakableCc(tgt) ? tgt : nullptr);
+            return true;
+        }
+        // BM: Intimidation (the pet must reach it first; the stun does not break on damage)
+        if (uint32 im = Rank(c, HM_INTIM))
+            if (Pet* pet = bot->GetPet())
+                if (pet->IsAlive() && !Controlled(pet) && !OnCd(bot, im) && BtPvp::DrAllows(onMe, im) &&
+                    !onMe->HasAuraType(SPELL_AURA_MOD_STUN))
+                {
+                    if (pet->GetDistance(onMe) < 6.0f)
+                    {
+                        if (Cast(c, bot, HM_INTIM, "intimidation (melee on us, trap next)", true))
+                            return true;
+                    }
+                    else
+                        PetAttack(c, onMe);
+                }
+        // SV: Wyvern Sting (a sleep: walk out, it ends in a damage over time)
+        uint32 const wy = Rank(c, HM_WYVERN);
+        if (wy && !dot && BtPvp::DrAllows(onMe, wy) && Cast(c, onMe, HM_WYVERN, "wyvern sting (melee on us)"))
+        {
+            PetAttack(c, tgt && tgt != onMe && !InBreakableCc(tgt) ? tgt : nullptr);
+            return true;
+        }
+        return false;
+    }
+
+    // HM_FREE: snared with a melee on us - Master's Call, then the step away
+    bool HmFree(Ctx& c, Kit const& k, Player* onMe)
+    {
+        Player* bot = c.bot;
+        if (!onMe || Controlled(onMe) || PhysImmune(onMe))
+            return false;
+        float const d = Dist(bot, onMe);
+        if (d > 8.0f)
+            return false;
+        if (Slowed(bot))
+        {
+            if (k.freedomSelf && HmPetOk(bot) && Cast(c, bot, k.freedomSelf, "master's call self (melee on us)", true))
+                return true;
+            return false;  // (could not: Wing Clip / Disengage as before)
+        }
+        bool const immuneUp = k.immune && bot->HasAura(Rank(c, k.immune));
+        bool const noSnare = SnareImmune(onMe);
+        bool clipOn = false;
+        if (k.slowMelee)
+            if (Aura* wc = onMe->GetAura(Rank(c, k.slowMelee), bot->GetGUID()))
+                clipOn = wc->GetDuration() > 2000;
+        if (!immuneUp && d <= 5.0f && k.slowMelee && !noSnare && !clipOn && !Slowed(onMe) &&
+            Cast(c, onMe, k.slowMelee, "wing clip (step away)"))
+            return true;
+        float lf = 0.0f;
+        if (k.escape && d <= 6.0f && !Rooted(bot) && (Slowed(onMe) || clipOn || noSnare || Hp(bot) < 50.0f) &&
+            Ready(c, Rank(c, k.escape)) && LeapFacing(c, onMe, lf))
+        {
+            // Frost Trap first (it lands under the melee as we leap)
+            if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap (then disengage)"))
+                return true;
+            if (MovingNow(bot))
+                StopMove(c);
+            bot->SetOrientation(lf);
+            bot->SetFacingTo(lf);
+            if (Cast(c, bot, k.escape, "disengage (free, melee on us)"))
+            {
+                c.s->kiteUntil = c.now + 2500;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // HM_FLARE (arena)
+    bool HmFlare(Ctx& c)
+    {
+        Player* bot = c.bot;
+        uint32 const fl = Rank(c, HM_FLARE_ID);
+        if (!fl || !Ready(c, fl) || !c.bg || !c.bg->isArena() || c.bg->GetStatus() != STATUS_IN_PROGRESS)
+            return false;
+        for (Ctx::Ghost const& g : c.hidden)
+        {
+            if (!g.p->IsAlive() || !g.p->HasStealthAura() || g.age > 3000 || bot->GetDistance(g.x, g.y, g.z) > 29.0f)
+                continue;
+            if (bot->CastSpell(g.x, g.y, g.z, fl, false) == SPELL_CAST_OK)
+            {
+                Act(c, "flare (stealth enemy vanished)");
+                return true;
+            }
+        }
+        TeamId const foe = bot->GetBgTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE;
+        if (c.bg->GetAlivePlayersCountByTeam(foe) <= c.enemies.size() + c.hidden.size())
+            return false;
+        // not once it opened on one of us (a melee in reach of a teammate is seen anyway)
+        for (Player* a : c.allies)
+            if (MeleeOn(c, a, 8.0f))
+                return false;
+        float x = bot->GetPositionX(), y = bot->GetPositionY(), z = bot->GetPositionZ();
+        if (c.healer && c.healer != bot && Dist(bot, c.healer) <= 16.0f)
+        {
+            x = (x + c.healer->GetPositionX()) * 0.5f;
+            y = (y + c.healer->GetPositionY()) * 0.5f;
+            z = (z + c.healer->GetPositionZ()) * 0.5f;
+        }
+        if (bot->CastSpell(x, y, z, fl, false) == SPELL_CAST_OK)
+        {
+            Act(c, "flare (stealth opener)");
+            return true;
+        }
+        return false;
+    }
+
+    bool HunterVsMelee(Ctx& c, Kit const& k, Player* tgt, Player* onMe, bool casting)
+    {
+        if (c.bot->getClass() != CLASS_HUNTER || Pm(c, PRM_HUNTER_VS_MELEE) < 0.5f)
+            return false;
+        float const drop = HmHpDrop(c);
+        if (HunterVm(c, HM_DETER) && HmDeter(c, k, onMe, drop))
+            return true;
+        if (casting)
+            return false;
+        if (HunterVm(c, HM_CHAIN) && HmChain(c, k, tgt, onMe))
+            return true;
+        if (HunterVm(c, HM_FREE) && HmFree(c, k, onMe))
+            return true;
+        if (HunterVm(c, HM_PET))
+            HmPetCc(c, onMe);
+        return HunterVm(c, HM_FLARE) && HmFlare(c);
+    }
+
     void RangedTick(Ctx& c, RangedSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -243,6 +622,10 @@ namespace BrainImpl
             return;
         if (sp.Reflex && sp.Reflex(c, tgt, onMe, ManaPct(bot)))
             return;
+        // hunter.vs_melee (HM_*): the anti-melee chain (hold -> out -> trap, Deterrence, Master's Call, Flare)
+        if (HunterVsMelee(c, k, tgt, onMe, casting))
+            return;
+        Unit* const petPeel = HmPetPeel(c, onMe);
 
         // Guide (MM duel notes): pre-immunity when a gap-closer is coming (warrior 8-25 yd with Intercept ready, DK
         // within 30 yd with Death Grip ready) - before it lands, not after.
@@ -464,7 +847,9 @@ namespace BrainImpl
                 }
                 // hunter.r1 HR_DETFACE: Deterrence works from the front only. A melee next to us that is at least as fast
                 // as we are hits our back all the way - stand and face it for these 5 s (no attack possible anyway).
-                if (immuneUp && HunterR1(c, HR_DETFACE) && d <= 7.0f && !Rooted(onMe) && !Controlled(onMe) &&
+                // (hunter.vs_melee HM_DETER: the same)
+                if (immuneUp && (HunterR1(c, HR_DETFACE) || HunterVm(c, HM_DETER)) && d <= 7.0f && !Rooted(onMe) &&
+                    !Controlled(onMe) &&
                     bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f)
                 {
                     if (MovingNow(bot))
@@ -483,7 +868,8 @@ namespace BrainImpl
                 // Fight it face to face (auto attack, Raptor Strike) until a tool is back - the peel block above runs first
                 // every tick (Wing Clip, Scatter, Disengage, Master's Call).
                 if (run && HunterV2(c, HF_MELEE) && d <= 5.5f && !Rooted(onMe) && !Controlled(onMe) && !immuneUp && !PhysImmune(onMe) &&
-                    bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f)
+                    bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f &&
+                    !(HunterVm(c, HM_NORAPTOR) && HmEscapeLeft(c, k, onMe)))
                 {
                     if (MovingNow(bot) && s.moving)
                         StopMove(c);
@@ -497,8 +883,8 @@ namespace BrainImpl
                 {
                     float x, y, z;
                     Unit* shotT = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
-                    if (shotT)
-                        PetAttack(c, shotT);
+                    if (shotT || petPeel)
+                        PetAttack(c, petPeel ? petPeel : shotT);
                     // (the attack mode is armed at the next stop: arming needs facing, which would turn us backwards
                     // on the run. An armed Auto Shot / attack victim keeps the bot turned to the target on a running
                     // spline = backpedal, so both are dropped for the run.)
@@ -658,7 +1044,7 @@ namespace BrainImpl
             return;
         }
 
-        PetAttack(c, tgt);
+        PetAttack(c, petPeel ? petPeel : tgt);
 
         // hunter.r3 H3_RANGE: a lone caster that reaches 30 yd - fight it from beyond that
         float farR = 33.0f;
