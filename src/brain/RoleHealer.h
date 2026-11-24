@@ -348,15 +348,22 @@ namespace BrainImpl
                                   c.enemies.size();
         // shaman.resto3 bit 128 (RSHAM R3): our partner Sapped while an enemy is unseen - the rogue stands next to it and
         // opens on us next (19 of 32 brain matches vs rogue + Disc: Sap on our rogue at ~5 s, Cheap Shot on the shaman
-        // 1.3-1.8 s later at 6-10 yd, the shaman still walking "to partner"). Back off from the partner, up to 38 yd away
+        // 1.3-1.8 s later at 6-10 yd, the shaman still walking "to partner"). Back off from the partner to 36 yd and hold there
         // (its Sap ends with the first damage, our heals still reach it); the emergency hook drops the shield / Earthbind.
         bool shamSapRun = false;
         if (shamHold && !onMe && (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & 128u) && !Rooted(bot))
             for (Player* a : c.allies)
-                if (a != bot && a->IsAlive() && ai::pvp::IsSapped(a) && Dist(bot, a) < 38.0f)
+                if (a != bot && a->IsAlive() && ai::pvp::IsSapped(a))
                 {
                     float x, y, z;
-                    if (AwayPoint(c, a, 10.0f, nullptr, x, y, z))
+                    // (far enough: hold there - the "to partner" state would walk us back in)
+                    if (Dist(bot, a) >= 36.0f)
+                    {
+                        if (s.moving && MovingNow(bot))
+                            StopMove(c);
+                        shamSapRun = true;
+                    }
+                    else if (AwayPoint(c, a, 10.0f, nullptr, x, y, z))
                     {
                         MoveTo(c, x, y, z, "back off (partner sapped)");
                         shamSapRun = true;
