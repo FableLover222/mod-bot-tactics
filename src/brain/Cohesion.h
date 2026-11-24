@@ -1,7 +1,7 @@
 /*
  * mod-bot-tactics - PvP brain: arena team cohesion (team.leash, team.healer_range).
  *
- * Owner 2026-11-24: a Sapped enemy's teammate runs too farYd away to kill, and the healer cannot heal its companion.
+ * Owner 2026-11-24: a Sapped enemy's teammate runs too far away to kill, and the healer cannot heal its companion.
  * Replays (parena_20261124_*): an enemy DPS was > 40 yd from its own healer in 59% of the samples of a Holy paladin
  * team, 40% of a Resto shaman team, 0-2% with Disc (RoleHealer.h walks to its partner). Neither the DPS roles (chase /
  * approach regardless of the healer) nor the old playerbots healer AI have a partner range rule.
