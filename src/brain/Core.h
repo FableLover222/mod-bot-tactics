@@ -189,6 +189,10 @@ namespace BrainImpl
         uint32 rangeRunEndMs = 0;    // ... last try that did not get us out (the target follows): no new try for 12 s
         float shotFar = 0.0f;    // hunter.r3 H3_RANGE: Auto Shot is armed up to this distance (0 = 34 yd)
         bool viperLow = false;   // hunter.r3 H3_MANA: Aspect of the Viper phase (30% .. 60% mana)
+        float hmHp[6] = {};      // hunter.vs_melee HM_DETER: our health %, one sample per 500 ms (3 s)
+        uint32 hmHpMs = 0;       // ... last sample (0 = none yet)
+        uint8 hmHpI = 0;         // ... ring index
+        uint32 ctrlEndMs = 0;    // last ms a loss of control on us ended (BrainImpl)
         // melee
         ObjectGuid swapTo;       // local target override (unreachable kill target / healer CC swap)
         uint32 swapUntil = 0;

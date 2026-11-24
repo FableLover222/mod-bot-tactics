@@ -830,7 +830,10 @@ namespace BrainImpl
             return true;
         }
         if (s.st == St::Controlled)
+        {
             s.st = St::None;
+            s.ctrlEndMs = c.now;  // (hunter.vs_melee HM_DETER: Deterrence right after the stun)
+        }
 
         // v108: a mounted bot casts nothing (Player::CastSpell fails mounted, melee swings do not happen): the playerbots
         // engine mounts before the fight (world start 25 yd apart) and the brain then chased mounted for the whole
