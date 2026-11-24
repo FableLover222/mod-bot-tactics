@@ -69,6 +69,7 @@ namespace
         "28836,"                                            // Four Horsemen: Mark damage
         "28798,54100,"                                      // Faerlina: Frenzy
         "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
+        "28062,28085,"                                      // Thaddius: Positive / Negative Charge damage (player-cast)
         "58766,57835,57935,58835,"                          // Sartharion: drake / Shadron immunities, Twilight Torment
         "65875,67303,67304,67305,65876,67306,67307,67308,"  // Twin Val'kyr: Twin's Pact
         "26662,47008,64238,"                                // Berserk ids (also blocked by name)
