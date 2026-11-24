@@ -212,6 +212,10 @@ namespace BrainImpl
             int32 left = cs->GetCastTimeRemaining();
             // a bait-school cast is the fake cast: let them kick it, it only locks that school
             bool bait = sp.baitSchoolMask && cs->GetSpellInfo()->GetSchoolMask() == sp.baitSchoolMask;
+            // (shaman.resto4 bit 256: a Restoration shaman's Lava Burst is its bait - let the kick have it)
+            if (bot->getClass() == CLASS_SHAMAN && (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & 256u) &&
+                cs->GetSpellInfo()->GetSchoolMask() == SPELL_SCHOOL_MASK_FIRE)
+                bait = true;
             if (!bait && left > 250 && c.now >= s.kickTradeUntil && InterruptThreat(c, uint32(left), true))
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);

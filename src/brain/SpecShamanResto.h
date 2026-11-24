@@ -96,7 +96,11 @@ namespace BrainImpl
     //   RS4_SHIELDPURGE (R1 Ret partner vs rogue + Disc: the enemy rogue went below 30% in 5 of 15 matches, PW:S / heals
     //              ate the Ret's damage) the absorb shield on our partner's target is Purged at once (1.5 s apart, team
     //              above 50%, mana above 15%), right after Riptide - 350 mana against the Disc's 900-mana shield.
-    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8, RS4_HEALECO = 16, RS4_PURGEECO = 32, RS4_SHIELDPURGE = 64 };
+    //   128         RoleHealer.h: stand and heal under a melee in an arena (no pillar / slowed-melee kite).
+    //   RS4_LVBBAIT (Unholy DK + Disc: Mind Freeze landed on the "fake cast" Lesser Healing Wave 70 ms in, every heal and
+    //              totem of ours is Nature - 4 s of nothing) the bait for a ready melee kick is a Lava Burst at the kicker
+    //              (Fire; an interrupted cast costs no mana); RoleHealer.h lets a Fire cast run into the kick.
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8, RS4_HEALECO = 16, RS4_PURGEECO = 32, RS4_SHIELDPURGE = 64, RS4_LVBBAIT = 256 };
     bool RSham4(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -643,7 +647,20 @@ namespace BrainImpl
         bool const lhwHold = healEco && lh >= 65.0f && ripId && low->HasAura(ripId, bot->GetGUID()) && AttackersOf(c, low) < 2;
         if (lh < 80.0f && !lhwHold && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave"))
             return true;
-        if (HealerFakeCast(c, low, E_LHW))
+        // RS4_LVBBAIT (see the enum): the bait is a Lava Burst at the kicker, not a Lesser Healing Wave
+        if (RSham4(c, RS4_LVBBAIT))
+        {
+            BotState& s = *c.s;
+            if (lh <= 85.0f && lh >= 25.0f && c.now - s.lastBaitMs >= 6000)
+                if (Player* thr = InterruptThreat(c, 1600, true))
+                    if (!InBreakableCc(thr) && !DamageImmune(thr) && Dist(bot, thr) < 30.0f && Los(bot, thr) &&
+                        Cast(c, thr, E_LVB, "bait: lava burst at the kicker"))
+                    {
+                        s.lastBaitMs = c.now;
+                        return true;
+                    }
+        }
+        else if (HealerFakeCast(c, low, E_LHW))
             return true;
         if (fixHeal)
         {
