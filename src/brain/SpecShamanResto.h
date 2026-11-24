@@ -59,9 +59,56 @@ namespace BrainImpl
     //               slot: not over a Tremor Totem against a priest / warlock / warrior unless we are below 40%.
     //   RS3_PURGE   Purge any enemy buff worth it (shield / HoT / Prayer of Mending / Spellsteal list), every 4 s.
     //   64          RoleHealer.h: arena, an enemy alive but unseen (stealth): no walk toward the enemy (peek / shear step).
-    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16, RS3_PURGE = 32 };
+    //   RS3_OPENER  (RSHAM R3) arena opener vs a stealthed rogue. Rogue + Restoration vs rogue + Disc (rsham4 / rsham5, 32
+    //               brain matches): in 19 the enemy rogue Sapped our rogue at 4.9-5.6 s and Cheap Shot the shaman 1.3-1.8 s
+    //               later, 6-10 yd from it - the shaman kept walking to its sapped partner, that is into the rogue. While
+    //               an enemy is unseen Earth Shield goes on us (RShamEarthShield); a partner in Sap: Stoneclaw shield
+    //               (glyph) or Earthbind at our feet, Riptide on us, and RoleHealer.h backs off from the partner.
+    enum : uint32
+    {
+        RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16, RS3_PURGE = 32, RS3_OPENER = 128
+    };
 
     bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }
+
+    // arena: an enemy alive that none of us has in sight (a rogue in stealth since the gates)
+    bool RShamArenaUnseen(Ctx& c)
+    {
+        return c.bg && c.bg->isArena() &&
+               c.bg->GetAlivePlayersCountByTeam(c.bot->GetBgTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE) >
+                   c.enemies.size();
+    }
+    Player* RShamSappedMate(Ctx& c)
+    {
+        for (Player* a : c.allies)
+            if (a != c.bot && a->IsAlive() && ai::pvp::IsSapped(a))
+                return a;
+        return nullptr;
+    }
+
+    // shaman.resto_mana_floor (RSHAM R3, the idea of disc.mana_floor). The brain spent its early mana on damage and Purge
+    // with the team full (rsham4 / rsham5 vs rogue + Disc: Purge every 4 s, Flame Shock / Lava Burst / Lightning Bolt,
+    // and while the enemy rogue was still in stealth the 1v1 "flame shock (duel)" rule on the Disc - c.enemies held only
+    // the priest) and was dry at 80-90 s with the enemy Disc at 25%. With the floor set: no offense while an arena enemy
+    // is unseen; in a team fight with an enemy healer alive, damage and buff Purges only above the floor unless the target
+    // is below 35%. true = offense on t is allowed.
+    bool RShamOffOk(Ctx& c, Player* t)
+    {
+        float const floor = Pm(c, PRM_SHAMAN_RESTO_MANA_FLOOR);
+        if (floor <= 0.0f)
+            return true;
+        if (RShamArenaUnseen(c))
+            return false;
+        if (c.enemies.size() < 2 || c.bot->duel)
+            return true;
+        bool healer = false;
+        for (Player* e : c.enemies)
+            if (IsHealerP(e))
+                healer = true;
+        if (!healer || (t && Hp(t) < 35.0f))
+            return true;
+        return 100.0f * c.bot->GetPower(POWER_MANA) / std::max<uint32>(1, c.bot->GetMaxPower(POWER_MANA)) > floor;
+    }
     bool RShamEco(Ctx& c)
     {
         return RSham2(c, RS2_ECO) || (c.enemies.size() >= 2 && !c.bot->duel && RSham3(c, RS3_ECO));
@@ -224,8 +271,22 @@ namespace BrainImpl
                                !(onMe && Hp(bot) < 50.0f && Hp(pt) > 70.0f);
         if (esPartner)
             want = pt;
+        // RS3_OPENER: while an arena enemy is unseen the shield is on us (the stealthed rogue opens on the healer once it
+        // has Sapped the partner); once the fight is on, the rules above move it
+        bool const opener = RSham3(c, RS3_OPENER) && !ptPressed && RShamArenaUnseen(c);
+        if (opener)
+            want = bot;
         if (holder == want)
             return false;
+        if (opener)
+        {
+            if (c.now - sm.esMs >= 6000 && Cast(c, bot, E_EARTHSHIELD, "earth shield (unseen enemy)"))
+            {
+                sm.esMs = c.now;
+                return true;
+            }
+            return false;
+        }
         if (esPartner && holder == bot ? c.now - sm.esMs < 4000 : holder ? (c.now - sm.esMs < 10000 || Hp(want) >= 85.0f) : c.now - sm.esMs < 4000)
             return false;
         if (Cast(c, want, E_EARTHSHIELD, holder ? "earth shield (moved)" : "earth shield"))
@@ -251,6 +312,18 @@ namespace BrainImpl
         // off the global cooldown and back in 6 s (the old file sheared only healers, CC and casts of 1.8 s and more)
         if (fixHeal && CasterKick(c, E_SHEAR, "wind shear (cast)"))
             return true;
+        // RS3_OPENER (see the enum): our partner Sapped by the unseen rogue - it comes for us next
+        if (RSham3(c, RS3_OPENER) && !onMe && RShamArenaUnseen(c) && RShamSappedMate(c))
+        {
+            bool const glyph = bot->HasAura(SH_GLYPH_STONECLAW);
+            if (glyph && !bot->HasAura(SH_STONECLAW_SHIELD) && Cast(c, bot, E_STONECLAW, "stoneclaw totem (opener shield)"))
+                return true;
+            if (!glyph && !TotemNear(c, E_EARTHBIND, 8.0f) && Cast(c, bot, E_EARTHBIND, "earthbind totem (opener)"))
+                return true;
+            uint32 const rt = Rank(c, E_RIPTIDE);
+            if (rt && !bot->HasAura(rt, bot->GetGUID()) && Cast(c, bot, E_RIPTIDE, "riptide (opener)"))
+                return true;
+        }
         RacialSustain(c, onMe != nullptr);
         if (mana < (fixMana ? Pm(c, PRM_SHAMAN_RESTO_TIDE_MANA) : 35.0f) && Cast(c, bot, E_MANATIDE, "mana tide totem"))
             return true;
@@ -398,13 +471,19 @@ namespace BrainImpl
         // Prayer of Mending or a Spellsteal-worthy buff, every 4 s, team above 60%, mana above 35% (the old AI 6.8 per
         // match, the brain 0 - the RS2_PURGE rule wants the kill target and nobody below 75%)
         if (RSham3(c, RS3_PURGE) && c.enemies.size() >= 2 && lh >= 60.0f && mana > 35.0f && c.now - sm.purgeMs > 4000)
+        {
+            // (shaman.resto_mana_floor: below the floor only the absorb shield on the enemy we are killing)
+            Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
+            Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
             for (Player* e : c.enemies)
                 if (!InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
-                    (RShamPurgeWorth(e) || StealWorth(e)) && Cast(c, e, E_PURGE, "purge (buff)"))
+                    (RShamOffOk(c, e) ? (RShamPurgeWorth(e) || StealWorth(e)) : ((e == pv || e == kill) && ElePurgeShield(e))) &&
+                    Cast(c, e, E_PURGE, "purge (buff)"))
                 {
                     sm.purgeMs = c.now;
                     return true;
                 }
+        }
         if (RSham2(c, RS2_HEX) && lh >= 60.0f && c.now - sm.hexMs > 2000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
@@ -475,7 +554,7 @@ namespace BrainImpl
         {
             Player* e = c.enemies[0];
             uint32 fs = Rank(c, E_FLAMESHOCK);
-            if (!InBreakableCc(e) && !DamageImmune(e))
+            if (!InBreakableCc(e) && !DamageImmune(e) && RShamOffOk(c, e))
             {
                 if (fs && !e->HasAura(fs, bot->GetGUID()) && Cast(c, e, E_FLAMESHOCK, "flame shock (duel)"))
                     return true;
@@ -485,7 +564,8 @@ namespace BrainImpl
         }
         // trained but healthy: offense on the melee with the instant shocks (casters14p Holy priest: healers that only
         // top up under a melee wand or idle until the timeout)
-        if (offenseMana && onMe && Hp(bot) >= 70.0f && lh >= 70.0f && !InBreakableCc(onMe) && !DamageImmune(onMe))
+        if (offenseMana && onMe && Hp(bot) >= 70.0f && lh >= 70.0f && !InBreakableCc(onMe) && !DamageImmune(onMe) &&
+            RShamOffOk(c, onMe))
         {
             uint32 fs = Rank(c, E_FLAMESHOCK);
             if (fs && !onMe->HasAura(fs, bot->GetGUID()) && Cast(c, onMe, E_FLAMESHOCK, "flame shock (trained)"))
@@ -515,14 +595,15 @@ namespace BrainImpl
         (void)dt;
         // Grounding, Stoneclaw vs pets, Tremor, Cleanse Spirit, Cleansing Totem (shaman.cure), Purge, Water Shield
         // (RS3_SHIELD / RS3_CLEANSE: without its Water Shield over our Earth Shield / without its Cleanse Spirit)
+        // (shaman.resto_mana_floor: its Purge of a Spellsteal-list buff is offense too)
         return ShamanUtility(c, MeleeOn(c, bot, 7.0f), mana, true, RSham3(c, RS3_SHIELD) && RShamOwnEarthShield(c),
-                             RSham3(c, RS3_CLEANSE));
+                             RSham3(c, RS3_CLEANSE), !RShamOffOk(c, nullptr));
     }
 
     bool RShamDamage(Ctx& c, Player* dt, float lh, bool wantStill)
     {
         Player* bot = c.bot;
-        if (!dt || InBreakableCc(dt) || DamageImmune(dt))
+        if (!dt || InBreakableCc(dt) || DamageImmune(dt) || !RShamOffOk(c, dt))
             return false;
         // (shaman.resto2 RS2_ECO: damage costs the mana the match is decided by - only above 70%)
         if (RShamEco(c) && 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 70.0f)

@@ -73,7 +73,7 @@ namespace BrainImpl
 
     // Shaman utility shared by Elemental and Restoration: Grounding, Tremor, Purge, Cleanse Spirit, Water Shield.
     bool ShamanUtility(Ctx& c, Player* onMe, float mana, bool healer, bool noWaterShield = false,
-                       bool noCleanse = false)
+                       bool noCleanse = false, bool noPurge = false)
     {
         Player* bot = c.bot;
         ShamMem& sm = ShamOf(c);
@@ -161,7 +161,7 @@ namespace BrainImpl
             }
         }
         // Purge enemy buffs (freedom / protection / heals / mana)
-        if (mana > 20.0f && !onMe && c.now - sm.purgeMs > 6000)
+        if (!noPurge && mana > 20.0f && !onMe && c.now - sm.purgeMs > 6000)
             for (Player* e : c.enemies)
                 if (StealWorth(e) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, E_PURGE, "purge"))
                     {
