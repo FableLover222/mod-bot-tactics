@@ -57,7 +57,8 @@ namespace BrainImpl
     //   RS3_CLAW    Stoneclaw Totem as a shield (Glyph of Stoneclaw Totem, in the PvP premade: an absorb of 4x the
     //               totem's health on us for 15 s, 30 s cooldown) when we are attacked and below 75%. It takes the earth
     //               slot: not over a Tremor Totem against a priest / warlock / warrior unless we are below 40%.
-    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16 };
+    //   RS3_PURGE   Purge any enemy buff worth it (shield / HoT / Prayer of Mending / Spellsteal list), every 4 s.
+    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16, RS3_PURGE = 32 };
 
     bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }
     bool RShamEco(Ctx& c)
@@ -392,6 +393,17 @@ namespace BrainImpl
                     return true;
                 }
         }
+        // RS3_PURGE: Purge is "highly spammable" (guides): any enemy in reach with an absorb shield, a heal over time,
+        // Prayer of Mending or a Spellsteal-worthy buff, every 4 s, team above 60%, mana above 35% (the old AI 6.8 per
+        // match, the brain 0 - the RS2_PURGE rule wants the kill target and nobody below 75%)
+        if (RSham3(c, RS3_PURGE) && c.enemies.size() >= 2 && lh >= 60.0f && mana > 35.0f && c.now - sm.purgeMs > 4000)
+            for (Player* e : c.enemies)
+                if (!InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                    (RShamPurgeWorth(e) || StealWorth(e)) && Cast(c, e, E_PURGE, "purge (buff)"))
+                {
+                    sm.purgeMs = c.now;
+                    return true;
+                }
         if (RSham2(c, RS2_HEX) && lh >= 60.0f && c.now - sm.hexMs > 2000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
