@@ -83,14 +83,17 @@ public:
             {
                 Player* bot = ref->GetSource();
                 if (!bot || bot == real || !bot->IsInWorld() || !bot->IsAlive() || !GET_PLAYERBOT_AI(bot) ||
-                    bot->GetMap() != real->GetMap() || !PlayerbotAI::IsDps(bot))
+                    bot->GetMap() != real->GetMap() || !PlayerbotAI::IsDps(bot, true))
                     continue;
                 // Battlegrounds: only the bots of our own party, near us (a 15-man raid of callers would be spam).
                 bool const arena = real->InArena();
                 if (!arena && (!group->SameSubGroup(real->GetGUID(), bot->GetGUID()) || real->GetDistance(bot) > 60.0f))
                     continue;
 
+                // GetVictim is the melee/auto-attack target; a caster that only casts may have none: use its selection.
                 Unit* victim = bot->GetVictim();
+                if (!victim)
+                    victim = ObjectAccessor::GetUnit(*bot, bot->GetTarget());
                 Player* target = victim ? victim->ToPlayer() : nullptr;
                 CallState& st = g_calls[bot->GetGUID()];
                 if (!target || !target->IsAlive() || !bot->IsHostileTo(target))

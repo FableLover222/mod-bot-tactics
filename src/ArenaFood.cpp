@@ -5,8 +5,8 @@
  * Config: BotTactics.ArenaFood.Enable (default 1).
  */
 
+#include "Battleground.h"
 #include "Config.h"
-#include "Map.h"
 #include "Player.h"
 #include "ScriptMgr.h"
 
@@ -17,17 +17,21 @@ namespace
     constexpr uint32 STACK = 20;
 }
 
-class ArenaFoodPlayerScript : public PlayerScript
+// Hooked on the battleground's AddPlayer, which fires after Battleground::AddPlayer has run DestroyConjuredItems for an
+// arena (Battleground.cpp:1221). The first version gave the food on map change, before that call, so the core deleted
+// it at once (owner 2026-11-24: "Mage doesn't give me any food").
+class ArenaFoodBgScript : public AllBattlegroundScript
 {
 public:
-    ArenaFoodPlayerScript() : PlayerScript("bot_tactics_arena_food", { PLAYERHOOK_ON_MAP_CHANGED }) {}
-
-    void OnPlayerMapChanged(Player* player) override
+    ArenaFoodBgScript()
+        : AllBattlegroundScript("bot_tactics_arena_food", { ALLBATTLEGROUNDHOOK_ON_BATTLEGROUND_ADD_PLAYER })
     {
-        if (!player || !sConfigMgr->GetOption<bool>("BotTactics.ArenaFood.Enable", true))
-            return;
-        Map* map = player->GetMap();
-        if (!map || !map->IsBattleArena() || player->GetLevel() < 74)
+    }
+
+    void OnBattlegroundAddPlayer(Battleground* bg, Player* player) override
+    {
+        if (!bg || !player || !bg->isArena() || player->GetLevel() < 74 ||
+            !sConfigMgr->GetOption<bool>("BotTactics.ArenaFood.Enable", true))
             return;
         uint32 const item = player->GetLevel() >= 80 ? ITEM_MANA_STRUDEL : ITEM_MANA_PIE;
         uint32 const have = player->GetItemCount(item, false);
@@ -38,5 +42,5 @@ public:
 
 void AddSC_bot_tactics_arena_food()
 {
-    new ArenaFoodPlayerScript();
+    new ArenaFoodBgScript();
 }
