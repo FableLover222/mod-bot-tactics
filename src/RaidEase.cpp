@@ -37,6 +37,7 @@
 #include "Transport.h"
 #include "Unit.h"
 #include <algorithm>
+#include <list>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
@@ -116,6 +117,7 @@ namespace
     constexpr uint32 RE_MAP_ICC = 631;
     constexpr uint32 RE_MAP_NAXX = 533;
     constexpr uint32 NPC_LOATHEB = 16011, SPELL_FUNGAL_CREEP = 29232;  // the spore's death buff: +50% crit
+    constexpr uint32 RE_NPC_GLUTH = 15932, RE_NPC_ZOMBIE_CHOW = 16360;
     constexpr uint32 ICC_STATE_GUNSHIP = 2, ICC_STATE_VALITHRIA = 10;
     constexpr uint32 NPC_SKYBREAKER = 37540, NPC_ORGRIMS_HAMMER = 37215, NPC_VALITHRIA = 36789;
     constexpr uint32 GO_SKYBREAKER_H = 201811, GO_ORGRIMS_HAMMER_A = 201581;  // the ENEMY ship transports
@@ -511,7 +513,21 @@ public:
     static void NaxxUpdate(Map* map)
     {
         Player* p = AnyAlivePlayer(map);
-        Creature* loatheb = p ? p->FindNearestCreature(NPC_LOATHEB, 300.0f) : nullptr;
+        if (!p)
+            return;
+
+        // Gluth: the Zombie Chows come from SummonCreature (boss_gluth.cpp:199), no spell to block. They swarm the
+        // raid and heal Gluth when he eats them; bots do not kite them. Removed as soon as they appear.
+        if (Creature* gluth = p->FindNearestCreature(RE_NPC_GLUTH, 300.0f); gluth && gluth->IsInCombat())
+        {
+            std::list<Creature*> chows;
+            p->GetCreatureListWithEntryInGrid(chows, RE_NPC_ZOMBIE_CHOW, 300.0f);
+            for (Creature* chow : chows)
+                if (chow->IsAlive())
+                    chow->DespawnOrUnsummon();
+        }
+
+        Creature* loatheb = p->FindNearestCreature(NPC_LOATHEB, 300.0f);
         if (!loatheb || !loatheb->IsInCombat())
             return;
         for (auto const& ref : map->GetPlayers())
