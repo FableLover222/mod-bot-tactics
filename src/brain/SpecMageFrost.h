@@ -1339,7 +1339,7 @@ namespace BrainImpl
         Player* bot = c.bot;
         Spell* cur = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
         bool oom = ManaPct(bot) < 12.0f;
-        if (!t || !oom || InBreakableCc(t) || DamageImmune(t))
+        if (!t || !oom || InBreakableCc(t) || SpellImmune(c, t))
         {
             if (cur)
                 bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);

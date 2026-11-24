@@ -51,8 +51,15 @@ namespace BrainImpl
     bool WandShot(Ctx& c, Unit* t)
     {
         Player* bot = c.bot;
-        if (!t || !bot->HasSpell(P_WAND) || Casting(bot) || SpellImmune(c, t))
+        if (!t || !bot->HasSpell(P_WAND) || Casting(bot))
             return false;
+        if (SpellImmune(c, t))  // a wand shot into Cloak of Shadows is resisted: stop the auto-repeat on it
+        {
+            Spell* ar = bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL);
+            if (ar && ar->m_targets.GetUnitTarget() == t)
+                bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            return false;
+        }
         Item* w = bot->GetWeaponForAttack(RANGED_ATTACK, true);
         if (!w || w->GetTemplate()->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
             return false;
