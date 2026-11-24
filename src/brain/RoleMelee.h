@@ -1,5 +1,3 @@
-        if (t && CloakBlocks(c, t, sSpellMgr->GetSpellInfo(id)))
-            return false;
 /*
  * mod-bot-tactics - PvP brain: MELEE role layer (Stage 2: Arms warrior, Unholy DK, Ret paladin).
  *
@@ -307,6 +305,8 @@ namespace BrainImpl
     {
         uint32 id = Rank(c, first);
         if (!id || c.bot->HasSpellCooldown(id) || SharedCdHeld(c, id))
+            return false;
+        if (t && CloakBlocks(c, t, sSpellMgr->GetSpellInfo(id)))
             return false;
         if (TeamHold(c, t ? t : c.bot, id, sSpellMgr->GetSpellInfo(id)))  // no stance swap for a held cast
             return false;
