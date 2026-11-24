@@ -350,7 +350,13 @@ namespace BrainImpl
         if (bestAtt == kill && Hp(kill) < 25.0f && Hp(bestVic) > 30.0f)
             return false;
         bool const onKill = bestAtt == kill;
-        bool const killOk = !onKill || Hp(bestVic) < Pm(c, PRM_CTL_PEEL_KILL_HP);
+        // A breakable CC on our kill target is normally a last resort (ctl.peel_kill_hp). It is the peel itself when the
+        // victim is our healer below ctl.peel_heal_hp (warrior Shout, Blind, Repentance on the melee training it), and when
+        // we are the healer peeling a partner below ctl.peel_hp (Disc Psychic Scream). In a 2v2 the attacker is nearly
+        // always our kill target: bench3 2026-11-25, 0 Disc and 0 warrior ctl peels in 272 matches.
+        bool const healerVic = bestVic != bot && IsHealerP(bestVic) && Hp(bestVic) < Pm(c, PRM_CTL_PEEL_HEAL_HP);
+        bool const healerPeels = healer && Hp(bestVic) < Pm(c, PRM_CTL_PEEL_HP);
+        bool const killOk = !onKill || Hp(bestVic) < Pm(c, PRM_CTL_PEEL_KILL_HP) || healerVic || healerPeels;
         bool const walk = !healer || (uint32(Pm(c, PRM_CTL_MODE)) & 4u);
         char const* why = bestVic == bot ? "peel self" : (IsHealerP(bestVic) ? "peel healer" : "peel");
         // instants first (a peel is late by nature), then the cast-time CCs (kick-safe); the healer's early hook only
