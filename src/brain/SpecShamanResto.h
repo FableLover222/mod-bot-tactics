@@ -86,7 +86,9 @@ namespace BrainImpl
     //              first in 14 of 23, 15-40 s in; bench: 3 Tremors, Grounding, Purge and Water Shield went out between
     //              25% and 40% under the rogue): Stoneclaw shield below 45%, own Riptide, Earth Shield on us (held
     //              there while trained); no Tremor ahead of a fear, kept-up Grounding, Purge or enemy-healer Hex.
-    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4 };
+    //   RS4_DOTS    Cleanse Spirit also a damaging disease / curse (Devouring Plague, Curse of Agony) every 5 s with
+    //              mana above 30% (bit 4 of shaman.resto3 cleansed only real control).
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8 };
     bool RSham4(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -153,6 +155,8 @@ namespace BrainImpl
         if (!Rank(c, E_CLEANSE))
             return false;
         bool const slowOk = c.now - sm.cleanseMs > 12000;
+        bool const dotOk = RSham4(c, RS4_DOTS) && c.now - sm.cleanseMs > 5000 &&
+                           100.0f * bot->GetPower(POWER_MANA) > 30.0f * float(bot->GetMaxPower(POWER_MANA));
         for (Player* a : {partner, bot, low})
         {
             if (!a || !a->IsAlive() || Dist(bot, a) > 38.0f)
@@ -174,6 +178,10 @@ namespace BrainImpl
                                     (si->Dispel == DISPEL_CURSE && si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED))))
                     want = true;
                 else if (slowOk && Hp(a) < 50.0f && si->HasAura(SPELL_AURA_MOD_HEALING_PCT))
+                    want = true;
+                // RS4_DOTS: a disease / curse that deals damage (Devouring Plague heals the Shadow priest too, Curse of Agony)
+                else if (dotOk && (si->Dispel == DISPEL_DISEASE || si->Dispel == DISPEL_CURSE) &&
+                         si->HasAura(SPELL_AURA_PERIODIC_DAMAGE))
                     want = true;
             }
             if (want && Cast(c, a, E_CLEANSE, "cleanse spirit (control)"))
