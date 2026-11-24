@@ -1577,3 +1577,10 @@ BotTactics.TargetCall.SettleMs = 800
 BotTactics.RaidRush.Enable = 1
 BotTactics.RaidRush.TeleportYd = 35
 BotTactics.RaidRush.NudgeSecs = 10
+
+#    BotTactics.RaidGlory.Enable
+#        Description: killing Kel'Thuzad / Yogg-Saron / the Lich King gives every real player in the raid that raid's
+#                     Glory achievement for its size (10 / 25) and its mount.
+#        Default:     1
+
+BotTactics.RaidGlory.Enable = 1
