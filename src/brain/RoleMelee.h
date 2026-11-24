@@ -1,3 +1,5 @@
+        if (t && CloakBlocks(c, t, sSpellMgr->GetSpellInfo(id)))
+            return false;
 /*
  * mod-bot-tactics - PvP brain: MELEE role layer (Stage 2: Arms warrior, Unholy DK, Ret paladin).
  *

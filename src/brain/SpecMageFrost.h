@@ -1349,7 +1349,8 @@ namespace BrainImpl
             return;
         if (cur)
             bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
-        if (!bot->GetWeaponForAttack(RANGED_ATTACK) || Dist(bot, t) > 29.0f || !Los(bot, t) || Casting(bot))
+        if (!bot->GetWeaponForAttack(RANGED_ATTACK) || Dist(bot, t) > 29.0f || !Los(bot, t) || Casting(bot) ||
+            SpellImmune(c, t))
             return;
         if (MovingNow(bot))
             StopMove(c);

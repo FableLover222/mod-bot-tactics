@@ -1480,7 +1480,7 @@ namespace BrainImpl
             if (!AffV(c, WAF_STAND) && !MageCastOk(c, CastMsOf(c, L_SB)) && LockBait(c, t, FLAVOR_AFF.baitSpell))
                 return true;
             // out of mana and no health to tap: the wand
-            if (sustain && mana < 8.0f && !MovingNow(bot) && bot->HasSpell(L_SHOOT) &&
+            if (sustain && mana < 8.0f && !MovingNow(bot) && bot->HasSpell(L_SHOOT) && !SpellImmune(c, t) &&
                 !bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL) && bot->CastSpell(t, L_SHOOT, false) == SPELL_CAST_OK)
             {
                 Act(c, "wand (dry)");

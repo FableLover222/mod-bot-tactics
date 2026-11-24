@@ -309,6 +309,7 @@
     X(CORE_CLOAK_IMMUNE,        "core.cloak_immune",            1,   0, 1)     /* Cloak of Shadows (31224) counts as spell immunity for the priest Disc damage casts and anti-restealth (SpellImmune, Core.h); 0 = old */ \
     X(CORE_TRINKET_FIX,         "core.trinket_fix",             0,   0, 3)     /* BreakCc bits: 1 a CC that ends on damage is not trinketed while a hostile DoT ticks on us (it breaks by itself), 2 an enemy healer that only has us targeted is not a second attacker */ \
     X(HEALER_DUEL_FIX,          "healer.duel_fix",              0,   0, 1)     /* healer duel / "last enemy" mode needs the enemy team to have no unseen (stealthed / vanished) member alive */ \
+    X(CORE_AR_FIX,              "core.ar_fix",                  3,   0, 3)     /* anti-restealth fix for EVERY class (AntiRestealth.h), bits as disc.ar_fix: 1 no "runs" cast while the rogue fights an ally, 2 mana floor (disc.ar_mana_hit / disc.ar_mana_dot) */ \
     X(DISC_AR_FIX,              "disc.ar_fix",                  0,   0, 3)     /* anti-restealth bits: 1 no "runs" cast while the rogue fights an ally (its victim, or an ally within 8 yd while it is in combat), 2 mana floor (disc.ar_mana_hit / disc.ar_mana_dot) */ \
     X(DISC_AR_MANA_HIT,         "disc.ar_mana_hit",            40,   0, 100)   /* ... bit 2: cast-time anti-restealth hits (Mind Blast, Holy Fire) only above this own mana % */ \
     X(DISC_AR_MANA_DOT,         "disc.ar_mana_dot",            20,   0, 100)   /* ... bit 2: any anti-restealth cast only above this own mana % */ \

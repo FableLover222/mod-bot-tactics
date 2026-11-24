@@ -434,6 +434,17 @@ namespace BrainImpl
         return DamageImmune(u) || (Pm(c, PRM_CORE_CLOAK_IMMUNE) > 0.5f && u->HasAura(31224));
     }
 
+    // core.cloak_immune, shared cast gate: a harmful spell of a magic school (or a wand shot) on a target under Cloak of
+    // Shadows (31224) is resisted for sure. Physical / weapon-school abilities (Kidney Shot, Steady Shot, melee) still go.
+    bool CloakBlocks(Ctx const& c, Unit* tgt, SpellInfo const* si)
+    {
+        if (!tgt || tgt == c.bot || !si || Pm(c, PRM_CORE_CLOAK_IMMUNE) <= 0.5f || !tgt->HasAura(31224))
+            return false;
+        if (si->IsPositive() || !c.bot->IsHostileTo(tgt))
+            return false;
+        return (si->GetSchoolMask() & SPELL_SCHOOL_MASK_MAGIC) || si->Id == P_WAND;
+    }
+
     // an enemy of the arena team that is alive but not visible now (stealth / vanish, or never seen since the gates)
     bool EnemyUnseen(Ctx& c)
     {
@@ -914,6 +925,8 @@ namespace BrainImpl
         if (!allowInterruptOwn && Casting(bot))
             return false;
         bool hostile = tgt != bot && bot->IsHostileTo(tgt);
+        if (hostile && CloakBlocks(c, tgt, si))
+            return false;
         if (tgt != bot)
         {
             float maxR = si->GetMaxRange(!hostile, bot);

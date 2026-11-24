@@ -49,6 +49,10 @@ namespace BrainImpl
             return e->getClass() == CLASS_DRUID && e->GetShapeshiftForm() == FORM_CAT;
         }
 
+        // core.ar_fix (every class) | disc.ar_fix (kept: same bits): 1 no "runs" cast while the rogue fights an ally,
+        // 2 mana floor
+        uint32 ArFix(Ctx const& c) { return uint32(Pm(c, PRM_CORE_AR_FIX)) | uint32(Pm(c, PRM_DISC_AR_FIX)); }
+
         // disc.ar_fix bit 1: e fights an ally (its victim, or in combat with one within 8 yd): it is not escaping
         bool FightsAlly(Ctx& c, Player* e)
         {
@@ -109,7 +113,7 @@ namespace BrainImpl
                 case CLASS_PRIEST:
                 {
                     bool const holyLow =
-                        (uint32(Pm(c, PRM_DISC_AR_FIX)) & 2u) && ManaPct(bot) < Pm(c, PRM_DISC_AR_MANA_HIT);
+                        (ArFix(c) & 2u) && ManaPct(bot) < Pm(c, PRM_DISC_AR_MANA_HIT);
                     if (!haveDot && (TryCast(c, e, SW_PAIN, "sw:pain (anti-restealth)") || TryCast(c, e, DEVOURING, "devouring plague (anti-restealth)") ||
                                      (!holyLow && TryCast(c, e, HOLY_FIRE, "holy fire (anti-restealth)", true))))
                         return true;
@@ -206,6 +210,8 @@ namespace BrainImpl
             bool const aoeFix = Pm(c, PRM_CORE_STEALTH_AOE_FIX) > 0.5f;
             if (aoeFix && bot->getPowerType() == POWER_MANA && ManaPct(bot) < 30.0f)
                 return false;
+            if ((ArFix(c) & 2u) && bot->getPowerType() == POWER_MANA && ManaPct(bot) < Pm(c, PRM_DISC_AR_MANA_DOT))
+                return false;
             uint32 const maxTries = aoeFix ? std::min<uint32>(2u, uint32(Pm(c, PRM_CORE_STEALTH_AOE_MAX))) : 2u;
             for (Ctx::Ghost const& g : c.hidden)
             {
@@ -266,7 +272,7 @@ namespace BrainImpl
             return false;
         // a melee on us that is not the rogue: not now
         Player* onMe = MeleeOn(c, bot, 6.0f);
-        uint32 const arFix = uint32(Pm(c, PRM_DISC_AR_FIX));
+        uint32 const arFix = ar::ArFix(c);
         float const myMana = ManaPct(bot);
         if ((arFix & 2u) && bot->getPowerType() == POWER_MANA && myMana < Pm(c, PRM_DISC_AR_MANA_DOT))
             return false;
