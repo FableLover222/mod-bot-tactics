@@ -781,6 +781,7 @@ namespace BrainImpl
         if (lh < 85.0f && !noBait && c.now - s.lastBaitMs > 4000)
             if (Player* thr = InterruptThreat(c, 1600))
                 if (std::find(c.enemies.begin(), c.enemies.end(), thr) != c.enemies.end() && !InBreakableCc(thr) &&
+                    !SpellImmune(c, thr) &&
                     Cast(c, thr, P_MINDBLAST, "bait mind blast (fake cast)"))
                 {
                     s.lastBaitMs = c.now;
@@ -795,6 +796,8 @@ namespace BrainImpl
     bool DiscOffense(Ctx& c, Player* t, bool trained)
     {
         Player* bot = c.bot;
+        if (SpellImmune(c, t))
+            return false;
         if (c.co->ccPending == t->GetGUID() && c.now - c.co->ccPendingMs < 1500)
             return false;
         uint32 scream = Rank(c, P_SCREAM);
@@ -951,7 +954,7 @@ namespace BrainImpl
                 return true;
             if (Hp(bot) < 92.0f && Cast(c, bot, P_FLASH, "flash heal self (trained)"))
                 return true;
-            if (!InBreakableCc(onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
+            if (!InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
                 return true;
         }
         return false;

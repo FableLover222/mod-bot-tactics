@@ -51,7 +51,7 @@ namespace BrainImpl
     bool WandShot(Ctx& c, Unit* t)
     {
         Player* bot = c.bot;
-        if (!t || !bot->HasSpell(P_WAND) || Casting(bot))
+        if (!t || !bot->HasSpell(P_WAND) || Casting(bot) || SpellImmune(c, t))
             return false;
         Item* w = bot->GetWeaponForAttack(RANGED_ATTACK, true);
         if (!w || w->GetTemplate()->SubClass != ITEM_SUBCLASS_WEAPON_WAND)
