@@ -18,6 +18,9 @@
  *   ICC              Gunship Battle: won after GunshipSeconds in progress (the enemy ship's death handler runs);
  *                    Valithria: healed to full after ValithriaSeconds in progress (her script completes the fight).
  *   Ulduar           Yogg-Saron phase one: ended after YoggPhase1Seconds (a guardian "hits" Sara, her script goes on).
+ *                    LeviathanHealthPct (0 / 100 = off): every player-side hit on Flame Leviathan counts 100/pct
+ *                    times, as if his health were pct% (20: the 10-man 23.0M plays like 4.6M). Lets a raid kill him
+ *                    on foot (bots board the vehicles only after a real player who is their master boards one).
  * Config (mod_bot_tactics.conf, BotTactics.RaidEase.*). Reloadable with .reload config.
  */
 
@@ -68,6 +71,7 @@ namespace
         uint32 gunshipSeconds = 0;
         uint32 valithriaSeconds = 0;
         uint32 yoggP1Seconds = 0;
+        uint32 leviathanHealthPct = 0;  // 0 / 100 = off
     };
     RaidEaseConfig g_Re;
     // The difficulty variants are looked up on first use: the first config load runs before the spell data is loaded.
@@ -108,6 +112,7 @@ namespace
     constexpr uint32 NPC_STALAGG = 15929, NPC_FEUGEN = 15930;
     constexpr uint32 NPC_ALGALON = 32871;
     constexpr uint32 RE_MAP_ULDUAR = 603;
+    constexpr uint32 NPC_LEVIATHAN_10 = 33113, NPC_LEVIATHAN_25 = 34003;
     constexpr uint32 NPC_RAZORSCALE = 33186, NPC_SARA = 33134, NPC_YOGG_BRAIN = 33890;
     constexpr uint32 ULDUAR_DATA_BRANN_EASY_MODE = 802;          // all four Leviathan towers down (no hard mode)
     constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
@@ -177,13 +182,17 @@ namespace
         c.gunshipSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.GunshipSeconds", 50);
         c.valithriaSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.ValithriaSeconds", 20);
         c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
+        c.leviathanHealthPct =
+            std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.LeviathanHealthPct", 0));
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
         LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} MeleeNonTankPct={} BlockKillers={} blockIds={} blockNames={} "
-            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={}", g_Re.enable ? 1 : 0,
+            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={} LeviathanHealthPct={}",
+            g_Re.enable ? 1 : 0,
             g_Re.spellDamagePct, g_Re.hitCapPct, g_Re.meleeNonTankPct,
             g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
-            g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds);
+            g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds,
+            g_Re.leviathanHealthPct);
     }
 
     bool InRaid(Unit const* u)
@@ -358,6 +367,15 @@ public:
                         inPair = false;
                     }
             return damage;
+        }
+
+        // Flame Leviathan plays as if he had LeviathanHealthPct of his health: a player-side hit (on foot or from a
+        // vehicle) counts 100/pct times, capped at his current health so the killing blow stays an ordinary one.
+        if ((entry == NPC_LEVIATHAN_10 || entry == NPC_LEVIATHAN_25) && g_Re.leviathanHealthPct &&
+            g_Re.leviathanHealthPct < 100 && attacker && IsPlayerSide(attacker))
+        {
+            uint64 const scaled = uint64(damage) * 100 / g_Re.leviathanHealthPct;
+            damage = uint32(std::min<uint64>(scaled, victim->GetHealth()));
         }
 
         auto it = g_Re.dieAt.find(entry);
@@ -540,6 +558,12 @@ public:
     {
         if (!g_Re.enable || !map ||
             (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR && map->GetId() != RE_MAP_NAXX))
+            return;
+        // The hook also runs for the map's MapInstanced parent (instance id 0: MapInstanced::Update calls
+        // Map::Update on itself). Map::ToInstanceMap() is a reinterpret_cast on IsDungeon(), so on the parent the
+        // "InstanceScript" was garbage: the first Ulduar tick crashed in inst->SetData (main bench 2026-11-25 01:40,
+        // live39 build). Naxx only survived because NaxxUpdate never touches inst.
+        if (!map->GetInstanceId())
             return;
         InstanceMap* im = map->ToInstanceMap();
         InstanceScript* inst = im ? im->GetInstanceScript() : nullptr;
