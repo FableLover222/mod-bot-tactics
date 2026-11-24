@@ -386,8 +386,16 @@ namespace BrainImpl
                 // Hamstring, Chains of Ice - or it is not slowed) and we are hurt: no pillar walk, stand and cast. Replay
                 // parena_20261119_154937: the Disc "kited pillar to pillar" at 30% speed with the rogue on it at 5% HP.
                 // Kiting stays for a melee that is slowed while we are not, that is 6+ yd away, or while we are healthy.
-                if (((Pm(c, PRM_HEALER_STAND_HEAL) > 0.5f && Hp(bot) < Pm(c, PRM_HEALER_STAND_HP) && d < 6.0f) || (shamStill && d < 8.0f)) &&
-                    (Slowed(bot) || !Slowed(onMe)))
+                // shaman.resto4 bit 128 (RSHAM R4): a Restoration shaman under a melee in an arena stands and heals below
+                // 90%, slowed melee or not. Ret + Resto vs Unholy DK + Disc (8 matches, the shaman died first in 7): 40-50%
+                // of the trained time went to "kite pillar to pillar" / "kite slowed melee" against a DK with a ghoul,
+                // Death Grip and Chains of Ice, its Healing Waves cut by the walk; the instants (Riptide, Earth Shield,
+                // Stoneclaw, Earthbind) do not need the run.
+                bool const shamStand = bot->getClass() == CLASS_SHAMAN && !bot->duel && c.bg && c.bg->isArena() &&
+                                       (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & 128u) && Hp(bot) < 90.0f && d < 8.0f;
+                if (shamStand ||
+                    (((Pm(c, PRM_HEALER_STAND_HEAL) > 0.5f && Hp(bot) < Pm(c, PRM_HEALER_STAND_HP) && d < 6.0f) || (shamStill && d < 8.0f)) &&
+                     (Slowed(bot) || !Slowed(onMe))))
                 {
                     wantStill = true;
                     if (s.moving && MovingNow(bot))
