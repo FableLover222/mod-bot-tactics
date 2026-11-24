@@ -88,7 +88,12 @@ namespace BrainImpl
     //              there while trained); no Tremor ahead of a fear, kept-up Grounding, Purge or enemy-healer Hex.
     //   RS4_DOTS    Cleanse Spirit also a damaging disease / curse (Devouring Plague, Curse of Agony) every 5 s with
     //              mana above 30% (bit 4 of shaman.resto3 cleansed only real control).
-    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8 };
+    //   RS4_HEALECO (R0 Ret partner vs rogue + Disc: 14.4 LHW + 10.6 Riptide in 120 s, dry when the partner died) Healing
+    //              Wave on Tidal Waves from 70% down to 35%; no LHW on a target above 65% with our Riptide ticking on it and
+    //              fewer than two enemies on it; Riptide below 75% (85) unless two enemies are on the target.
+    //   RS4_PURGEECO the every-4-s RS3_PURGE only for an absorb shield (kill target, partner's target, a healer) or a heal
+    //              buff on the kill target / partner's target every 6 s - no Spellsteal-list buffs.
+    enum : uint32 { RS4_WSKEEP = 1, RS4_SPRING = 2, RS4_TRAINED = 4, RS4_DOTS = 8, RS4_HEALECO = 16, RS4_PURGEECO = 32 };
     bool RSham4(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -420,6 +425,8 @@ namespace BrainImpl
         float ripHp = c.enemies.size() == 1 ? 65.0f : 80.0f;
         if (fixHeal)
             ripHp = c.enemies.size() == 1 ? 75.0f : 85.0f;
+        if (RSham4(c, RS4_HEALECO) && AttackersOf(c, low) < 2)
+            ripHp = std::min<float>(ripHp, 75.0f);
         if (lh < ripHp && Cast(c, low, E_RIPTIDE, "riptide"))
             return true;
         // self-peel: Earthbind / Frost Shock the melee on us, Hex it when we are low
@@ -552,6 +559,8 @@ namespace BrainImpl
             Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
             for (Player* e : c.enemies)
                 if (!InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                    (!RSham4(c, RS4_PURGEECO) || ((e == pv || e == kill || IsHealerP(e)) && ElePurgeShield(e)) ||
+                     ((e == pv || e == kill) && c.now - sm.purgeMs > 6000 && RShamPurgeWorth(e))) &&
                     (RShamOffOk(c, e) ? (RShamPurgeWorth(e) || StealWorth(e)) : ((e == pv || e == kill) && ElePurgeShield(e))) &&
                     Cast(c, e, E_PURGE, "purge (buff)"))
                 {
@@ -609,7 +618,15 @@ namespace BrainImpl
             return true;
         if (lh < 50.0f && wantStill && !onMe && CastSafe(c, 2600) && Cast(c, low, E_HW, "healing wave"))
             return true;
-        if (lh < 80.0f && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave"))
+        // RS4_HEALECO (see the enum): the big heal on Tidal Waves up to 70%, no Lesser Healing Wave on a target above 65%
+        // with our Riptide ticking on it and at most one enemy on it
+        bool const healEco = RSham4(c, RS4_HEALECO);
+        if (healEco && lh < 70.0f && lh >= 35.0f && bot->HasAura(E_TIDALWAVES) && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
+            Cast(c, low, E_HW, "healing wave (tidal waves, eco)"))
+            return true;
+        uint32 const ripId = Rank(c, E_RIPTIDE);
+        bool const lhwHold = healEco && lh >= 65.0f && ripId && low->HasAura(ripId, bot->GetGUID()) && AttackersOf(c, low) < 2;
+        if (lh < 80.0f && !lhwHold && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave"))
             return true;
         if (HealerFakeCast(c, low, E_LHW))
             return true;
