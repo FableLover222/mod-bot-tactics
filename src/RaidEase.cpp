@@ -79,6 +79,7 @@ namespace
         "28371,54427,"                                      // Gluth: Enrage (tank hit speed; melee is not cut)
         "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
         "28433,"                                            // Naxx trash: Living Poison Explode (Construct corridor)
+        "28157,54364,28158,54362,"                          // Grobbulus: Slime Spray (no Fallout Slimes) / Poison Cloud aura
         "71088,"                                            // ICC trash: Pustulating Horror Blight Bomb (28k blast)
         "71123,"                                            // ICC Stinky / Precious: Decimate (everyone to 15% health)
         "70460,"                                            // ICC Frost Freeze Trap: Coldflame Jets (10k every 0.25 s)
