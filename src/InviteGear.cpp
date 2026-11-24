@@ -96,7 +96,7 @@ namespace
         return ilvl;
     }
 
-    bool IsRaidMap(uint32 id) { return id == 533 || id == 249 || id == 615 || id == 616 || id == 624; }
+    bool IsRaidMap(uint32 id) { return id == 533 || id == 249 || id == 615 || id == 616 || id == 624 || id == 603; }  // 603 Ulduar (phase 2)
 
     bool InGearMap(Player* bot)
     {
