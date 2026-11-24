@@ -35,6 +35,7 @@ namespace BrainImpl
         uint32 baitMs = 0;
         uint32 fearMs = 0;
         uint32 petMs = 0;
+        uint32 spellLockMs = 0;  // our felhunter's last Spell Lock: 24 s (the pet cooldown map let it recast after 8-11 s)
         uint32 tapMs = 0;
         // DoT re-apply limit vs a dispeller: when our last Corruption went on (and on whom); one gone within 8 s was
         // dispelled -> no second one before corrDispelMs + 8 s
@@ -639,7 +640,7 @@ namespace BrainImpl
             return;
         }
         uint32 lockId = pet->HasSpell(19647) ? 19647 : (pet->HasSpell(L_SPELLLOCK) ? L_SPELLLOCK : 0);
-        if (lockId && !pet->HasSpellCooldown(lockId))
+        if (lockId && !pet->HasSpellCooldown(lockId) && (!lm.spellLockMs || c.now - lm.spellLockMs >= 24000))
             for (Player* e : c.enemies)
             {
                 Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
@@ -661,6 +662,7 @@ namespace BrainImpl
                 if (pet->CastSpell(e, lockId, false) == SPELL_CAST_OK)
                 {
                     lm.petMs = c.now;
+                    lm.spellLockMs = c.now ? c.now : 1;
                     Act(c, "spell lock (felhunter)");
                     return;
                 }
