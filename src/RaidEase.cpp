@@ -28,6 +28,8 @@
 #include "Log.h"
 #include "Map.h"
 #include "Player.h"
+#include "PlayerbotAI.h"
+#include "Playerbots.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -53,6 +55,7 @@ namespace
         bool enable = false;
         uint32 spellDamagePct = 100;
         uint32 hitCapPct = 0;         // one trash hit / spell hit may take at most this percent of max health
+        uint32 meleeNonTankPct = 100;  // auto-attacks (boss and trash) on players that are not tanks, percent
         bool blockKillers = false;
         std::unordered_set<uint32> blockIds;       // spell ids
         std::unordered_set<uint32> blockDiffIds;   // SpellDifficulty ids of the blocked spells (10/25 N/H variants)
@@ -137,6 +140,8 @@ namespace
         c.spellDamagePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.SpellDamagePct", 20));
         c.hitCapPct = std::min<uint32>(
             100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.TrashHitCapPct", 35));
+        c.meleeNonTankPct = std::clamp<uint32>(
+            sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.MeleeNonTankPct", 30), 1, 100);
         c.blockKillers = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.BlockKillers", true);
         for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BlockSpells", DEF_BLOCK_IDS)))
             if (uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10)))
@@ -171,9 +176,9 @@ namespace
         c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
-        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} BlockKillers={} blockIds={} blockNames={} "
+        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} MeleeNonTankPct={} BlockKillers={} blockIds={} blockNames={} "
             "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={}", g_Re.enable ? 1 : 0,
-            g_Re.spellDamagePct, g_Re.hitCapPct,
+            g_Re.spellDamagePct, g_Re.hitCapPct, g_Re.meleeNonTankPct,
             g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
             g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds);
     }
@@ -306,13 +311,20 @@ public:
         Scale(target, attacker, damage, spellInfo);
     }
 
-    // Auto-attacks of trash (Deathbound Ward, Svalna, Frostwarden: 12-28k a hit) are capped to a share of the
-    // victim's health; boss melee is left alone.
+    // Boss and trash auto-attacks on anyone who is not a tank (by spec) are cut to MeleeNonTankPct: a bot that
+    // is not holding aggro dies to one swing (Anub'Rekhan 23k, Maexxna 35k in two). Pets count as non-tanks.
     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
     {
-        if (!g_Re.enable || !damage || !IsPlayerSide(target) || !InRaid(target) || !IsRaidTrash(attacker))
+        if (!g_Re.enable || !damage || !IsPlayerSide(target) || !InRaid(target))
             return;
-        CapHit(target, damage);
+        if (g_Re.meleeNonTankPct < 100 && IsRaidSource(attacker))
+        {
+            Player* p = target->ToPlayer();
+            if (!p || !PlayerbotAI::IsTank(p, true))
+                damage = std::max<uint32>(1, damage * g_Re.meleeNonTankPct / 100);
+        }
+        if (IsRaidTrash(attacker))
+            CapHit(target, damage);
     }
 
     // Runs before the boss AI's DamageTaken.

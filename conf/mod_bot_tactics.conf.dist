@@ -1530,6 +1530,7 @@ BotTactics.MoveTrace.Stacks = 1
 BotTactics.RaidEase.Enable = 0
 BotTactics.RaidEase.SpellDamagePct = 20
 BotTactics.RaidEase.TrashHitCapPct = 35
+BotTactics.RaidEase.MeleeNonTankPct = 30
 BotTactics.RaidEase.BlockKillers = 1
 BotTactics.RaidEase.MalygosSkip = 1
 
