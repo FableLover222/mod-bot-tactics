@@ -584,6 +584,16 @@ BotTactics.Gate.Challenge.WaitSecs = 60
 BotTactics.Gate.ActiveZones = "12,1519"
 BotTactics.Gate.ActiveRange = 400
 
+#    BotTactics.Gate.Factions
+#        "alliance" (default, the old behaviour), "horde" or "both": which random bots are recruited. With "both"
+#        the pairing is faction-blind (Alliance vs Horde duels are fine in a duel area).
+BotTactics.Gate.Factions = "alliance"
+
+#    BotTactics.Gate.PreferZones
+#        Zone ids whose bots are recruited first (then the rest of MapId, then other maps). Default: Elwynn and
+#        Stormwind. Empty = no preference (Dalaran: "4395").
+BotTactics.Gate.PreferZones = "12,1519"
+
 #    BotTactics.Gate.TickMs / RecruitPerTick / CandidateRefreshSecs / ReleaseCooldownSecs
 #        World-thread tick (500-5000 ms), bots recruited per tick, how often the candidate list (random
 #        bots: Alliance, idle, ungrouped, alive, out of combat, Elwynn / Stormwind first) is rebuilt while

@@ -12,8 +12,9 @@
  * /say for streaks, upsets and real-player results, and the ".gate" command.
  *
  * Behaviour (see BotTactics.Gate.* in mod_bot_tactics.conf.dist): a spot on the road outside the gate bridge
- * (Elwynn Forest, map 0, area 12 = duels allowed). Up to Crowd random bots (random-bot accounts, Alliance, idle,
- * ungrouped, alive, out of combat, preferably already in Elwynn / Stormwind) are gathered in a ring of validated
+ * (Elwynn Forest, map 0, area 12 = duels allowed). Up to Crowd random bots (random-bot accounts of the factions in
+ * BotTactics.Gate.Factions - Alliance by default - idle, ungrouped, alive, out of combat, preferably already in
+ * BotTactics.Gate.PreferZones, Elwynn / Stormwind by default) are gathered in a ring of validated
  * points around the spot. Up to Pairs level-matched pairs (+-LevelBand, then closest rating) walk to a duel slot,
  * the challenger casts Duel (7266), the pair fights, rests RestMin-RestMax s and duels again or swaps partners.
  * Spectators cheer. A real player may challenge any crowd bot (it leaves the pairing logic for that duel); in
@@ -129,6 +130,9 @@ namespace
         uint32 challengeIdleMs = 20000, challengeChance = 10, challengeCooldownMs = 150000, challengeWaitMs = 60000;
         float activeRange = 400.0f;
         std::unordered_set<uint32> activeZones{12, 1519};
+        uint32 factions = 1; // GATE_FACT_* bit mask of the recruited factions (BotTactics.Gate.Factions)
+        // zones whose bots are recruited first (BotTactics.Gate.PreferZones); empty = no preference
+        std::unordered_set<uint32> preferZones{12, 1519};
         uint32 tickMs = 1500, recruitPerTick = 3, cooldownMs = 300000, candidateRefreshMs = 10000;
         bool useBtPvp = true;
         bool ladderPersist = true;
@@ -375,6 +379,15 @@ namespace
     bool InWorldOnMap(Player* p)
     {
         return p && p->IsInWorld() && !p->IsBeingTeleported() && p->GetMapId() == cfg.mapId;
+    }
+
+    // BotTactics.Gate.Factions: bit 1 = Alliance, bit 2 = Horde
+    constexpr uint32 GATE_FACT_ALLIANCE = 1;
+    constexpr uint32 GATE_FACT_HORDE = 2;
+
+    bool FactionAllowed(Player* p)
+    {
+        return (cfg.factions & (p->GetTeamId() == TEAM_ALLIANCE ? GATE_FACT_ALLIANCE : GATE_FACT_HORDE)) != 0;
     }
 
     bool IsHuman(Player* p)
@@ -853,7 +866,7 @@ namespace
         // random-bot accounts only: never the real player's own (alt) bots
         if (!sPlayerbotAIConfig.IsInRandomAccountList(p->GetSession()->GetAccountId()))
             return false;
-        if (p->GetTeamId() != TEAM_ALLIANCE || p->GetLevel() < cfg.minLevel)
+        if (!FactionAllowed(p) || p->GetLevel() < cfg.minLevel)
             return false;
         if (!p->IsAlive() || p->GetGroup() || p->IsInCombat() || p->IsInFlight() || p->duel || p->GetVehicle() ||
             p->IsGameMaster())
@@ -893,8 +906,8 @@ namespace
             if (!p || (!otherMaps && p->GetMapId() != cfg.mapId) || !Eligible(p, otherMaps))
                 continue;
             uint32 zone = p->GetZoneId();
-            // Elwynn / Stormwind first, then the rest of the gate's map, then other continents
-            uint32 pref = p->GetMapId() != cfg.mapId ? 2 : (zone == 12 || zone == 1519) ? 0 : 1;
+            // PreferZones (Elwynn / Stormwind by default) first, then the rest of the gate's map, then other continents
+            uint32 pref = p->GetMapId() != cfg.mapId ? 2 : cfg.preferZones.count(zone) ? 0 : 1;
             uint32 lvl = p->GetLevel();
             if (InBand(lvl))
                 found.emplace_back(pref * 1000000 + urand(0, 999999), p->GetGUID());
@@ -2386,6 +2399,13 @@ namespace
         cfg.challengeWaitMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.Challenge.WaitSecs", 60) * 1000;
         cfg.activeRange = sConfigMgr->GetOption<float>("BotTactics.Gate.ActiveRange", 400.0f);
         cfg.activeZones = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Gate.ActiveZones", "12,1519"));
+        cfg.preferZones = ParseIdList(sConfigMgr->GetOption<std::string>("BotTactics.Gate.PreferZones", "12,1519"));
+        {
+            std::string f = sConfigMgr->GetOption<std::string>("BotTactics.Gate.Factions", "alliance");
+            std::transform(f.begin(), f.end(), f.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            cfg.factions = f == "both" ? (GATE_FACT_ALLIANCE | GATE_FACT_HORDE)
+                         : f == "horde" ? GATE_FACT_HORDE : GATE_FACT_ALLIANCE;
+        }
         cfg.tickMs = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.TickMs", 1500), 500, 5000);
         cfg.recruitPerTick = std::max<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.RecruitPerTick", 3), 1);
         cfg.cooldownMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.ReleaseCooldownSecs", 300) * 1000;
@@ -2415,13 +2435,14 @@ namespace
         }
         GLog("config: enable={} spot={:.1f},{:.1f},{:.1f} (map {}) ring={:.0f}-{:.0f}yd x{} slotSpacing={:.0f} "
             "leash={:.0f}/{:.0f} crowd={} pairs={} band={} playerBand={} (-{}/+{}{}) relevel={} (gap {}, {}/h) "
-            "duelTimeout={}s challenger={} btPvp={} pvpTrinket={} ladder={} tick={}ms",
+            "duelTimeout={}s challenger={} btPvp={} pvpTrinket={} ladder={} tick={}ms factions={}",
             cfg.enable, cfg.x, cfg.y, cfg.z, cfg.mapId, cfg.ringMin, cfg.ringMax, cfg.ringPoints, cfg.slotSpacing,
             cfg.leash, cfg.leashDuel, cfg.crowd, cfg.pairs, cfg.levelBand, cfg.bandEnable, cfg.bandBelow,
             cfg.bandAbove, std::string(cfg.bandCapExact ? ", cap exact" : "") + (cfg.bandOtherMaps ? ", all maps" : ""),
             cfg.relevel, cfg.relevelMaxGap, cfg.relevelPerHour,
             cfg.duelTimeoutMs / 1000,
-            cfg.challengePlayer, cfg.useBtPvp, cfg.givePvpTrinket, cfg.ladderPersist, cfg.tickMs);
+            cfg.challengePlayer, cfg.useBtPvp, cfg.givePvpTrinket, cfg.ladderPersist, cfg.tickMs,
+            cfg.factions == 3 ? "both" : cfg.factions == GATE_FACT_HORDE ? "horde" : "alliance");
     }
 
     std::string StatLine()
