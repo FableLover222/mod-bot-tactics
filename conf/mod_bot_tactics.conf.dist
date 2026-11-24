@@ -1541,3 +1541,29 @@ BotTactics.RaidEase.MalygosSkip = 1
 BotTactics.RaidEase.ThaddiusPair = 1
 BotTactics.RaidEase.GunshipSeconds = 50
 BotTactics.RaidEase.ValithriaSeconds = 20
+
+#
+#    BotTactics.ArenaFood.Enable
+#        Description: every level 74+ player joining an arena gets 20 Conjured Mana Strudel / Pie (after the arena's
+#                     conjured-item wipe).
+#        Default:     1
+#
+#    BotTactics.TargetCall.Enable / BotTactics.TargetCall.SettleMs
+#        Description: DPS bots of a real player's group say their new kill target in party chat in arenas and
+#                     battlegrounds (skull marker in arenas). SettleMs = how long a target must be held first.
+#        Default:     1 / 800
+#
+#    BotTactics.RaidRush.Enable / .TeleportYd / .NudgeSecs
+#        Description: during an active, unpaused Dungeon Clear run on a raid map, out of combat: bots beyond
+#                     TeleportYd from the tank are teleported to it, dead bots are resurrected, everyone is set to
+#                     full health/mana and gets the raid's missing class buffs; a tank standing still NudgeSecs
+#                     attacks the nearest enemy (0 = never).
+#        Default:     1 / 35 / 10
+#
+
+BotTactics.ArenaFood.Enable = 1
+BotTactics.TargetCall.Enable = 1
+BotTactics.TargetCall.SettleMs = 800
+BotTactics.RaidRush.Enable = 1
+BotTactics.RaidRush.TeleportYd = 35
+BotTactics.RaidRush.NudgeSecs = 10
