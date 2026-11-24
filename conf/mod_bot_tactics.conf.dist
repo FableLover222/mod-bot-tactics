@@ -594,6 +594,18 @@ BotTactics.Gate.Factions = "alliance"
 #        Stormwind. Empty = no preference (Dalaran: "4395").
 BotTactics.Gate.PreferZones = "12,1519"
 
+#    BotTactics.Gate.PvpGear / PvpGearSeason / PvpGearPerTick
+#        PvpGear 1 = a recruited level-80 bot is geared ONCE to the best PvP set of its class and spec (the arena
+#        ladder path, ArenaRosterGear::EquipSeason: set pieces ranked for the active talents, enchants, gems,
+#        medallion). PvpGearSeason -1 = the highest season in ArenaRoster.GearSeason, lowered until its item
+#        level fits Playerbots.GearMaxItemLevel (0 Savage 200, 1 Deadly 213, 2 Furious 232, 3 Relentless 245,
+#        4 Wrathful 264); 0-4 forces one. Remembered in characters.bt_gategear (guid, season): a bot is geared
+#        again only when a higher season opens. Random bots only (never the owner's alts). PvpGearPerTick bots
+#        are geared per recruit tick (1-5; the rest wait for the next tick).
+BotTactics.Gate.PvpGear = 0
+BotTactics.Gate.PvpGearSeason = -1
+BotTactics.Gate.PvpGearPerTick = 1
+
 #    BotTactics.Gate.TickMs / RecruitPerTick / CandidateRefreshSecs / ReleaseCooldownSecs
 #        World-thread tick (500-5000 ms), bots recruited per tick, how often the candidate list (random
 #        bots: Alliance, idle, ungrouped, alive, out of combat, Elwynn / Stormwind first) is rebuilt while

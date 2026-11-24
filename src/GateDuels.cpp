@@ -65,8 +65,11 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+#include "AiFactory.h"
+#include "ArenaRosterGear.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
+#include "PlayerbotFactory.h"
 #include "Playerbots.h"
 
 #include <algorithm>
@@ -135,6 +138,9 @@ namespace
         std::unordered_set<uint32> preferZones{12, 1519};
         uint32 tickMs = 1500, recruitPerTick = 3, cooldownMs = 300000, candidateRefreshMs = 10000;
         bool useBtPvp = true;
+        bool pvpGear = false;          // BotTactics.Gate.PvpGear
+        int32 pvpGearSeason = -1;      // BotTactics.Gate.PvpGearSeason: -1 = highest open season
+        uint32 pvpGearPerTick = 1;     // bots geared per recruit tick (EquipSeason is a few ms of factory work)
         bool ladderPersist = true;
         int32 startRating = 1500;
         float k = 24.0f;
@@ -316,6 +322,11 @@ namespace
         uint8 debugLevel = 0;               // .gate level <n>: band reference level without a player (0 = off)
         std::vector<Position> ring;
         std::vector<std::pair<uint32, uint32>> slots;
+        bool gearLoaded = false;
+        uint32 gearLeft = 0;                // PvpGear budget of this recruit tick
+        bool gearStop = false;
+        uint32 gearedNow = 0;               // bots geared since start
+        std::unordered_map<uint32, uint8> gearDone; // guid low -> season worn (mirror of bt_gategear)
         bool ringProvisional = false;
         float spotZ = 93.0f;
         std::unordered_map<uint64, ChalState> chal;
@@ -934,8 +945,92 @@ namespace
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------
+    // PvpGear: a recruited bot is geared ONCE per season to the best PvP set of its class and spec (same
+    // ArenaRosterGear::EquipSeason the arena ladder / benches use). Memory: bt_gategear (guid, season).
+
+    // ArenaSeason value -> approximate item level of its set (SEASON_SAVAGE..SEASON_WRATHFUL)
+    constexpr uint32 GATE_SEASON_ILVL[5] = {200, 213, 232, 245, 264};
+
+    // BotTactics.Gate.PvpGearSeason, or the highest season ArenaRoster.GearSeason lists, never above the server's
+    // gear ceiling (Playerbots.GearMaxItemLevel; 0 = none).
+    uint8 PvpGearSeason()
+    {
+        uint32 season = 0;
+        if (cfg.pvpGearSeason >= 0)
+            season = std::min<uint32>(uint32(cfg.pvpGearSeason), 4);
+        else
+        {
+            std::string const list = sConfigMgr->GetOption<std::string>("ArenaRoster.GearSeason", "0,1,3,4");
+            std::string cur;
+            for (size_t i = 0; i <= list.size(); ++i)
+            {
+                if (i < list.size() && list[i] >= '0' && list[i] <= '9')
+                    cur.push_back(list[i]);
+                else if (!cur.empty())
+                {
+                    uint32 const v = uint32(std::strtoul(cur.c_str(), nullptr, 10));
+                    season = std::max<uint32>(season, std::min<uint32>(v, 4));
+                    cur.clear();
+                }
+            }
+        }
+        uint32 const cap = PlayerbotFactory::GearMaxItemLevel();
+        while (cap && season > 0 && GATE_SEASON_ILVL[season] > cap)
+            --season;
+        return uint8(season);
+    }
+
+    void LoadGearMemory()
+    {
+        g.gearLoaded = true;
+        g.gearDone.clear();
+        CharacterDatabase.DirectExecute(
+            "CREATE TABLE IF NOT EXISTS `bt_gategear` (`guid` INT UNSIGNED NOT NULL, `season` TINYINT UNSIGNED NOT "
+            "NULL, `at` DATETIME NOT NULL, PRIMARY KEY (`guid`)) ENGINE=InnoDB");
+        if (QueryResult r = CharacterDatabase.Query("SELECT `guid`, `season` FROM `bt_gategear`"))
+            do
+            {
+                Field* f = r->Fetch();
+                g.gearDone[f[0].Get<uint32>()] = f[1].Get<uint8>();
+            } while (r->NextRow());
+        GLog("pvp gear: {} ({} bots remembered)", cfg.pvpGear ? "on" : "off", uint32(g.gearDone.size()));
+    }
+
+    // False = the bot needs gear but this tick's budget is spent (the caller leaves it for a later tick).
+    bool EnsurePvpGear(Player* p)
+    {
+        if (!cfg.pvpGear || p->GetLevel() < 80)
+            return true;
+        uint8 const season = PvpGearSeason();
+        auto it = g.gearDone.find(p->GetGUID().GetCounter());
+        if (it != g.gearDone.end() && it->second >= season)
+            return true;
+        if (!g.gearLeft)
+            return false;
+        --g.gearLeft;
+        uint32 const before = uint32(p->GetAverageItemLevel());
+        uint8 const tab = uint8(AiFactory::GetPlayerSpecTab(p));
+        bool const ok = ArenaRosterGear::EquipSeason(p, tab, ArenaSeason(season));
+        GLog("pvp gear: {} (class {}, tab {}) season {} ilvl {} -> {}{}", p->GetName(), uint32(p->getClass()),
+             uint32(tab), uint32(season), before, uint32(p->GetAverageItemLevel()), ok ? "" : " (set incomplete)");
+        if (!ok)
+            return true; // not remembered: tried again on the next recruit; joins anyway
+        ++g.gearedNow;
+        g.gearDone[p->GetGUID().GetCounter()] = season;
+        CharacterDatabase.Execute("REPLACE INTO `bt_gategear` (`guid`, `season`, `at`) VALUES ({}, {}, NOW())",
+                                  p->GetGUID().GetCounter(), uint32(season));
+        return true;
+    }
+
     bool Join(Player* p)
     {
+        if (!EnsurePvpGear(p))
+        {
+            g.gearStop = true; // the recruit loops stop for this tick; the bot stays a candidate
+            g.cands.push_back(p->GetGUID());
+            return false;
+        }
         DismountIfNeeded(p);
         if (cfg.givePvpTrinket)
             DuelPrep::EnsurePvpTrinket(p); // "bt break cc" uses it (Pvp/BtPvp.cpp FindPvpTrinket)
@@ -1039,6 +1134,8 @@ namespace
 
     void Recruit()
     {
+        g.gearLeft = cfg.pvpGearPerTick;
+        g.gearStop = false;
         if (g.crowd.size() >= cfg.crowd || g.ring.empty())
             return;
         if ((g.cands.empty() && g.now - g.lastCandScan >= 3000) || g.now - g.lastCandScan >= cfg.candidateRefreshMs)
@@ -1047,7 +1144,8 @@ namespace
         if (g.bandOn)
         {
             // only bots in the band of the reference player; never a fill-up with other levels
-            for (size_t i = 0; i < g.cands.size() && added < cfg.recruitPerTick && g.crowd.size() < cfg.crowd;)
+            for (size_t i = 0; i < g.cands.size() && added < cfg.recruitPerTick && g.crowd.size() < cfg.crowd &&
+                            !g.gearStop;)
             {
                 Player* p = FindP(g.cands[i]);
                 g.cands.erase(g.cands.begin() + i);
@@ -1063,7 +1161,8 @@ namespace
         std::vector<uint8> seek = SeekLevels();
         auto take = [&](bool filtered)
         {
-            for (size_t i = 0; i < g.cands.size() && added < cfg.recruitPerTick && g.crowd.size() < cfg.crowd;)
+            for (size_t i = 0; i < g.cands.size() && added < cfg.recruitPerTick && g.crowd.size() < cfg.crowd &&
+                            !g.gearStop;)
             {
                 Player* p = FindP(g.cands[i]);
                 if (!p || !Eligible(p))
@@ -2411,6 +2510,10 @@ namespace
         cfg.cooldownMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.ReleaseCooldownSecs", 300) * 1000;
         cfg.candidateRefreshMs = sConfigMgr->GetOption<uint32>("BotTactics.Gate.CandidateRefreshSecs", 10) * 1000;
         cfg.useBtPvp = sConfigMgr->GetOption<bool>("BotTactics.Gate.UseBtPvp", true);
+        cfg.pvpGear = sConfigMgr->GetOption<bool>("BotTactics.Gate.PvpGear", false);
+        cfg.pvpGearSeason = std::clamp<int32>(sConfigMgr->GetOption<int32>("BotTactics.Gate.PvpGearSeason", -1), -1, 4);
+        cfg.pvpGearPerTick =
+            std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Gate.PvpGearPerTick", 1), 1, 5);
         cfg.ladderPersist = sConfigMgr->GetOption<bool>("BotTactics.Gate.Ladder.Persist", true);
         cfg.startRating = sConfigMgr->GetOption<int32>("BotTactics.Gate.Ladder.StartRating", 1500);
         cfg.k = sConfigMgr->GetOption<float>("BotTactics.Gate.Ladder.K", 24.0f);
@@ -2503,6 +2606,7 @@ public:
         if (!g.cfgLoaded)
             LoadConfig(false);
         LoadLadder();
+        LoadGearMemory();
     }
 
     void OnShutdownInitiate(ShutdownExitCode /*code*/, ShutdownMask /*mask*/) override
@@ -2517,6 +2621,8 @@ public:
             LoadConfig(false); // OnAfterConfigLoad at startup can fire before this script exists
         if (!g.ladderLoaded)
             LoadLadder();
+        if (!g.gearLoaded)
+            LoadGearMemory();
         if (g.now - g.lastTick < cfg.tickMs)
             return;
         g.lastTick = g.now;
@@ -2598,6 +2704,10 @@ public:
             cfg.mapId, uint32(g.ring.size()), g.ringProvisional ? " (provisional)" : "", uint32(g.slots.size()),
             uint32(g_ladder.size()), cfg.useBtPvp ? "on" : "off"));
         handler->SendSysMessage("|cff66ccffGate duels:|r " + StatLine());
+        handler->SendSysMessage(Acore::StringFormat(
+            "|cff66ccffGate duels:|r factions {}, pvp gear {} (season {}, {} geared since start, {} remembered)",
+            cfg.factions == 3 ? "both" : cfg.factions == GATE_FACT_HORDE ? "horde" : "alliance",
+            cfg.pvpGear ? "on" : "off", uint32(PvpGearSeason()), g.gearedNow, uint32(g.gearDone.size())));
         handler->SendSysMessage("|cff66ccffGate duels:|r " + PlayerStatLine());
         return true;
     }
