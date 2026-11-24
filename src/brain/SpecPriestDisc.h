@@ -58,6 +58,51 @@ namespace BrainImpl
                !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));
     }
 
+    // disc.mana_floor (replay parena_20261124_205727: 9 Mana Burn, 8 Mind Blast, 5 SW:Pain before 142 s, 3% mana at
+    // 135 s):
+    // offensive filler waits for own mana above the floor while an enemy healer lives. Not in a plain 1v1 (damage is
+    // what
+    // ends it) and not on a target below 35% (the kill window).
+    bool DiscFloorHold(Ctx& c, Player* t)
+    {
+        float const fl = Pm(c, PRM_DISC_MANA_FLOOR);
+        if (fl <= 0.0f || c.enemies.empty() || ManaPct(c.bot) >= fl)
+            return false;
+        if (c.allies.size() == 1 && c.enemies.size() == 1 && !EnemyUnseen(c))
+            return false;
+        if (t && Hp(t) < 35.0f)
+            return false;
+        for (Player* e : c.enemies)
+            if (IsHealerP(e))
+                return true;
+        return false;
+    }
+
+    // disc.mana_floor_burn: Mana Burn only with this much own mana (0 = no floor)
+    bool DiscBurnFloorOk(Ctx& c)
+    {
+        float const fl = Pm(c, PRM_DISC_MANA_FLOOR_BURN);
+        return fl <= 0.0f || ManaPct(c.bot) > fl;
+    }
+
+    // disc.oom_duel: the endgame with an empty bar - we are the last of our team, or only healers are left on both
+    // sides
+    bool DiscOomDuel(Ctx& c)
+    {
+        if (Pm(c, PRM_DISC_OOM_DUEL) < 0.5f || c.enemies.empty() || EnemyUnseen(c) ||
+            ManaPct(c.bot) >= Pm(c, PRM_DISC_OOM_MANA))
+            return false;
+        if (c.allies.size() == 1)
+            return true;
+        for (Player* a : c.allies)
+            if (!IsHealerP(a))
+                return false;
+        for (Player* e : c.enemies)
+            if (!IsHealerP(e))
+                return false;
+        return true;
+    }
+
     // v120: an enemy that dispels magic off itself (priest, paladin) takes our SW:Pain / Devouring Plague right away;
     // re-applying it every GCD (Disc mirror: 10 SW:P per round) burned our mana. Against those, one DoT per 8 s.
     bool DotNotWar(Ctx& c, Unit* t)
@@ -803,9 +848,10 @@ namespace BrainImpl
         uint32 scream = Rank(c, P_SCREAM);
         uint32 screamLeft = OnCd(bot, scream) ? bot->GetSpellCooldownDelay(scream) : 0;
         bool dotOk = (!IsMeleeP(t) || screamLeft > (c.enemies.size() == 1 ? 4000u : 8000u)) && DotNotWar(c, t);
+        bool const hold = DiscFloorHold(c, t);  // disc.mana_floor
         if (Hp(t) < Pm(c, PRM_DISC_SWD_TGT_HP) && Hp(bot) > 50.0f && Cast(c, t, P_SWD, "sw:death (execute)"))
             return true;
-        if (dotOk && !t->HasAura(Rank(c, P_DEVOUR), bot->GetGUID()) && Cast(c, t, P_DEVOUR, "devouring plague"))
+        if (dotOk && !hold && !t->HasAura(Rank(c, P_DEVOUR), bot->GetGUID()) && Cast(c, t, P_DEVOUR, "devouring plague"))
         {
             c.s->lastDotMs = c.now;
             return true;
@@ -818,14 +864,16 @@ namespace BrainImpl
         // v117: healthy and not trained: Mind Blast also into a ready interrupt (a Counterspell on it locks only Shadow;
         // Penance / Holy Fire / Smite stay castable) - waiting for the interrupt to go on cooldown meant no damage at all
         bool baitOk = !trained && Hp(bot) > Pm(c, PRM_DISC_BAIT_HP);
-        if ((CastSafe(c, 1600) || baitOk) && Cast(c, t, P_MINDBLAST, trained ? "mind blast (trained offense)" : "mind blast (offense)"))
+        if (!hold && (CastSafe(c, 1600) || baitOk) && Cast(c, t, P_MINDBLAST, trained ? "mind blast (trained offense)" : "mind blast (offense)"))
             return true;
-        if (CastSafe(c, 2000) && Hp(t) < 50.0f && Cast(c, t, P_PENANCE, "penance (offense)"))
+        if (!hold && CastSafe(c, 2000) && Hp(t) < 50.0f && Cast(c, t, P_PENANCE, "penance (offense)"))
             return true;
         // v116: Mana Burn a mana user with a full bar in a 1v1 (a Frost mage out of mana stops at Frostbolt)
         float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         // v122: not into a Shadow priest (Vampiric Touch / Dispersion refill it; Disc vs Shadow: 4.7 Mana Burns per round,
         // our mana gone at 90 s, the Shadow's at 25-50%)
+        if (!DiscBurnFloorOk(c))
+            return false;
         if (!trained && c.enemies.size() == 1 && !t->HasSpell(15473) && t->GetMaxPower(POWER_MANA) && t->GetPower(POWER_MANA) * 100 / t->GetMaxPower(POWER_MANA) > 35 &&
             // v126: and only while we are not far behind on mana (vs Holy paladin: 10 burns per round left us at 0% at 150 s, the paladin at 11% and regenerating)
             myMana > Pm(c, PRM_DISC_BURN_MIN_MANA) && myMana >= 100.0f * t->GetPower(POWER_MANA) / t->GetMaxPower(POWER_MANA) - 10.0f && CastSafe(c, 3000) && Cast(c, t, P_MANABURN, "mana burn"))
@@ -879,11 +927,52 @@ namespace BrainImpl
         return false;
     }
 
+    // disc.oom_duel: the trickle of mana in the endgame (replay parena_20261124_205727, 1v1 Disc vs Disc from 142 to
+    // 329 s,
+    // both at 0-8%: the enemy shielded itself 6x, kept SW:Pain on us, Penance + SW:Death + Devouring Plague, 100% HP
+    // all
+    // along; we spent it on 6 Prayer of Mending + 4 Flash Heal at full HP, never shielded and wanded 72 times).
+    // Order: below disc.oom_heal_hp heal (Penance, then Flash Heal); PW:S on ourselves; SW:Pain on the enemy;
+    // SW:Death on a
+    // low enemy; Penance on the enemy (our HP above the heal line); the wand fills the rest (RoleHealer). No Prayer of
+    // Mending / Renew / Flash Heal above the heal line.
+    bool DiscOomStep(Ctx& c, Player* low)
+    {
+        Player* bot = c.bot;
+        float const healHp = Pm(c, PRM_DISC_OOM_HEAL_HP);
+        Player* hurt = (low && Hp(low) < healHp) ? low : (Hp(bot) < healHp ? bot : nullptr);
+        if (hurt)
+        {
+            if (CastSafe(c, 2000) && Cast(c, hurt, P_PENANCE, "oom duel: penance (heal)"))
+                return true;
+            if (CastSafe(c, 1600) && Cast(c, hurt, P_FLASH, "oom duel: flash heal"))
+                return true;
+        }
+        if (!bot->HasAura(P_WEAKSOUL) && !bot->HasAura(Rank(c, P_SHIELD)) &&
+            Cast(c, bot, P_SHIELD, "oom duel: pw:shield self"))
+            return true;
+        Player* t = DamageTarget(c);
+        if (!t || InBreakableCc(t) || SpellImmune(c, t) || Dist(bot, t) > 30.0f || !Los(bot, t))
+            return false;
+        if (!t->HasAura(Rank(c, P_SWP), bot->GetGUID()) && DotNotWar(c, t) && Cast(c, t, P_SWP, "oom duel: sw:pain"))
+        {
+            c.s->lastDotMs = c.now;
+            return true;
+        }
+        if (Hp(t) < Pm(c, PRM_DISC_SWD_TGT_HP) && Hp(bot) > healHp && Cast(c, t, P_SWD, "oom duel: sw:death"))
+            return true;
+        if (Hp(bot) > healHp && CastSafe(c, 2000) && Cast(c, t, P_PENANCE, "oom duel: penance (enemy)"))
+            return true;
+        return false;
+    }
+
     bool DiscHeal(Ctx& c, Player* low, Player* onMe, Player* partner, bool wantStill)
     {
         Player* bot = c.bot;
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
+        if (DiscOomDuel(c))  // disc.oom_duel
+            return DiscRegen(c) || DiscOomStep(c, low);
         if (DiscKillAssist(c, low, onMe, wantStill))
             return true;
         if (DiscRegen(c))
@@ -965,6 +1054,9 @@ namespace BrainImpl
         Player* bot = c.bot;
         float lh = Hp(low);
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        if (DiscOomDuel(c))  // disc.oom_duel: only the Shadowfiend (it returns mana)
+            return mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && !SpellImmune(c, dt) &&
+                   Cast(c, dt, P_FIEND, "oom duel: shadowfiend");
         for (Player* e : c.enemies)
             if (EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
@@ -1003,6 +1095,9 @@ namespace BrainImpl
     bool DiscDamage(Ctx& c, Player* dt, float lh, bool wantStill)
     {
         Player* bot = c.bot;
+        if (DiscOomDuel(c))  // disc.oom_duel: DiscHeal / DiscOomStep spend the trickle, the wand fills in
+            return false;
+        bool const floorHold = DiscFloorHold(c, dt);  // disc.mana_floor
         bool lastOne = c.enemies.size() == 1 && !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));
         bool screamFar = OnCd(bot, Rank(c, P_SCREAM)) && bot->GetSpellCooldownDelay(Rank(c, P_SCREAM)) > 8000;
         uint32 swp = Rank(c, P_SWP);
@@ -1017,6 +1112,8 @@ namespace BrainImpl
             if (InBreakableCc(e) || SpellImmune(c, e) || e->HasAura(swp, bot->GetGUID()))
                 continue;
             if (poor && e != dt)
+                continue;
+            if (floorHold && e != dt)
                 continue;
             // team.no_offdot (arena R1c): a teammate with a breakable CC (mage, rogue, hunter, warlock, Ret, shaman, druid)
             // needs the off-targets clean - Polymorph is not cast on a target with a DoT (rogue + mage + Disc mirror
@@ -1058,7 +1155,7 @@ namespace BrainImpl
         // R1: the enemy priest is dry at ~80 s on its own, and the filler (Smite 0.9-5.5, Holy Fire 1.1-3.5, Mind Blast
         // 5-5.8 per match = 30-54% of our bar) bought 22-41k damage a healer tops up. A kick on it locks Shadow only.
         if ((uint32(Pm(c, PRM_DISC_MANA_ECO)) & 32u) && !lastOne && c.allies.size() > 1 && wantStill && lh >= 75.0f &&
-            !(dt && Hp(dt) < 50.0f) && (Pm(c, PRM_DISC_BURN_STEP) > 0.5f || CastSafe(c, 3000)))  // (burn_step: a kick on it locks Shadow only - no hold)
+            !(dt && Hp(dt) < 50.0f) && (Pm(c, PRM_DISC_BURN_STEP) > 0.5f || CastSafe(c, 3000)) && DiscBurnFloorOk(c))  // (burn_step: a kick on it locks Shadow only - no hold)
             for (Player* e : c.enemies)
             {
                 if (!IsHealerP(e) || InBreakableCc(e) || SpellImmune(c, e) || !e->GetMaxPower(POWER_MANA) || e->getPowerType() != POWER_MANA)
@@ -1076,6 +1173,8 @@ namespace BrainImpl
             if (!SpellImmune(c, dt) && (!poor || Hp(dt) < 50.0f) && DiscOffense(c, dt, false))
                 return true;
             if (poor)
+                return false;
+            if (floorHold)
                 return false;
             // (v129: vs a healer down to 55% - the old priest smited at any HP and won the mirror on damage)
             if (lh >= ((HealerDuel(c) || lastOne) ? 55.0f : 75.0f) && wantStill && CastSafe(c, 2600) && Cast(c, dt, P_HOLYFIRE, lastOne ? "holy fire (last enemy)" : "holy fire (team safe)"))
