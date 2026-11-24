@@ -4,7 +4,8 @@
  *
  *   SpellDamagePct   spell and periodic damage a raid creature (not a player-controlled unit) does to a player or a
  *                    player's pet is cut to this percent. A few player self-casts that are really boss mechanics
- *                    (ScaleAlwaysSpells: Maexxna Web Wrap, Sindragosa Asphyxiation / Backlash) are cut too.
+ *                    (ScaleAlwaysSpells: Web Wrap, Asphyxiation, Backlash, Mana Detonation, Gastric Explosion,
+ *                    Pact of the Darkfallen) are cut too.
  *   BlockKillers     in raid maps a creature cannot start a spell that instantly kills a player, charms / possesses
  *                    (mind control) or is a "Berserk" hard enrage.
  *   BlockSpells      creature spells blocked by id (any difficulty variant of the id), BlockSpellNames by exact name:
@@ -68,6 +69,7 @@ namespace
     constexpr char const* DEF_BLOCK_IDS =
         "28836,"                                            // Four Horsemen: Mark damage
         "28798,54100,"                                      // Faerlina: Frenzy
+        "28371,54427,"                                      // Gluth: Enrage (tank hit speed; melee is not cut)
         "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
         "28062,28085,"                                      // Thaddius: Positive / Negative Charge damage (player-cast)
         "58766,57835,57935,58835,"                          // Sartharion: drake / Shadron immunities, Twilight Torment
@@ -81,8 +83,11 @@ namespace
     // Blocked whoever casts them (scripts make the player cast them on himself).
     constexpr char const* DEF_BLOCK_ANY = "62188,64848";  // Hodir Biting Cold damage, Vezax Aura of Despair follow-up
     constexpr char const* DEF_BLOCK_NAMES = "Ice Tomb,Frost Beacon,Unchained Magic";  // Sindragosa
-    constexpr char const* DEF_SCALE_ALWAYS = "28622,71665,69770,64125,64126,63803";  // Web Wrap, Asphyxiation,
-                                                                                     // Backlash, Squeeze, Brain Link
+    constexpr char const* DEF_SCALE_ALWAYS =
+        "28622,71665,69770,64125,64126,63803,"  // Web Wrap, Asphyxiation, Backlash, Squeeze, Brain Link
+        "27820,"                                // Kel'Thuzad: Mana Detonation (the victim casts it on himself)
+        "72227,72228,72229,72230,"              // Festergut: Gastric Explosion (the tank casts it at 10 stacks)
+        "71341";                                // Blood-Queen: Pact of the Darkfallen damage (cast by the player)
     constexpr char const* DEF_DIE_AT = "28859:50,36597:72!,32871:40";  // Malygos, the Lich King, Algalon (special)
 
     constexpr uint32 NPC_STALAGG = 15929, NPC_FEUGEN = 15930;
