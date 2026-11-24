@@ -511,6 +511,16 @@ namespace BrainImpl
                 // when it sees the target, else toward the target - and stand there instead of behind the pillar.
                 // Mage + Disc mirror: the Disc was idle 39.5% of engaged time, 10-15 s without a cast at 50-90% mana
                 // after each "reposition (pillar)" (no enemy in LOS), 7 of 16 matches timed out.
+                // (shaman.resto3 bit 64: with an enemy unseen, trail the partner at 18 yd - the old AI follows at ~20 and
+                // its rogue opens first; the brain stopped at 28 yd, team.leash held our rogue back and the enemy rogue
+                // reached the shaman first)
+                if (shamHold && partner && partner != bot && !closeMelee &&
+                    (Dist(bot, partner) > 18.0f || !Los(bot, partner)))
+                {
+                    MoveTo(c, partner->GetPositionX(), partner->GetPositionY(), partner->GetPositionZ(),
+                           "trail partner (unseen enemy)");
+                    break;
+                }
                 Player* pk = DamageTarget(c);
                 float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
                 bool offense = !c.world && !lastT && pk && lh >= 80.0f && myMana > 30.0f && !closeMelee;
