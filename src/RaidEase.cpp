@@ -73,7 +73,7 @@ namespace
         "28798,54100,"                                      // Faerlina: Frenzy
         "28371,54427,"                                      // Gluth: Enrage (tank hit speed; melee is not cut)
         "28524,"                                            // Sapphiron: Frost Explosion (ice block LoS breath)
-        "28062,28085,"                                      // Thaddius: Positive / Negative Charge damage (player-cast)
+        "28433,"                                            // Naxx trash: Living Poison Explode (Construct corridor)
         "58766,57835,57935,58835,"                          // Sartharion: drake / Shadron immunities, Twilight Torment
         "65875,67303,67304,67305,65876,67306,67307,67308,"  // Twin Val'kyr: Twin's Pact
         "26662,47008,64238,"                                // Berserk ids (also blocked by name)
@@ -83,7 +83,9 @@ namespace
         "62393,62560,"                                      // Thorim: Lightning Destruction orb, Berserk Friends
         "64473";                                            // Ignis: Strength of the Creator stacks
     // Blocked whoever casts them (scripts make the player cast them on himself).
-    constexpr char const* DEF_BLOCK_ANY = "62188,64848";  // Hodir Biting Cold damage, Vezax Aura of Despair follow-up
+    // Hodir Biting Cold damage, Vezax Aura of Despair follow-up, Thaddius Positive / Negative Charge damage (players
+    // cast these, so the creature-only block list does not catch them)
+    constexpr char const* DEF_BLOCK_ANY = "62188,64848,28062,28085";
     constexpr char const* DEF_BLOCK_NAMES = "Ice Tomb,Frost Beacon,Unchained Magic";  // Sindragosa
     constexpr char const* DEF_SCALE_ALWAYS =
         "28622,71665,69770,64125,64126,63803,"  // Web Wrap, Asphyxiation, Backlash, Squeeze, Brain Link
