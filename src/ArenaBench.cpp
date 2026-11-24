@@ -504,6 +504,7 @@ namespace
         {"na", BATTLEGROUND_NA},
         {"bem", BATTLEGROUND_BE},
         {"rol", BATTLEGROUND_RL},
+        {"ds", BATTLEGROUND_DS},   // opt-in only (never in "any"): Dalaran Sewers ledge checks (core.ledge_drop)
     };
 
     bool NormalizeMapKey(std::string s, std::string& out)
@@ -515,6 +516,8 @@ namespace
             out = "bem";
         else if (s == "rol" || s == "rl" || s == "ruins" || s == "lordaeron")
             out = "rol";
+        else if (s == "ds" || s == "dalaran" || s == "sewers")
+            out = "ds";
         else if (s == "any" || s == "random")
             out = "any";
         else
@@ -584,6 +587,8 @@ namespace
         {
             if (key != "any" && key != m.key)
                 continue;
+            if (key == "any" && std::string(m.key) == "ds")
+                continue;   // DS stays opt-in: "any" keeps its NA / BE / RL mix
             std::string why;
             if (MapUsable(m.type, checkDb, why))
                 out.push_back(m);
@@ -2052,7 +2057,7 @@ namespace
     std::string Usage()
     {
         return "Usage: .bench arena <2v2|3v3|5v5> <teamA> [vs] <teamB> [matches] [season 0-4] [pvp mask 0-255: 1=A 2=B bt pvp, 4=A 8=B legacy v22 AI, 16=A 32=B PvP brain, 64=A 128=B focus DPS first] "
-               "[map na|bem|rol|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab[p]], "
+               "[map na|bem|rol|ds|any] [lanes=1-" + std::to_string(MAX_LANES) + "]. Team = comma list of class[:tab[p]], "
                "one per player, e.g. rogue:0,priest:0 or rogue:0p,priest:0p. "
                "Classes: warrior paladin hunter rogue priest dk shaman mage warlock druid; tab 0-2; "
                "p suffix = that tree's PvP premade talents, e suffix = its PvE premade (default: PvP, BotTactics.PvpLoadout.Bench). "
