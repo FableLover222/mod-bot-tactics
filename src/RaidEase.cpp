@@ -280,8 +280,16 @@ public:
     }
 
     // Runs before the boss AI's DamageTaken.
-    uint32 DealDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType /*damagetype*/) override
+    uint32 DealDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damagetype) override
     {
+        // Damage of a spell cast by an ownerless gameobject (Heigan's / Onyxia's fissure traps) is dealt with no
+        // attacker and never reaches ModifySpellDamageTaken (Spell.cpp "pure gameobject cast"): cut it here.
+        if (g_Re.enable && !attacker && damage && damagetype == SPELL_DIRECT_DAMAGE && IsPlayerSide(victim))
+        {
+            uint32 d = damage;
+            Scale(victim, nullptr, d, nullptr);
+            return d;
+        }
         if (!g_Re.enable || !victim || !victim->IsCreature() || !damage)
             return damage;
         uint32 const entry = victim->GetEntry();
