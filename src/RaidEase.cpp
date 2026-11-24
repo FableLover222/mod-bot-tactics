@@ -94,7 +94,8 @@ namespace
         "28622,71665,69770,64125,64126,63803,"  // Web Wrap, Asphyxiation, Backlash, Squeeze, Brain Link
         "27820,"                                // Kel'Thuzad: Mana Detonation (the victim casts it on himself)
         "72227,72228,72229,72230,"              // Festergut: Gastric Explosion (the tank casts it at 10 stacks)
-        "71341";                                // Blood-Queen: Pact of the Darkfallen damage (cast by the player)
+        "71341,"                                // Blood-Queen: Pact of the Darkfallen damage (cast by the player)
+        "64747,64863";                          // Ulduar Clockwork Sapper: Energy Sap blast (the victim casts it)
     constexpr char const* DEF_DIE_AT = "28859:50,36597:72!,32871:40";  // Malygos, the Lich King, Algalon (special)
 
     constexpr uint32 NPC_STALAGG = 15929, NPC_FEUGEN = 15930;
