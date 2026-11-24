@@ -34,6 +34,7 @@
 #include "SpellMgr.h"
 #include "Transport.h"
 #include "Unit.h"
+#include <algorithm>
 #include <mutex>
 #include <sstream>
 #include <unordered_map>
@@ -51,6 +52,7 @@ namespace
     {
         bool enable = false;
         uint32 spellDamagePct = 100;
+        uint32 hitCapPct = 0;         // one trash hit / spell hit may take at most this percent of max health
         bool blockKillers = false;
         std::unordered_set<uint32> blockIds;       // spell ids
         std::unordered_set<uint32> blockDiffIds;   // SpellDifficulty ids of the blocked spells (10/25 N/H variants)
@@ -133,6 +135,8 @@ namespace
         RaidEaseConfig c;
         c.enable = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.Enable", false);
         c.spellDamagePct = std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.SpellDamagePct", 20));
+        c.hitCapPct = std::min<uint32>(
+            100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.TrashHitCapPct", 35));
         c.blockKillers = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.BlockKillers", true);
         for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BlockSpells", DEF_BLOCK_IDS)))
             if (uint32 id = uint32(std::strtoul(s.c_str(), nullptr, 10)))
@@ -167,9 +171,9 @@ namespace
         c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
-        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} BlockKillers={} blockIds={} blockNames={} "
+        LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} BlockKillers={} blockIds={} blockNames={} "
             "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={}", g_Re.enable ? 1 : 0,
-            g_Re.spellDamagePct,
+            g_Re.spellDamagePct, g_Re.hitCapPct,
             g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
             g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds);
     }
@@ -187,14 +191,37 @@ namespace
     // whose caster despawned, e.g. a cloud).
     bool IsRaidSource(Unit const* attacker) { return !attacker || !IsPlayerSide(attacker); }
 
+    constexpr uint32 RE_RANK_WORLDBOSS = 3;
+
+    // A raid creature that is not a boss (trash, mini-bosses, adds). Bosses keep their full hits.
+    bool IsRaidTrash(Unit const* u)
+    {
+        Creature const* c = u ? u->ToCreature() : nullptr;
+        if (!c || IsPlayerSide(c) || !InRaid(c))
+            return false;
+        return !c->isWorldBoss() && !c->IsDungeonBoss() && c->GetCreatureTemplate()->rank < RE_RANK_WORLDBOSS;
+    }
+
+    // One hit of trash may not take more than TrashHitCapPct of the victim's maximum health.
+    void CapHit(Unit const* target, uint32& damage)
+    {
+        if (!g_Re.hitCapPct)
+            return;
+        uint32 const cap = std::max<uint32>(1, target->CountPctFromMaxHealth(int32(g_Re.hitCapPct)));
+        damage = std::min(damage, cap);
+    }
+
     void Scale(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo)
     {
-        if (!g_Re.enable || g_Re.spellDamagePct >= 100 || !damage || !IsPlayerSide(target) || !InRaid(target))
+        if (!g_Re.enable || !damage || !IsPlayerSide(target) || !InRaid(target))
             return;
         bool const always = spellInfo && g_Re.scaleAlways.count(spellInfo->Id);
         if (!always && !IsRaidSource(attacker))
             return;
-        damage = std::max<uint32>(1, damage * g_Re.spellDamagePct / 100);
+        if (g_Re.spellDamagePct < 100)
+            damage = std::max<uint32>(1, damage * g_Re.spellDamagePct / 100);
+        if (IsRaidTrash(attacker))
+            CapHit(target, damage);
     }
 
     // unitTarget: the spell's explicit unit target. An instant kill is only blocked when it is aimed at a player's side:
@@ -277,6 +304,15 @@ public:
     void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo) override
     {
         Scale(target, attacker, damage, spellInfo);
+    }
+
+    // Auto-attacks of trash (Deathbound Ward, Svalna, Frostwarden: 12-28k a hit) are capped to a share of the
+    // victim's health; boss melee is left alone.
+    void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
+    {
+        if (!g_Re.enable || !damage || !IsPlayerSide(target) || !InRaid(target) || !IsRaidTrash(attacker))
+            return;
+        CapHit(target, damage);
     }
 
     // Runs before the boss AI's DamageTaken.
