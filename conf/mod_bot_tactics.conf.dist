@@ -1585,11 +1585,14 @@ BotTactics.RaidEase.MalygosSkip = 1
 #    BotTactics.RaidEase.LeviathanHealthPct Ulduar Flame Leviathan plays as if his health were this percent: every hit
 #                                           by a player or vehicle counts 100/pct times (20 = 10-man 23.0M -> 4.6M
 #                                           effective; on-foot kill). 0 or 100 = off. Default 0.
+#    BotTactics.RaidEase.LeviathanSkipGauntlet 1 = remove the Formation Grounds gauntlet (Steelforged Defenders, their
+#                                           generators) around players until Flame Leviathan is dead. Default 0.
 BotTactics.RaidEase.ThaddiusPair = 1
 BotTactics.RaidEase.GunshipSeconds = 50
 BotTactics.RaidEase.ValithriaSeconds = 20
 BotTactics.RaidEase.YoggPhase1Seconds = 240
 BotTactics.RaidEase.LeviathanHealthPct = 0
+BotTactics.RaidEase.LeviathanSkipGauntlet = 0
 
 #
 #    BotTactics.ArenaFood.Enable

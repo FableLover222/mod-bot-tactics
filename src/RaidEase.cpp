@@ -72,6 +72,7 @@ namespace
         uint32 valithriaSeconds = 0;
         uint32 yoggP1Seconds = 0;
         uint32 leviathanHealthPct = 0;  // 0 / 100 = off
+        bool leviathanSkipGauntlet = false;
     };
     RaidEaseConfig g_Re;
     // The difficulty variants are looked up on first use: the first config load runs before the spell data is loaded.
@@ -113,6 +114,10 @@ namespace
     constexpr uint32 NPC_ALGALON = 32871;
     constexpr uint32 RE_MAP_ULDUAR = 603;
     constexpr uint32 NPC_LEVIATHAN_10 = 33113, NPC_LEVIATHAN_25 = 34003;
+    constexpr uint32 RE_BOSS_LEVIATHAN = 0;  // Ulduar boss state index
+    // The Formation Grounds gauntlet: 449 static Steelforged Defenders, the generators and the defenders they keep
+    // summoning (instance_ulduar.cpp clears them only once Leviathan is DONE). Made for vehicle AoE.
+    std::vector<uint32> const RE_LEVIATHAN_GAUNTLET = {33236, 33571, 33572};
     constexpr uint32 NPC_RAZORSCALE = 33186, NPC_SARA = 33134, NPC_YOGG_BRAIN = 33890;
     constexpr uint32 ULDUAR_DATA_BRANN_EASY_MODE = 802;          // all four Leviathan towers down (no hard mode)
     constexpr int32 RAZORSCALE_ACTION_GROUND = 2, YOGG_ACTION_BRAIN_DAMAGED = -8;
@@ -184,15 +189,17 @@ namespace
         c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
         c.leviathanHealthPct =
             std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.LeviathanHealthPct", 0));
+        c.leviathanSkipGauntlet = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.LeviathanSkipGauntlet", false);
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
         LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} MeleeNonTankPct={} BlockKillers={} blockIds={} blockNames={} "
-            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={} LeviathanHealthPct={}",
+            "dieAt={} ThaddiusPair={} GunshipSeconds={} ValithriaSeconds={} YoggPhase1Seconds={} LeviathanHealthPct={} "
+            "LeviathanSkipGauntlet={}",
             g_Re.enable ? 1 : 0,
             g_Re.spellDamagePct, g_Re.hitCapPct, g_Re.meleeNonTankPct,
             g_Re.blockKillers ? 1 : 0, g_Re.blockIds.size(), g_Re.blockNames.size(), g_Re.dieAt.size(),
             g_Re.thaddiusPair ? 1 : 0, g_Re.gunshipSeconds, g_Re.valithriaSeconds, g_Re.yoggP1Seconds,
-            g_Re.leviathanHealthPct);
+            g_Re.leviathanHealthPct, g_Re.leviathanSkipGauntlet ? 1 : 0);
     }
 
     bool InRaid(Unit const* u)
@@ -464,6 +471,28 @@ public:
         Player* p = AnyAlivePlayer(map);
         if (!p)
             return;
+
+        // LeviathanSkipGauntlet: on foot the endless Steelforged Defenders stop a raid long before the boss (main bench
+        // 2026-11-25: Dungeon Clear made 85 yd in 7 min, then wiped). Removed around every player until Leviathan is
+        // DONE, the way the instance itself removes them after the kill (no respawn for 7 days).
+        if (g_Re.leviathanSkipGauntlet && inst->GetBossState(RE_BOSS_LEVIATHAN) != DONE)
+        {
+            uint32 removed = 0;
+            for (auto const& ref : map->GetPlayers())
+                if (Player* pl = ref.GetSource(); pl && pl->IsInWorld())
+                {
+                    std::list<Creature*> gauntlet;
+                    pl->GetCreatureListWithEntryInGrid(gauntlet, RE_LEVIATHAN_GAUNTLET, 200.0f);
+                    for (Creature* c : gauntlet)
+                        if (c->IsAlive())
+                        {
+                            c->DespawnOrUnsummon(0ms, 7_days);
+                            ++removed;
+                        }
+                }
+            if (removed)
+                LOG_DEBUG("module", "[RaidEase] Ulduar {}: {} gauntlet creatures removed", map->GetInstanceId(), removed);
+        }
 
         // Razorscale hovers out of reach until harpooned: land her every 30 s while she flies in combat.
         if (Creature* razor = p->FindNearestCreature(NPC_RAZORSCALE, 250.0f))
