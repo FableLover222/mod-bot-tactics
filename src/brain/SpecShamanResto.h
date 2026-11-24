@@ -58,6 +58,7 @@ namespace BrainImpl
     //               totem's health on us for 15 s, 30 s cooldown) when we are attacked and below 75%. It takes the earth
     //               slot: not over a Tremor Totem against a priest / warlock / warrior unless we are below 40%.
     //   RS3_PURGE   Purge any enemy buff worth it (shield / HoT / Prayer of Mending / Spellsteal list), every 4 s.
+    //   64          RoleHealer.h: arena, an enemy alive but unseen (stealth): no walk toward the enemy (peek / shear step).
     enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8, RS3_CLAW = 16, RS3_PURGE = 32 };
 
     bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }

@@ -332,6 +332,13 @@ namespace BrainImpl
                                (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 8u) != 0;
         bool const shamShear = bot->getClass() == CLASS_SHAMAN && !bot->duel && c.enemies.size() >= 2 && !lastT &&
                                (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & 128u) != 0;
+        // shaman.resto3 bit 64 (RSHAM R2): an arena enemy alive but not in sight (a rogue in stealth): no walk toward the
+        // enemy (offense peek into sight, Wind Shear step). Rogue + Restoration vs rogue + Disc, 16 matches: the shaman
+        // walked to 8-11 yd of the stealthed rogue in the first 6 s and ate the Cheap Shot in 13 of 16 (old AI: 1 of 16).
+        bool const shamHold = bot->getClass() == CLASS_SHAMAN && (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & 64u) && c.bg &&
+                              c.bg->isArena() &&
+                              c.bg->GetAlivePlayersCountByTeam(bot->GetBgTeamId() == TEAM_ALLIANCE ? TEAM_HORDE : TEAM_ALLIANCE) >
+                                  c.enemies.size();
         switch (s.st)
         {
             case St::SelfSurvive:
@@ -427,7 +434,7 @@ namespace BrainImpl
                 // brain stood where the fight was, 30+ yd from that healer or behind a pillar: 2.4. Nobody below 50% and Wind
                 // Shear (nearly) ready: step to a spot 20 yd from the enemy healer, in its sight, on our partner's side, still
                 // within 30 yd and sight of the partner.
-                if (shamShear && lh >= 70.0f)
+                if (shamShear && !shamHold && lh >= 70.0f)
                 {
                     Player* eh = nullptr;
                     for (Player* e : c.enemies)
@@ -504,7 +511,7 @@ namespace BrainImpl
                 {
                     if (partner && partner != bot && Los(partner, pk) && Dist(partner, pk) < 30.0f && Dist(bot, partner) > 3.0f)
                         MoveTo(c, partner->GetPositionX(), partner->GetPositionY(), partner->GetPositionZ(), "peek (to partner)");
-                    else
+                    else if (!shamHold)
                         MoveTo(c, pk->GetPositionX(), pk->GetPositionY(), pk->GetPositionZ(), "peek (into los)");
                     break;
                 }
