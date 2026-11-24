@@ -72,7 +72,8 @@ namespace BrainImpl
     }
 
     // Shaman utility shared by Elemental and Restoration: Grounding, Tremor, Purge, Cleanse Spirit, Water Shield.
-    bool ShamanUtility(Ctx& c, Player* onMe, float mana, bool healer)
+    bool ShamanUtility(Ctx& c, Player* onMe, float mana, bool healer, bool noWaterShield = false,
+                       bool noCleanse = false)
     {
         Player* bot = c.bot;
         ShamMem& sm = ShamOf(c);
@@ -108,7 +109,7 @@ namespace BrainImpl
         for (Player* a : c.allies)
             for (auto const& kv : a->GetAppliedAuras())
             {
-                if (kv.second->IsPositive())
+                if (kv.second->IsPositive() || noCleanse)
                     continue;
                 uint32 d = kv.second->GetBase()->GetSpellInfo()->Dispel;
                 if ((d == DISPEL_CURSE || d == DISPEL_POISON || d == DISPEL_DISEASE) &&
@@ -170,7 +171,7 @@ namespace BrainImpl
         uint32 ws = Rank(c, E_WATERSHIELD);
         // under a melee the orbs go in seconds: recast only every 15 s or when mana runs short (casters17 Resto vs Arms:
         // 15 Water Shields and 16 Earth Shields per duel, the old shaman 2 and 3)
-        if (ws && !bot->HasAura(ws) && (!onMe || mana < 50.0f || c.now - sm.shieldMs > 30000) &&
+        if (ws && !bot->HasAura(ws) && !noWaterShield && (!onMe || mana < 50.0f || c.now - sm.shieldMs > 30000) &&
             Cast(c, bot, E_WATERSHIELD, "water shield"))
         {
             sm.shieldMs = c.now;

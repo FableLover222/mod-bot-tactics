@@ -43,6 +43,98 @@ namespace BrainImpl
         return c.enemies.size() >= 2 && !c.bot->duel && (uint32(Pm(c, PRM_SHAMAN_RESTO2)) & bit) != 0;
     }
 
+    // shaman.resto3 (Restoration R1, 2026-11-24, RSHAM_R1.md). First rogue + Restoration 2v2 runs with the brain (vs rogue
+    // + Disc, 16 matches, 1 won; the rogue partner died first in 14): per match 9.6 Cleanse Spirits (5.1 of them on the
+    // Crippling Poison of the partner, back with the next hit) against 8.3 Riptides and 4.2 Lesser Healing Waves; Earth
+    // Shield on ourselves 3.0 and Water Shield 2.1 replacing each other; 7.3 shocks; 27% mana at 60 s.
+    //   RS3_SHIELD  no Water Shield while our own Earth Shield is on us.
+    //   RS3_GROUND  Grounding Totem kept up (every 16 s, mana above 20%) while an enemy that has spell CC or a caster is
+    //               within 36 yd and has one of us within 20 yd of the totem as its target: the instant ones (Death Coil,
+    //               Psychic Horror, Hammer of Justice, Silence) leave no cast to react to.
+    //   RS3_CLEANSE Cleanse Spirit: a real control (stun / fear / silence / Hex ...) at once, a curse snare or a root every
+    //               12 s, Wound Poison only on a target below 50% every 12 s; no poison snares.
+    //   RS3_ECO     team fight: the mana rules of shaman.resto2 bit 1 without its Healing Wave rule.
+    enum : uint32 { RS3_SHIELD = 1, RS3_GROUND = 2, RS3_CLEANSE = 4, RS3_ECO = 8 };
+    bool RSham3(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHAMAN_RESTO3)) & bit) != 0; }
+    bool RShamEco(Ctx& c)
+    {
+        return RSham2(c, RS2_ECO) || (c.enemies.size() >= 2 && !c.bot->duel && RSham3(c, RS3_ECO));
+    }
+    bool RShamOwnEarthShield(Ctx& c)
+    {
+        uint32 es = Rank(c, E_EARTHSHIELD);
+        return es && c.bot->HasAura(es, c.bot->GetGUID());
+    }
+
+    // RS3_CLEANSE (see above). true = Cleanse Spirit went out.
+    bool RShamCleanse(Ctx& c, Player* low, Player* partner)
+    {
+        Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
+        if (!Rank(c, E_CLEANSE))
+            return false;
+        bool const slowOk = c.now - sm.cleanseMs > 12000;
+        for (Player* a : {partner, bot, low})
+        {
+            if (!a || !a->IsAlive() || Dist(bot, a) > 38.0f)
+                continue;
+            bool want = false;
+            for (auto const& kv : a->GetAppliedAuras())
+            {
+                if (kv.second->IsPositive())
+                    continue;
+                SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+                if (si->Dispel != DISPEL_CURSE && si->Dispel != DISPEL_POISON && si->Dispel != DISPEL_DISEASE)
+                    continue;
+                if (si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) ||
+                    si->HasAura(SPELL_AURA_MOD_SILENCE) || si->HasAura(SPELL_AURA_MOD_CONFUSE) ||
+                    si->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE) || si->HasAura(SPELL_AURA_TRANSFORM) ||
+                    si->HasAura(SPELL_AURA_MOD_CHARM))
+                    want = true;
+                else if (slowOk && (si->HasAura(SPELL_AURA_MOD_ROOT) ||
+                                    (si->Dispel == DISPEL_CURSE && si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED))))
+                    want = true;
+                else if (slowOk && Hp(a) < 50.0f && si->HasAura(SPELL_AURA_MOD_HEALING_PCT))
+                    want = true;
+            }
+            if (want && Cast(c, a, E_CLEANSE, "cleanse spirit (control)"))
+            {
+                sm.cleanseMs = c.now;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // RS3_GROUND (see above). true = the totem went down.
+    bool RShamGroundKeep(Ctx& c, float mana)
+    {
+        Player* bot = c.bot;
+        ShamMem& sm = ShamOf(c);
+        if (mana < 20.0f || c.now - sm.groundMs < 16000 || TotemNear(c, E_GROUNDING, 20.0f))
+            return false;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || Dist(bot, e) > 36.0f || !Los(bot, e))
+                continue;
+            uint8 const cl = e->getClass();
+            bool const spellCc = cl == CLASS_PRIEST || cl == CLASS_WARLOCK || cl == CLASS_MAGE || cl == CLASS_PALADIN ||
+                                 cl == CLASS_SHAMAN || (cl == CLASS_DRUID && !IsMeleeP(e)) || cl == CLASS_DEATH_KNIGHT;
+            if (!spellCc)
+                continue;
+            Unit* t = ObjectAccessor::GetUnit(*e, e->GetTarget());
+            Player* tp = t ? t->ToPlayer() : nullptr;
+            if (!tp || tp->IsHostileTo(bot) || Dist(bot, tp) > 20.0f)
+                continue;
+            if (Cast(c, bot, E_GROUNDING, "grounding totem (kept up)"))
+            {
+                sm.groundMs = c.now;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // RS2_PURGE: a magic buff on e that is worth the Purge - absorb shield, heal over time, Prayer of Mending
     bool RShamPurgeWorth(Player* e)
     {
@@ -202,7 +294,7 @@ namespace BrainImpl
             bool lone = c.enemies.size() == 1 && hp > 40.0f;  // a slowed melee makes the healer layer kite (casters54 vs Sub rogue: 39 kites, OOM at 60 s, 2-30): fight it instead
             if (!lone && !Slowed(onMe) && Cast(c, bot, E_EARTHBIND, "earthbind totem"))
                 return true;
-            if (!lone && !Slowed(onMe) && (!RSham2(c, RS2_ECO) || hp < 60.0f) && Cast(c, onMe, E_FROSTSHOCK, "frost shock (self-peel)"))
+            if (!lone && !Slowed(onMe) && (!RShamEco(c) || hp < 60.0f) && Cast(c, onMe, E_FROSTSHOCK, "frost shock (self-peel)"))
                 return true;
             // (RS_HEAL: not into a DoT - our own Flame Shock breaks the Hex on its next tick)
             if (hp < 55.0f && !Controlled(onMe) && !InBreakableCc(onMe) && BtPvp::DrAllows(onMe, Rank(c, E_HEX)) &&
@@ -214,7 +306,7 @@ namespace BrainImpl
             return true;
         if (partner && partner != bot)
             if (Player* onP = MeleeOn(c, partner, 6.0f))
-                if (Hp(partner) < (RSham2(c, RS2_ECO) ? 45.0f : 70.0f) && !Slowed(onP) && Cast(c, onP, E_FROSTSHOCK, "frost shock (peel)"))
+                if (Hp(partner) < (RShamEco(c) ? 45.0f : 70.0f) && !Slowed(onP) && Cast(c, onP, E_FROSTSHOCK, "frost shock (peel)"))
                     return true;
         // Cleanse Spirit (CC first). RS_MANA: a hard CC on the partner at once; everything else HealerDispel takes (a
         // snare on us under a melee, Wound Poison) at most every 8 s - a rogue re-applies its poisons with every hit
@@ -222,8 +314,13 @@ namespace BrainImpl
         // is the cheap answer to those.
         bool hardCcMate = partner && partner != bot && Controlled(partner) &&
                           HarmfulDispellable(partner, DM_CURSE | DM_POISON | DM_DISEASE, true);
-        if ((!fixMana || hardCcMate || c.now - sm.cleanseMs > 8000) &&
-            HealerDispel(c, E_CLEANSE, DM_CURSE | DM_POISON | DM_DISEASE, low, partner))
+        if (RSham3(c, RS3_CLEANSE))
+        {
+            if (RShamCleanse(c, low, partner))
+                return true;
+        }
+        else if ((!fixMana || hardCcMate || c.now - sm.cleanseMs > 8000) &&
+                 HealerDispel(c, E_CLEANSE, DM_CURSE | DM_POISON | DM_DISEASE, low, partner))
         {
             sm.cleanseMs = c.now;
             return true;
@@ -236,6 +333,8 @@ namespace BrainImpl
                 if (Dist(bot, a) < 20.0f && Cast(c, bot, E_GROUNDING, "grounding totem"))
                     return true;
             }
+        if (RSham3(c, RS3_GROUND) && lh >= 35.0f && RShamGroundKeep(c, mana))
+            return true;
         // Tremor Totem: a teammate (or we) feared / charmed
         for (Player* a : c.allies)
             if ((a->HasAuraType(SPELL_AURA_MOD_FEAR) || a->HasAuraType(SPELL_AURA_MOD_CHARM)) && Dist(bot, a) < 25.0f &&
@@ -256,7 +355,8 @@ namespace BrainImpl
         if (fixMana && lh >= 50.0f)
         {
             uint32 ws = Rank(c, E_WATERSHIELD);
-            if (ws && !bot->HasAura(ws) && c.now - sm.shieldMs > 15000 && Cast(c, bot, E_WATERSHIELD, "water shield"))
+            if (ws && !bot->HasAura(ws) && c.now - sm.shieldMs > 15000 && !(RSham3(c, RS3_SHIELD) && RShamOwnEarthShield(c)) &&
+                Cast(c, bot, E_WATERSHIELD, "water shield"))
             {
                 sm.shieldMs = c.now;
                 return true;
@@ -334,13 +434,13 @@ namespace BrainImpl
         if (fixHeal)
         {
             // top-ups with the cheap heal and only with mana to spare (a Chain Heal top-up is the dearest heal we have)
-            if (lh < 90.0f && wantStill && mana > 50.0f && !RSham2(c, RS2_ECO) && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave top-up"))
+            if (lh < 90.0f && wantStill && mana > 50.0f && !RShamEco(c) && CastSafe(c, 1600) && Cast(c, low, E_LHW, "lesser healing wave top-up"))
                 return true;
         }
         else if (lh < 92.0f && wantStill && CastSafe(c, 2100) && Cast(c, low, E_CHAINHEAL, "chain heal top-up"))
             return true;
         // RS_MANA: shocks cost mana the heals need (casters54 vs Sub rogue: out of mana at 60 s) - offense above 45% only
-        bool const offenseMana = (!fixMana || mana > 45.0f) && (!RSham2(c, RS2_ECO) || mana > 70.0f);
+        bool const offenseMana = (!fixMana || mana > 45.0f) && (!RShamEco(c) || mana > 70.0f);
         // duel vs a caster: keep the instant shocks going while we hold up (casters17 Resto vs Frost mage: 0 damage in
         // 133 s - the Damage hook needs the team above 60% and the mage never let us get there)
         if (offenseMana && c.enemies.size() == 1 && lh >= 50.0f)
@@ -386,7 +486,9 @@ namespace BrainImpl
         (void)partner;
         (void)dt;
         // Grounding, Stoneclaw vs pets, Tremor, Cleanse Spirit, Cleansing Totem (shaman.cure), Purge, Water Shield
-        return ShamanUtility(c, MeleeOn(c, bot, 7.0f), mana, true);
+        // (RS3_SHIELD / RS3_CLEANSE: without its Water Shield over our Earth Shield / without its Cleanse Spirit)
+        return ShamanUtility(c, MeleeOn(c, bot, 7.0f), mana, true, RSham3(c, RS3_SHIELD) && RShamOwnEarthShield(c),
+                             RSham3(c, RS3_CLEANSE));
     }
 
     bool RShamDamage(Ctx& c, Player* dt, float lh, bool wantStill)
@@ -395,7 +497,7 @@ namespace BrainImpl
         if (!dt || InBreakableCc(dt) || DamageImmune(dt))
             return false;
         // (shaman.resto2 RS2_ECO: damage costs the mana the match is decided by - only above 70%)
-        if (RSham2(c, RS2_ECO) && 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 70.0f)
+        if (RShamEco(c) && 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < 70.0f)
             return false;
         uint32 fs = Rank(c, E_FLAMESHOCK);
         if (fs && !dt->HasAura(fs, bot->GetGUID()) && Cast(c, dt, E_FLAMESHOCK, "flame shock"))
