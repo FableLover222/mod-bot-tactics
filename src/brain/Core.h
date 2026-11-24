@@ -527,6 +527,8 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     void Act(Ctx& c, std::string const& what)
     {
+        if (!c.ai)
+            return;
         c.ai->lastExecAction = what;
         c.ai->lastExecTrigger = std::string("brain ") + StName(c.s->st);
         c.ai->lastExecMs = getMSTime();

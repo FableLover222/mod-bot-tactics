@@ -232,6 +232,9 @@ namespace BrainImpl
             return false;
         Ctx c;
         c.bot = bot;
+        c.ai = GET_PLAYERBOT_AI(bot);  // was missing: Act() wrote through a null ai (live crashes 11-24 x3)
+        if (!c.ai)
+            return false;
         c.s = &StateOf(bot);
         c.now = getMSTime();
         c.world = true;
