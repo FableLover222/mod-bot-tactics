@@ -170,6 +170,10 @@ namespace BrainImpl
         bool moving = false;
         float mx = 0, my = 0, mz = 0;
         uint32 moveMs = 0;
+        // core.ledge_drop: chase progress anchor (our position when it was last set) and the last ledge jump
+        float cax = 0, cay = 0;
+        uint32 caMs = 0;
+        uint32 dropMs = 0;
         uint32 losPickMs = 0;
         float lx = 0, ly = 0, lz = 0;
         bool losValid = false;
@@ -664,6 +668,9 @@ namespace BrainImpl
     // during these either. true = the core is moving us: no movement order, no stop.
     bool ForcedMove(Ctx& c)
     {
+        // our own ledge jump (core.ledge_drop) runs like a forced spline: nothing may clear it mid-air
+        if (c.s->dropMs && c.now - c.s->dropMs < 2500 && !c.bot->movespline->Finalized())
+            return true;
         if (Pm(c, PRM_CORE_FORCED_MOVE) < 0.5f)
             return false;
         Player* bot = c.bot;
@@ -796,9 +803,51 @@ namespace BrainImpl
         Act(c, std::string("move ") + why);
     }
 
+    // core.ledge_drop: the chase target stands below a ledge we cannot path down from (owner, Dalaran Sewers
+    // 2026-11-24: the Unholy DK stood 28 s on the edge of its start platform, 3-4 yd across and 6 yd above the priest,
+    // its chase spline stepping forward and back; the navmesh has no link for the drop, a player just walks off).
+    // After 2.5 s of chasing without moving 2 yd, out of melee range, the target >= 2.5 yd lower and <= 15 yd away
+    // across, in line of sight: jump down onto the ground under the target.
+    bool LedgeDrop(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (Pm(c, PRM_CORE_LEDGE_DROP) < 0.5f)
+            return false;
+        if (!s.caMs || std::hypot(bot->GetPositionX() - s.cax, bot->GetPositionY() - s.cay) > 2.0f ||
+            c.now - s.caMs > 6000 || bot->IsWithinMeleeRange(t))
+        {
+            s.cax = bot->GetPositionX();
+            s.cay = bot->GetPositionY();
+            s.caMs = c.now;
+            return false;
+        }
+        if (c.now - s.caMs < 2500 || c.now - s.dropMs < 4000 || bot->IsInWater() || bot->GetVehicle() ||
+            bot->GetTransport())
+            return false;
+        float const dz = t->GetPositionZ() - bot->GetPositionZ();
+        if (dz > -2.5f || dz < -25.0f || bot->GetExactDist2d(t) > 15.0f || !bot->IsWithinLOSInMap(t))
+            return false;
+        float const gz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), t->GetPositionX(), t->GetPositionY(),
+                                                  t->GetPositionZ() + 2.0f, true, 10.0f);
+        if (gz <= INVALID_HEIGHT + 1.0f)
+            return false;
+        MotionMaster* mm = bot->GetMotionMaster();
+        mm->Clear();
+        mm->MoveJump(t->GetPositionX(), t->GetPositionY(), gz, 8.0f, 4.0f);
+        s.dropMs = c.now;
+        s.caMs = 0;
+        s.moving = true;
+        s.moveMs = c.now;
+        Act(c, "chase ledge drop");
+        return true;
+    }
+
     void Chase(Ctx& c, Unit* t, char const* why)
     {
         if (Rooted(c.bot) || Controlled(c.bot) || ForcedMove(c))
+            return;
+        if (LedgeDrop(c, t))
             return;
         MotionMaster* mm = c.bot->GetMotionMaster();
         // a chase that cannot path (pillar / no LOS) leaves us standing: re-issue it after 1.2 s without movement
