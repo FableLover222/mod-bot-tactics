@@ -56,6 +56,11 @@ namespace BrainImpl
         uint32 stunCastMs = 0;
         // warlock.r2 LR2_HEALFEAR: last Unstable Affliction put on the enemy healer ahead of a Fear
         uint32 healUaMs = 0;
+        // warlock.r3 LR3_DECURSE: our last curse (target, cast time) and a target whose curse was dispelled (hold until)
+        uint64 curseTgt = 0;
+        uint32 curseMs = 0;
+        uint64 curseHoldTgt = 0;
+        uint32 curseHoldUntil = 0;
     };
     std::mutex g_lockLock;
     std::unordered_map<uint64, LockMem> g_lockMem;
@@ -224,8 +229,15 @@ namespace BrainImpl
     //               to 70% mana in a lull (nobody on us, no melee in 15 yd, health above 75%, every DoT up).
     //   LR3_CLEAN   team fight: the enemy healer that is not the kill target keeps no DoT of ours - only Curse of Tongues
     //               (no damage: spell=11719) - so a Fear on it lasts its full time.
+    //   LR3_DECURSE a curse of ours gone within 1.5-8 s of the cast was dispelled (Remove Curse of a mage / druid,
+    //               Cleanse Spirit of a shaman; a Frost mage decursed our Curse of Agony 34 times per smoke match = 34 of
+    //               our GCDs): no curse on that target for 10 s.
     // ------------------------------------------------------------------------------------------------
-    enum : uint32 { LR3_KITEDOT = 1, LR3_FEAR = 2, LR3_PEEL = 4, LR3_LOCK = 8, LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64 };
+    enum : uint32
+    {
+        LR3_KITEDOT = 1, LR3_FEAR = 2, LR3_PEEL = 4, LR3_LOCK = 8,
+        LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64, LR3_DECURSE = 128
+    };
 
     inline bool LockR3(Ctx& c, uint32 bit)
     {
@@ -431,6 +443,31 @@ namespace BrainImpl
         return false;
     }
 
+    // warlock.r3 LR3_DECURSE: t's curse was dispelled lately - no new one yet. Also notes the dispel: our last curse went
+    // on t 1.5-8 s ago and is gone.
+    bool LockCurseHeld(Ctx& c, Unit* t)
+    {
+        if (!LockR3(c, LR3_DECURSE))
+            return false;
+        LockMem& lm = LockOf(c);
+        uint64 const tg = t->GetGUID().GetRawValue();
+        if (lm.curseTgt == tg && lm.curseMs && c.now - lm.curseMs > 1500 && c.now - lm.curseMs < 8000 && !HasOurCurse(c, t))
+        {
+            lm.curseHoldTgt = tg;
+            lm.curseHoldUntil = c.now + 10000;
+            lm.curseMs = 0;
+        }
+        return lm.curseHoldTgt == tg && int32(lm.curseHoldUntil - c.now) > 0;
+    }
+
+    // LR3_DECURSE: a curse of ours went on t
+    void LockCurseCast(Ctx& c, Unit* t)
+    {
+        LockMem& lm = LockOf(c);
+        lm.curseTgt = t->GetGUID().GetRawValue();
+        lm.curseMs = c.now ? c.now : 1;
+    }
+
     // Dots shared by the trees: Corruption, the curse (Exhaustion on a free melee, Elements / Agony otherwise).
     // Instants: usable on the move.
     bool LockDots(Ctx& c, Unit* t, bool corruption, uint32 curse, char const* tag)
@@ -438,7 +475,12 @@ namespace BrainImpl
         Player* bot = c.bot;
         // warlock.r3 LR3_CLEAN: the enemy healer we fear stays clean - Curse of Tongues only
         if (LockR3Clean(c, t))
-            return !HasOurCurse(c, t) && Cast(c, t, L_COT, "curse of tongues (healer kept clean)");
+        {
+            if (HasOurCurse(c, t) || LockCurseHeld(c, t) || !Cast(c, t, L_COT, "curse of tongues (healer kept clean)"))
+                return false;
+            LockCurseCast(c, t);
+            return true;
+        }
         if (corruption && Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()))
         {
             // mv22 Destro vs Shadow priest: the priest dispelled every Corruption (8 per duel) and the warlock re-dotted
@@ -465,22 +507,34 @@ namespace BrainImpl
         // with our Corruption ticking (WAF_DOTS: a ticking DoT keeps it out of Vanish / Prowl)
         if (LockR3Chaser(c, t) && Rank(c, L_COEX) && !t->HasAura(Rank(c, L_COEX), bot->GetGUID()) &&
             (!AffStealthClass(t) || !Rank(c, L_CORR) || t->HasAura(Rank(c, L_CORR), bot->GetGUID())) &&
-            Cast(c, t, L_COEX, "curse of exhaustion (kite)"))
+            !LockCurseHeld(c, t) && Cast(c, t, L_COEX, "curse of exhaustion (kite)"))
+        {
+            LockCurseCast(c, t);
             return true;
-        if (!HasOurCurse(c, t))
+        }
+        if (!HasOurCurse(c, t) && !LockCurseHeld(c, t))
         {
             Player* tp = t->ToPlayer();
             // warlock.r1 LR_TONGUES: team fight, an enemy healer that is not the kill target - Curse of Tongues (its heals
             // take 30% longer), not Curse of Agony
             if (tp && c.enemies.size() >= 2 && IsHealerP(tp) && LockR1(c, LR_TONGUES) && Rank(c, L_COT) &&
                 c.co->kill != tp->GetGUID() && Cast(c, t, L_COT, "curse of tongues (healer)"))
+            {
+                LockCurseCast(c, t);
                 return true;
+            }
             // (warlock.r2 LR2_NOEXH: standing under it - the turret - nobody runs: the damage curse)
             if (tp && IsMeleeP(tp) && Rank(c, L_COEX) && !t->HasAura(A_HOF) && !(AffV(c, WAF_DOTS) && AffStealthClass(t)) &&
                 !((g_castUnderMelee || LockTeamFight(c)) && LockR2(c, LR2_NOEXH)) && Cast(c, t, L_COEX, "curse of exhaustion"))
+            {
+                LockCurseCast(c, t);
                 return true;
+            }
             if (Cast(c, t, curse, tag))
+            {
+                LockCurseCast(c, t);
                 return true;
+            }
         }
         return false;
     }
@@ -1822,15 +1876,16 @@ namespace BrainImpl
                 continue;
             if (LockR3Clean(c, e))
             {
-                if (!HasOurCurse(c, e) && Rank(c, L_COT))
+                if (!HasOurCurse(c, e) && Rank(c, L_COT) && !LockCurseHeld(c, e))
                     return true;
                 continue;
             }
             if (corr && !e->HasAura(corr, me))
                 return true;
-            if (!HasOurCurse(c, e))
+            if (!HasOurCurse(c, e) && !LockCurseHeld(c, e))
                 return true;
-            if (coex && LockR3Chaser(c, e) && !e->HasAura(coex, me) && (!AffStealthClass(e) || !corr || e->HasAura(corr, me)))
+            if (coex && !LockCurseHeld(c, e) && LockR3Chaser(c, e) && !e->HasAura(coex, me) &&
+                (!AffStealthClass(e) || !corr || e->HasAura(corr, me)))
                 return true;
         }
         return false;
