@@ -1146,7 +1146,10 @@ namespace BrainImpl
         {
             float d = Dist(bot, lh);
             float x, y, z;
-            if (d < 10.5f && !Casting(bot) && !Rooted(bot) && !Controlled(bot) && !Controlled(lh) && !InBreakableCc(lh) &&
+            // (only while its Hammer of Justice is ready by what we saw: bench hs1 kited at any time - Frostbolts 4.7 per
+            // minute vs 11.4 without the bit)
+            bool hojUp = lh->getClass() != CLASS_PALADIN || SeenCdLeft(lh, 853) == 0;
+            if (d < 10.5f && hojUp && !Casting(bot) && !Rooted(bot) && !Controlled(bot) && !Controlled(lh) && !InBreakableCc(lh) &&
                 Slowed(lh) && AwayPoint(c, lh, 16.0f - d, nullptr, x, y, z))
             {
                 MoveTo(c, x, y, z, "kite (last enemy healer)");
