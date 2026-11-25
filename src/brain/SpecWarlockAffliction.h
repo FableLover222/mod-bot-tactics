@@ -232,11 +232,14 @@ namespace BrainImpl
     //   LR3_DECURSE a curse of ours gone within 1.5-8 s of the cast was dispelled (Remove Curse of a mage / druid,
     //               Cleanse Spirit of a shaman; a Frost mage decursed our Curse of Agony 34 times per smoke match = 34 of
     //               our GCDs): no curse on that target for 10 s.
+    //   LR3_LOCKKITE only the Shadow-lockout half of LR3_KITEDOT: kite while a kick has our Shadow school locked (Kick 5 s:
+    //               wowhead.com/wotlk/spell=1766), stand and cast otherwise. (Bench6: the instant-due kite cost damage - vs
+    //               rogue + Disc 50k vs 75k per match, vs Feral + Disc 5-11 vs 8-8 - as the R1 stand rule had found.)
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
         LR3_KITEDOT = 1, LR3_FEAR = 2, LR3_PEEL = 4, LR3_LOCK = 8,
-        LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64, LR3_DECURSE = 128
+        LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64, LR3_DECURSE = 128, LR3_LOCKKITE = 256
     };
 
     inline bool LockR3(Ctx& c, uint32 bit)
@@ -1909,7 +1912,8 @@ namespace BrainImpl
         // WAF_TURRET: hold the position and cast under the melee (the layer would kite with the instants only)
         // (warlock.r3 LR3_KITEDOT: not while an instant is due - the layer kites and puts it out on the move)
         if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c) &&
-            !(LockR3(c, LR3_KITEDOT) && !Rooted(c.bot) && !Casting(c.bot) && (LockR3InstantDue(c) || LockShadowLocked(c))))
+            !(!Rooted(c.bot) && !Casting(c.bot) &&
+              ((LockR3(c, LR3_KITEDOT) && LockR3InstantDue(c)) || (LockR3(c, LR3_KITEDOT | LR3_LOCKKITE) && LockShadowLocked(c)))))
         {
             Player* bot = c.bot;
             if (MovingNow(bot) && c.s->moving)

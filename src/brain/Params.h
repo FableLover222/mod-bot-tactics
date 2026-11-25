@@ -371,7 +371,7 @@
     X(MAGE_PEEL_NOVA_HP,        "mage.peel_nova_hp",           50,   0, 101)   /* mage.peel bit 2: our healer below this - walk in and Frost Nova the melee on her */ \
     X(MAGE_PEEL_WALK_YD,        "mage.peel_walk_yd",            6,   0, 15)    /* mage.peel bit 2: walk at most this far beyond Frost Nova reach for it */ \
     X(MAGE_PEEL_KITE_MIN,       "mage.peel_kite_min",           0,   0, 30)    /* mage.peel bit 8: 0 = pull to 12 yd of our healer; > 0 = stay this far .. 30 yd from her, in her sight (MAGE_PEEL_R1.md) */ \
-    X(WARLOCK_R3,               "warlock.r3",                   0,   0, 255)   /* WARLOCK_R2.md (SpecWarlockAffliction.h LR3_*): 1 kite while an instant DoT is due, 2 Fear picks (clean healer, full DR; peel our healer), 4 Coil / Howl peels, 8 Spell Lock on heals that matter, 16 healthstone then potion, 32 safe Life Tap, 64 enemy healer kept clean, 128 no re-curse for 10 s after a decurse */
+    X(WARLOCK_R3,               "warlock.r3",                   0,   0, 511)   /* WARLOCK_R2.md (SpecWarlockAffliction.h LR3_*): 1 kite while an instant DoT is due, 2 Fear picks (clean healer, full DR; peel our healer), 4 Coil / Howl peels, 8 Spell Lock on heals that matter, 16 healthstone then potion, 32 safe Life Tap, 64 enemy healer kept clean, 128 no re-curse for 10 s after a decurse, 256 kite only while our Shadow school is kick-locked */
 // clang-format on
 
 namespace BrainImpl
