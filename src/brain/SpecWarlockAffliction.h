@@ -192,6 +192,72 @@ namespace BrainImpl
                     std::memory_order_relaxed)) & bit) != 0;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // warlock.r3 (WARLOCK_R2.md; bits, 0 = off). Owner 2026-11-25: he plays Affliction himself and finds the warlock bots
+    // "stupid" - they stand in melee range instead of kiting while they DoT, and Fear the wrong target.
+    //   LR3_KITEDOT the stand-and-cast rule (WAF_TURRET) yields while an instant is due: Corruption / a curse missing on
+    //               any enemy in reach, Curse of Exhaustion missing on the melee chasing us, a Nightfall proc. The ranged
+    //               layer then kites and puts the instant out on the move (one per GCD); the cast-time spells (UA, Haunt,
+    //               Drain Life) still go out standing once every instant is up. The melee on us gets Curse of Exhaustion
+    //               in a team fight too (warlock.r2 bit 8 gives it Curse of Agony) once our Corruption ticks on it.
+    //               (Corruption, Curse of Agony / Exhaustion / Tongues are instant: wowhead.com/wotlk spell=47813, 47864,
+    //               18223, 11719; Curse of Exhaustion: -30% run speed for 12 s; one curse per warlock and target.)
+    //   LR3_FEAR    Fear picks. The enemy healer is feared only clean (no DoT on it: Fear breaks on damage - in 3.3.5 after a
+    //               damage pool, see LockFearWindowOf; warcraft.wiki.gg "Fear (mechanic)") and at full DR (warcraft.wiki.gg
+    //               "Diminishing returns": 100 / 50 / 25 % / immune, 15 s reset, Fear / Howl / Seduction / Blind / Scream
+    //               share the Fear group in AC), with the kill target below 50%, or below 70% while it casts a heal. A
+    //               melee on our healer (below 60%) is feared as a peel - a dotted one too, the 1-3 s it buys is the point.
+    //               The R2 "fear the healer whenever safe" path (warlock.r2 bit 4) also needs a clean healer at full DR.
+    //   LR3_PEEL    Death Coil (3 s horror, damage does not break it, 30 yd, 2 min: wowhead.com/wotlk/spell=47860) on a melee
+    //               on our healer below 50%, and on the enemy healer casting a heal while the kill target is below 30%;
+    //               Howl of Terror (instant with Improved Howl of Terror, 10 yd, up to 5 targets: spell=17928) with two
+    //               free enemies in reach.
+    //   LR3_LOCK    the Felhunter's Spell Lock (24 s, 3 s school lockout on a player: wowhead.com/wotlk/spell=19647) on an
+    //               enemy healer only for a heal that matters (its target below 70%, or our kill target below 55%) or a CC
+    //               cast - not the first top-up of the match.
+    //   LR3_STONE   healthstone below core.potion_hp + 5 when attacked, then a healing potion below 30% (a healthstone
+    //               does not share the potion cooldown in 3.3.5: wowhead.com/wotlk/item=36892 Fel Healthstone, 2 min own
+    //               cooldown). No potion in a duel (core.no_duel_potions). Soulshatter (spell=29858: -50% threat, NPCs
+    //               only) does nothing against players or their commanded pets and is not used.
+    //   LR3_TAP     safe Life Tap (spell=57946, health for mana, on the GCD): only while the health left covers the
+    //               pressure on us (no attacker: 60%, one: 65%, two or our healer gone / controlled: 80-85%); top-ups
+    //               to 70% mana in a lull (nobody on us, no melee in 15 yd, health above 75%, every DoT up).
+    //   LR3_CLEAN   team fight: the enemy healer that is not the kill target keeps no DoT of ours - only Curse of Tongues
+    //               (no damage: spell=11719) - so a Fear on it lasts its full time.
+    // ------------------------------------------------------------------------------------------------
+    enum : uint32 { LR3_KITEDOT = 1, LR3_FEAR = 2, LR3_PEEL = 4, LR3_LOCK = 8, LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64 };
+
+    inline bool LockR3(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R3)) & bit) != 0;
+    }
+
+    // the next application of id on t lands at full duration (DR level 1)
+    inline bool LockDrFull(Unit* t, uint32 id)
+    {
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        if (!si)
+            return false;
+        DiminishingGroup g = GetDiminishingReturnsGroupForSpell(si, false);
+        return g == DIMINISHING_NONE || t->GetDiminishing(g) == DIMINISHING_LEVEL_1;
+    }
+
+    // LR3_CLEAN: e is the enemy healer we keep clean for the Fear
+    inline bool LockR3Clean(Ctx& c, Unit* e)
+    {
+        Player* p = e->ToPlayer();
+        return p && LockR3(c, LR3_CLEAN) && !c.bot->duel && c.enemies.size() >= 2 && IsHealerP(p) && c.co &&
+               c.co->kill != p->GetGUID() && Rank(c, L_FEAR);
+    }
+
+    // LR3_KITEDOT: a free melee chasing us (its victim is us) that Curse of Exhaustion should slow
+    inline bool LockR3Chaser(Ctx& c, Unit* e)
+    {
+        Player* p = e->ToPlayer();
+        return p && LockR3(c, LR3_KITEDOT) && IsMeleeP(p) && p->GetVictim() == c.bot && Dist(c.bot, p) < 15.0f && !Controlled(p) &&
+               !Slowed(p) && !p->HasAura(A_HOF) && !p->HasAura(A_BLADESTORM);
+    }
+
     // a demon summon (Imp, Voidwalker, Succubus, Felhunter, Felguard)
     inline bool LockDemonSummon(uint32 id) { return id == 688 || id == 697 || id == 712 || id == 691 || id == 30146; }
 
@@ -370,6 +436,9 @@ namespace BrainImpl
     bool LockDots(Ctx& c, Unit* t, bool corruption, uint32 curse, char const* tag)
     {
         Player* bot = c.bot;
+        // warlock.r3 LR3_CLEAN: the enemy healer we fear stays clean - Curse of Tongues only
+        if (LockR3Clean(c, t))
+            return !HasOurCurse(c, t) && Cast(c, t, L_COT, "curse of tongues (healer kept clean)");
         if (corruption && Rank(c, L_CORR) && !t->HasAura(Rank(c, L_CORR), bot->GetGUID()))
         {
             // mv22 Destro vs Shadow priest: the priest dispelled every Corruption (8 per duel) and the warlock re-dotted
@@ -392,6 +461,12 @@ namespace BrainImpl
                 return true;
             }
         }
+        // warlock.r3 LR3_KITEDOT: the melee chasing us is slowed (replaces our Curse of Agony on it); a rogue / cat only
+        // with our Corruption ticking (WAF_DOTS: a ticking DoT keeps it out of Vanish / Prowl)
+        if (LockR3Chaser(c, t) && Rank(c, L_COEX) && !t->HasAura(Rank(c, L_COEX), bot->GetGUID()) &&
+            (!AffStealthClass(t) || !Rank(c, L_CORR) || t->HasAura(Rank(c, L_CORR), bot->GetGUID())) &&
+            Cast(c, t, L_COEX, "curse of exhaustion (kite)"))
+            return true;
         if (!HasOurCurse(c, t))
         {
             Player* tp = t->ToPlayer();
@@ -659,6 +734,17 @@ namespace BrainImpl
                     continue;
                 if (pet->GetDistance(e) > 29.0f || !pet->IsWithinLOSInMap(e))
                     continue;
+                // warlock.r3 LR3_LOCK: a team fight - the healer's heal only when it matters (its target below 70%, our kill
+                // target below 55%) or a CC cast; the 24 s lock is not spent on a top-up
+                if (LockR3(c, LR3_LOCK) && c.enemies.size() >= 2 && !bot->duel && IsHealerP(e) && !BtPvp::IsCcSpell(esi))
+                {
+                    Unit* ht = sp->m_targets.GetUnitTarget();
+                    Player* const kill = c.co && c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : tgtNow;
+                    bool const matters = (esi->IsPositive() && ht && Hp(ht) < 70.0f) || (kill && Hp(kill) < 55.0f) ||
+                                         (!esi->IsPositive() && ht && ht->IsFriendlyTo(bot));
+                    if (!matters)
+                        continue;
+                }
                 if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
                     continue;
                 if (pet->CastSpell(e, lockId, false) == SPELL_CAST_OK)
@@ -704,6 +790,73 @@ namespace BrainImpl
                 Act(c, "devour magic (enemy buff)");
                 return;
             }
+    }
+
+    // warlock.r3 LR3_STONE: use the best healthstone (stone = true) or the best other healing item (a potion); off the GCD
+    bool LockR3UseItem(Ctx& c, bool stone)
+    {
+        Player* bot = c.bot;
+        Item* best = nullptr;
+        int32 bestAmt = 0;
+        uint32 bestSpell = 0;
+        auto consider = [&](Item* it)
+        {
+            if (!it)
+                return;
+            ItemTemplate const* p = it->GetTemplate();
+            if (p->Class != ITEM_CLASS_CONSUMABLE || p->RequiredLevel > bot->GetLevel() ||
+                (p->Name1.find("Healthstone") != std::string::npos) != stone)
+                return;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                if (p->Spells[i].SpellId <= 0 || p->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                    continue;
+                SpellInfo const* si = sSpellMgr->GetSpellInfo(p->Spells[i].SpellId);
+                if (!si || bot->HasSpellCooldown(si->Id))
+                    continue;
+                for (SpellEffectInfo const& eff : si->GetEffects())
+                    if (eff.Effect == SPELL_EFFECT_HEAL && eff.BasePoints > bestAmt)
+                    {
+                        bestAmt = eff.BasePoints;
+                        best = it;
+                        bestSpell = si->Id;
+                    }
+            }
+        };
+        for (uint8 s = INVENTORY_SLOT_ITEM_START; s < INVENTORY_SLOT_ITEM_END; ++s)
+            consider(bot->GetItemByPos(INVENTORY_SLOT_BAG_0, s));
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            if (Bag* bag = bot->GetBagByPos(b))
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    consider(bag->GetItemByPos(j));
+        if (!best || bot->CastSpell(bot, bestSpell, false, best) != SPELL_CAST_OK)
+            return false;
+        Act(c, stone ? "healthstone" : "healing potion (after the healthstone)");
+        return true;
+    }
+
+    bool LockR3InstantDue(Ctx& c);  // (below, by the Affliction Maintain)
+
+    // enemies on us (melee on us, a caster targeting us), not controlled
+    int LockAttackers(Ctx& c)
+    {
+        int n = 0;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == c.bot || (e->GetTarget() == c.bot->GetGUID() && !IsMeleeP(e))))
+                ++n;
+        return n;
+    }
+
+    // warlock.r3 LR3_TAP: the health left covers the pressure on us (attackers = enemies on us, not controlled)
+    bool LockR3TapSafe(Ctx& c, int attackers)
+    {
+        float const hp = Hp(c.bot);
+        bool const healerOk = c.healer && c.healer != c.bot && !Controlled(c.healer) && ManaPct(c.healer) > 10.0f;
+        if (attackers <= 0)
+            return hp > 60.0f;
+        if (attackers >= 2 || !healerOk)
+            return hp > (attackers >= 2 ? 85.0f : 80.0f);
+        return hp > 65.0f;
     }
 
     // Shared warlock reflexes (Maintain hook). true = done for this tick.
@@ -782,6 +935,14 @@ namespace BrainImpl
         }
 
         RacialSustain(c, attacked);
+        // warlock.r3 LR3_STONE: the healthstone first, a potion after it (own cooldowns); no potion in a duel
+        if (LockR3(c, LR3_STONE) && attacked)
+        {
+            if (hp < Pm(c, PRM_CORE_POTION_HP) + 5.0f && LockR3UseItem(c, true))
+                return true;
+            if (hp < 30.0f && !(bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f) && LockR3UseItem(c, false))
+                return true;
+        }
 
         // Demonic Circle: placed early in the fight (no enemy close), teleport when a melee sticks to us snared / rooted
         uint32 dcs = Rank(c, L_DCSUM);
@@ -897,15 +1058,91 @@ namespace BrainImpl
             lm.fearMs = c.now;
             return true;
         }
+        // warlock.r3 LR3_PEEL / LR3_FEAR: our healer's melee, the enemy healer's heal in the kill window, Howl on two
+        bool const r3fear = LockR3(c, LR3_FEAR), r3peel = LockR3(c, LR3_PEEL);
+        if ((r3fear || r3peel) && c.enemies.size() >= 2)
+        {
+            Player* const heal = c.healer && c.healer != bot ? c.healer : nullptr;
+            Player* const onHeal = heal ? MeleeOn(c, heal, 6.0f) : nullptr;
+            uint32 const coil = Rank(c, L_COIL), fear = Rank(c, L_FEAR);
+            if (onHeal && onHeal != onMe && !Controlled(onHeal) && !InBreakableCc(onHeal) && !DamageImmune(onHeal) &&
+                !AffNoTarget(onHeal) && !onHeal->HasAura(A_CLOAK) && Los(bot, onHeal))
+            {
+                // Death Coil: 3 s, damage does not break it, instant - the first peel
+                if (r3peel && coil && Hp(heal) < 50.0f && Dist(bot, onHeal) <= 29.0f && BtPvp::DrAllows(onHeal, coil) &&
+                    Cast(c, onHeal, L_COIL, "death coil (peel our healer)"))
+                    return true;
+                // Fear: a peel, a dotted melee too (the second it buys is the point); not into a free break
+                SpellInfo const* fsi = fear ? sSpellMgr->GetSpellInfo(fear) : nullptr;
+                if (r3fear && fsi && Hp(heal) < 60.0f && Ready(c, fear) && c.now - lm.fearMs > 2000 && !FearImmune(onHeal) &&
+                    !LockFreeBreak(onHeal) && BtPvp::DrAllows(onHeal, fear) && Dist(bot, onHeal) < fsi->GetMaxRange(false, bot) - 1.0f &&
+                    (MageCastOk(c, CastMsOf(c, L_FEAR)) || !KickThreat(c, CastMsOf(c, L_FEAR) + 200)))
+                {
+                    if (MovingNow(bot) && c.s->moving)
+                        StopMove(c);
+                    if (Cast(c, onHeal, L_FEAR, "fear (melee on our healer)"))
+                    {
+                        lm.fearMs = c.now;
+                        return true;
+                    }
+                }
+            }
+            // Death Coil on the enemy healer that casts a heal while our kill target is low
+            Player* const kill = c.co && c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : tgt;
+            if (r3peel && coil && kill && Hp(kill) < 30.0f && Ready(c, coil))
+                for (Player* e : c.enemies)
+                {
+                    if (e == kill || !IsHealerP(e) || Controlled(e) || InBreakableCc(e) || DamageImmune(e) || AffNoTarget(e) ||
+                        e->HasAura(A_CLOAK) || Dist(bot, e) > 29.0f || !Los(bot, e) || !BtPvp::DrAllows(e, coil))
+                        continue;
+                    Spell* hs = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                    if (!hs)
+                        hs = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                    if (hs && hs->GetSpellInfo()->IsPositive() && Cast(c, e, L_COIL, "death coil (enemy healer, kill window)"))
+                        return true;
+                }
+            // Howl of Terror on two free enemies in reach (the melee-only count above needs a melee)
+            if (r3peel && Rank(c, L_HOWL) && Ready(c, Rank(c, L_HOWL)) && InstantNow(c, L_HOWL))
+            {
+                int n = 0;
+                for (Player* e : c.enemies)
+                    if (Dist(bot, e) <= 9.5f && !Controlled(e) && !InBreakableCc(e) && !FearImmune(e) && !LockFreeBreak(e) &&
+                        BtPvp::DrAllows(e, Rank(c, L_HOWL)) && !e->HasAura(A_AMS) && !e->HasAura(A_CLOAK))
+                        ++n;
+                if (n >= 2 && Cast(c, bot, L_HOWL, "howl of terror (two in reach)"))
+                {
+                    lm.fearMs = c.now;
+                    return true;
+                }
+            }
+        }
         // Fear the enemy healer in a team fight while the kill target is low
-        if (c.enemies.size() >= 2 && tgt && Hp(tgt) < 50.0f && c.now - lm.fearMs > 2000)
+        // (warlock.r3 LR3_FEAR: only a clean healer - no DoT on it - at full DR, not in a reflect / AMS / Cloak; the window
+        // also opens below 70% while it casts a heal)
+        if (c.enemies.size() >= 2 && tgt && Hp(tgt) < (r3fear ? 70.0f : 50.0f) && c.now - lm.fearMs > 2000)
             for (Player* e : c.enemies)
+            {
+                if (r3fear)
+                {
+                    if (BtPvp::HasDamageOverTime(e) || !LockDrFull(e, Rank(c, L_FEAR)) || Controlled(e) || AffNoTarget(e) ||
+                        e->HasAura(A_CLOAK) || DamageImmune(e))
+                        continue;
+                    if (Hp(tgt) >= 50.0f)
+                    {
+                        Spell* hs = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                        if (!hs)
+                            hs = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+                        if (!hs || !hs->GetSpellInfo()->IsPositive())
+                            continue;
+                    }
+                }
                 if (e != tgt && IsHealerP(e) && !FearImmune(e) && !InBreakableCc(e) && BtPvp::DrAllows(e, Rank(c, L_FEAR)) &&
                     MageCastOk(c, CastMsOf(c, L_FEAR)) && Cast(c, e, L_FEAR, "fear healer (kill window)"))
                 {
                     lm.fearMs = c.now;
                     return true;
                 }
+            }
         // warlock.r2 LR2_HEALFEAR: the enemy healer that is not the kill target is feared whenever the cast is safe (no melee
         // arrives during it and no kick reaches it, or the fake cast was shown) and the fear DR allows. Affliction puts
         // Unstable Affliction on it first (a dispel of the Fear then costs the dispeller).
@@ -919,8 +1156,11 @@ namespace BrainImpl
                 if (e == tgt || !IsHealerP(e) || FearImmune(e) || InBreakableCc(e) || Controlled(e) || DamageImmune(e) ||
                     AffNoTarget(e) || e->HasAura(A_CLOAK) || !BtPvp::DrAllows(e, Rank(c, L_FEAR)) || !Los(bot, e))
                     continue;
+                // (warlock.r3 LR3_FEAR: a clean healer at full DR only)
+                if (r3fear && (BtPvp::HasDamageOverTime(e) || !LockDrFull(e, Rank(c, L_FEAR))))
+                    continue;
                 float const de = Dist(bot, e);
-                uint32 const ua = Rank(c, L_UA);
+                uint32 const ua = LockR3Clean(c, e) || r3fear ? 0u : Rank(c, L_UA);
                 auto safe = [&](uint32 ms) { return MageCastOk(c, ms) || LockKickFree(c) || !KickThreat(c, ms + 200); };
                 // (R2i: the run of the kite is stopped first - a cast started on the move was cancelled at once: 16.6 UA
                 // started and 9.1 cancelled per match in the first run; and UA goes on it at most every 8 s)
@@ -953,7 +1193,14 @@ namespace BrainImpl
         if (LockSoulLink(c, "soul link"))
             return true;
         // Life Tap: mana low and health to spare (not right under a melee unless very low on mana)
-        if (mana < 30.0f && hp > 55.0f && (!onMe || mana < 10.0f) && Cast(c, bot, L_LIFETAP, "life tap"))
+        // (warlock.r3 LR3_TAP: only when the health left covers the pressure on us; a top-up to 80% in a lull)
+        if (LockR3(c, LR3_TAP))
+        {
+            if (((mana < 30.0f && (!onMe || mana < 10.0f)) || (mana < 70.0f && attackers == 0 && !MeleeOn(c, bot, 15.0f) && hp > 75.0f && !LockR3InstantDue(c))) &&
+                LockR3TapSafe(c, attackers) && Cast(c, bot, L_LIFETAP, attackers ? "life tap (safe)" : "life tap (lull)"))
+                return true;
+        }
+        else if (mana < 30.0f && hp > 55.0f && (!onMe || mana < 10.0f) && Cast(c, bot, L_LIFETAP, "life tap"))
             return true;
         // healthstone: make one when we have none and nothing is near (3 s cast)
         if (!onMe && MeleeEta(c) > 6.0f && !InterruptThreat(c, 3500) && hp > 50.0f && c.now - lm.tapMs > 20000 &&
@@ -1494,7 +1741,7 @@ namespace BrainImpl
             if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
                 LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
                 return true;
-        if (mana < 60.0f && hp > 70.0f && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
+        if (mana < 60.0f && hp > 70.0f && (!LockR3(c, LR3_TAP) || LockR3TapSafe(c, LockAttackers(c))) && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
             return true;
         return hold();
     }
@@ -1539,7 +1786,7 @@ namespace BrainImpl
             if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
                 LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
                 return true;
-        if (mana < 60.0f && Hp(bot) > 70.0f && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
+        if (mana < 60.0f && Hp(bot) > 70.0f && (!LockR3(c, LR3_TAP) || LockR3TapSafe(c, LockAttackers(c))) && Cast(c, bot, L_LIFETAP, "life tap (moving)"))
             return true;
         return false;
     }
@@ -1560,6 +1807,35 @@ namespace BrainImpl
 
     LockFearPlan const PLAN_AFF = {&AffFearSetup, {L_HAUNT, L_SB}, &AffRotation};
 
+    // warlock.r3 LR3_KITEDOT: an instant is due on some enemy in reach (the kite puts it out on the move)
+    bool LockR3InstantDue(Ctx& c)
+    {
+        Player* bot = c.bot;
+        ObjectGuid const me = bot->GetGUID();
+        if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB))
+            return true;
+        uint32 const corr = Rank(c, L_CORR), coex = Rank(c, L_COEX);
+        for (Player* e : c.enemies)
+        {
+            if (Dist(bot, e) > 34.0f || InBreakableCc(e) || DamageImmune(e) || e->HasAura(A_CLOAK) || AffNoTarget(e) || !Los(bot, e) ||
+                (c.co && c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500))
+                continue;
+            if (LockR3Clean(c, e))
+            {
+                if (!HasOurCurse(c, e) && Rank(c, L_COT))
+                    return true;
+                continue;
+            }
+            if (corr && !e->HasAura(corr, me))
+                return true;
+            if (!HasOurCurse(c, e))
+                return true;
+            if (coex && LockR3Chaser(c, e) && !e->HasAura(coex, me) && (!AffStealthClass(e) || !corr || e->HasAura(corr, me)))
+                return true;
+        }
+        return false;
+    }
+
     bool AffMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_AFF))
@@ -1567,7 +1843,9 @@ namespace BrainImpl
         if (AffSeduceWindow(c))
             return true;
         // WAF_TURRET: hold the position and cast under the melee (the layer would kite with the instants only)
-        if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c))
+        // (warlock.r3 LR3_KITEDOT: not while an instant is due - the layer kites and puts it out on the move)
+        if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c) &&
+            !(LockR3(c, LR3_KITEDOT) && !Rooted(c.bot) && !Casting(c.bot) && LockR3InstantDue(c)))
         {
             Player* bot = c.bot;
             if (MovingNow(bot) && c.s->moving)
