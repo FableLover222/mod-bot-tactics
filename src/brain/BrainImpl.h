@@ -21,6 +21,7 @@
 
 #include <unordered_set>
 #include "brain/ClassData.h"
+#include "brain/MindGames.h"
 #include "brain/RoleRanged.h"
 #include "brain/RoleHealer.h"
 #include "brain/RoleMelee.h"
@@ -779,6 +780,7 @@ namespace BrainImpl
 
         UpdateCoach(c);
         ControlPets(c);
+        MindGamesTick(c);  // mg.mode (MindGames.h): fake casts, enemy fake counter; no-op at 0
 
         if (Controlled(bot))
         {

@@ -293,6 +293,23 @@
     X(HEALER_KICK_TRADE,        "healer.kick_trade",            0,   0, 7)     /* arena R1c bits (RoleHealer.h; set per spec, meant for healers without instant heals): 1 a needed heal is cast through a ready melee kick instead of being cancelled every time (the kick then is on cooldown), 2 Holy paladin: Aura Mastery first, 4 Holy paladin: Divine Shield as the heal window when the partner is below healer.kick_shield_hp */ \
     X(HEALER_KICK_TRADE_HP,     "healer.kick_trade_hp",        65,   0, 100)   /* ... lowest ally below this */ \
     X(HEALER_KICK_SHIELD_HP,    "healer.kick_shield_hp",       40,   0, 100)   /* ... bit 4: partner below this */ \
+    X(MG_MODE,                  "mg.mode",                      0,   0, 255)   /* mind games (MindGames.h, MINDGAMES_R1.md) bits: 1 healers roll real / fake / hold into a ready kick, 2 DPS casters the same, 4 kick timing roll early / late / save / skip by importance, 8 enemy fake casts push our kicks late, 128 log rolls to Server.log */ \
+    X(MG_REAL_W,                "mg.real_w",                   35,   0, 100)   /* bits 1/2: weight of a real cast into the kick */ \
+    X(MG_FAKE_W,                "mg.fake_w",                   40,   0, 100)   /* ... of a fake cast (start, stop fake_min..max ms in while the kicker still reaches us) */ \
+    X(MG_HOLD_W,                "mg.hold_w",                   25,   0, 100)   /* ... of no cast (the old rule) */ \
+    X(MG_URGENT_HP,             "mg.urgent_hp",                40,   0, 100)   /* bit 1: lowest ally below this - a healer never holds */ \
+    X(MG_FAKE_MIN_MS,           "mg.fake_min_ms",             300, 100, 1500)  /* fake cast stopped this far in, at the earliest */ \
+    X(MG_FAKE_MAX_MS,           "mg.fake_max_ms",             700, 100, 2000)  /* ... at the latest */ \
+    X(MG_LATE_W,                "mg.late_w",                   30,   0, 100)   /* bit 4: % of the kicks that wait for the end of the cast */ \
+    X(MG_SAVE_W,                "mg.save_w",                   45,   0, 100)   /* bit 4: % pass-and-save on a filler (half on importance 1, a sixth on 2, none on 3) */ \
+    X(MG_SKIP_W,                "mg.skip_w",                   10,   0, 100)   /* bit 4: % no kick at all on a filler (same scaling) */ \
+    X(MG_FAKE_LATE,             "mg.fake_late",                15,   0, 50)    /* bit 8: +late % per fake cast seen from that enemy (up to 5) */ \
+    X(MG_BIG_HP,                "mg.big_hp",                   50,   0, 101)   /* bit 4: a heal on a target below this is always kicked */ \
+    X(MG_FILLER_HP,             "mg.filler_hp",                85,   0, 101)   /* bit 4: a heal on a target at / above this is a filler */ \
+    X(MG_REACT_MIN_MS,          "mg.react_min_ms",            100,   0, 1000)  /* bit 4: an early kick waits this long after the cast start, at least */ \
+    X(MG_REACT_MAX_MS,          "mg.react_max_ms",            350,   0, 1500)  /* ... at most */ \
+    X(MG_LATE_MIN_MS,           "mg.late_min_ms",             300, 300, 1500)  /* bit 4: a late kick when this much of the cast is left, at least */ \
+    X(MG_LATE_MAX_MS,           "mg.late_max_ms",             600, 300, 2000)  /* ... at most */ \
     X(HEALER_DUEL_CLOSE,        "healer.duel_close",            0,   0, 1)     /* R3 (RoleHealer.h): a healer alone against one non-melee enemy that stands beyond 26 yd / out of sight walks in while above 50% health (it only closed in on healers; the answer to hunter.r3 bit 1) */ \
     X(CORE_SHARED_CD_FIX,       "core.shared_cd_fix",           0,   0, 1)     /* arena R1c: the brain keeps the real 5 min cooldown of Recklessness / Retaliation / Shield Wall (the core resets each to the 12 s shared category cooldown when another one is cast; Core.h SharedCdHeld) */ \
     X(CORE_LEDGE_DROP,          "core.ledge_drop",              0,   0, 1)     /* a chase stuck >= 2.5 s on a ledge above its target (no navmesh link for the drop) jumps down onto the ground under the target (Core.h LedgeDrop; Dalaran Sewers DK 2026-11-24) */ \
