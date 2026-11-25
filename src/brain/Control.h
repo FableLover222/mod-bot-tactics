@@ -29,6 +29,15 @@
  * DPS / healer peel the partner's attacker (Psychic Scream, Fear, Death Coil, Hex, Cyclone, HoJ) - see CONTROL_R1.md.
  *
  * Every action goes to lastExecAction as "ctl: ..." for the recorder.
+ *
+ * ctl.r3 (CONTROL_R3, default 0, works on top of ctl.mode or alone): the healer CC as the finisher of a kill "go".
+ *   1  go gate: offensive healer CC only when it converts - kill target below ctl.go_hp, or below ctl.go_burst_hp with
+ *      our stun on it / our burst running (or ready, with bit 2); a damage dealer of ours free and in reach; full DR.
+ *   2  go commit: the enemy healer in a hard CC (>= 2.5 s): our DPS fires its cooldowns and stuns the kill target, our
+ *      healer damages the kill target while every ally is above ctl.go_safe_hp.
+ *   4  healer go: our healer CCs the enemy healer in a go, walking up to ctl.go_walk_yd for Psychic Scream / HoJ.
+ *   8  DR chain: the next healer CC as the last ends only at full DR (another DR category), while the go is on.
+ *   16 class rules: Deep Freeze with Fingers of Frost in the mage table; no fear onto a target with a DoT.
  */
 
 #ifndef MOD_BOT_TACTICS_BRAIN_CONTROL_H
@@ -51,7 +60,8 @@ namespace BrainImpl
         CF_FEAR = 1024,    // a fear: not into a fear immunity
         CF_SHORT = 2048,   // short reach (<= 10 yd): melee and step-in walks
         CF_HEALS = 4096,   // Polymorph heals its target: not onto one below 40%
-        CF_DMG = 8192      // deals damage (breaks a breakable CC already on the target)
+        CF_DMG = 8192,     // deals damage (breaks a breakable CC already on the target)
+        CF_R3 = 16384      // ctl.r3 bit 16 only (class rules of CONTROL_R3)
     };
 
     struct CtlSpell
@@ -66,7 +76,10 @@ namespace BrainImpl
     {
         static std::vector<CtlSpell> const none;
         static std::vector<CtlSpell> const mage = {
-            {118, CF_OFF | CF_PEEL | CF_NODOT | CF_HEALS, 0.0f}};                        // Polymorph
+            {118, CF_OFF | CF_PEEL | CF_NODOT | CF_HEALS, 0.0f},                         // Polymorph
+            // Deep Freeze (Frost): 5 s stun, instant, only on a frozen target - Fingers of Frost makes any target count
+            // (wowhead.com/wotlk/spell=44572, spell=44544); Controlled-stun DR (AC SpellMgr GetDiminishingReturnsGroupForSpell)
+            {44572, CF_OFFKILL | CF_PEEL | CF_R3, 0.0f}};
         static std::vector<CtlSpell> const lock = {
             {5782, CF_OFF | CF_PEEL | CF_FEAR, 0.0f},                                     // Fear
             {5484, CF_OFF | CF_PEEL | CF_FEAR | CF_SELFAOE | CF_SHORT, 10.0f},           // Howl of Terror
@@ -116,7 +129,24 @@ namespace BrainImpl
     {
         uint32 ccMs = 0;    // our last control cast
         uint32 walkMs = 0;  // our last walk into reach
+        uint32 goMs = 0;    // ctl.r3 bit 2: our last go-commit action (burst / stun)
     };
+
+    uint32 CtlR3(Ctx& c) { return uint32(Pm(c, PRM_CTL_R3)); }
+
+    // The next application lands at full duration (DR level 1): a half-duration healer CC halves the damage window and
+    // the third one is immune - 3.3.5 DR: 100% / 50% / 25% / immune, reset after 15 s (warcraft.wiki.gg "Diminishing
+    // returns", WotLK categories; AC Unit::GetDiminishing / SpellMgr GetDiminishingReturnsGroupForSpell). In 3.3.5 Blind
+    // shares the Fear DR with Psychic Scream / Fear / Intimidating Shout, Freezing Arrow / Wyvern Sting / Polymorph /
+    // Repentance / Gouge / Sap share Disorient-type groups, Scatter Shot and Cyclone have their own.
+    bool CtlDrFull(Unit* t, uint32 id)
+    {
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (!si)
+            return false;
+        DiminishingGroup g = GetDiminishingReturnsGroupForSpell(si, false);
+        return g == DIMINISHING_NONE || t->GetDiminishing(g) == DIMINISHING_LEVEL_1;
+    }
     std::mutex g_ctlLock;
     std::unordered_map<uint64, CtlMem> g_ctl;
 
@@ -195,14 +225,29 @@ namespace BrainImpl
 
     // One control spell on t. Returns 1 = cast, 2 = walking into its reach, 0 = not now.
     // kill: our kill target (AoE / breakable rules), walk: allowed to walk into reach.
-    int CtlTry(Ctx& c, Player* t, CtlSpell const& cs, Player* kill, bool walk, char const* why)
+    // fullDr (ctl.r3 bits 1 / 8): only at full duration; walkYd >= 0: this walk limit instead of ctl.walk_yd.
+    int CtlTry(Ctx& c, Player* t, CtlSpell const& cs, Player* kill, bool walk, char const* why, bool fullDr = false,
+               float walkYd = -1.0f)
     {
         Player* bot = c.bot;
+        uint32 const r3 = CtlR3(c);
+        if ((cs.f & CF_R3) && !(r3 & 16u))
+            return 0;
         uint32 id = Rank(c, cs.first);
         if (!id || !Ready(c, id))
             return 0;
         SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
         if (!si || DamageImmune(t) || !BtPvp::DrAllows(t, id) || CtlClaimed(c, t))
+            return 0;
+        if (fullDr && !CtlDrFull(t, id))
+            return 0;
+        // Deep Freeze needs a frozen target; Fingers of Frost (44544 / 74396) lets it go on any target
+        if (cs.first == 44572 && !bot->HasAura(44544) && !bot->HasAura(74396) && !t->HasAuraState(AURA_STATE_FROZEN, nullptr, bot))
+            return 0;
+        // ctl.r3 bit 16: a fear breaks after a small amount of damage (3.3.5: Fear / Psychic Scream / Intimidating Shout
+        // end on damage, warcraft.wiki.gg "Fear (mechanic)"): not onto a target with a DoT ticking (bench3 round 1, warlock
+        // Fears on the enemy healer: 0 of 16 converted, the lock had it targeted and dotted 36% of the fear's time)
+        if ((r3 & 16u) && (cs.f & CF_FEAR) && BtPvp::HasDamageOverTime(t))
             return 0;
         bool const druidForm = bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE &&
                                si->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK;
@@ -244,7 +289,8 @@ namespace BrainImpl
         float d = Dist(bot, t);
         if (d > reach || !Los(bot, t))
         {
-            float walkYd = Pm(c, PRM_CTL_WALK_YD);
+            if (walkYd < 0.0f)
+                walkYd = Pm(c, PRM_CTL_WALK_YD);
             if (!walk || walkYd <= 0.0f || d - reach > walkYd || Rooted(bot) || (!IsMeleeP(bot) && MeleeOn(c, bot, 6.0f)) ||
                 Hp(bot) < 50.0f || (castMs && !(cs.f & CF_SHORT)))
                 return 0;
@@ -388,6 +434,145 @@ namespace BrainImpl
     }
 
     // ------------------------------------------------------------------------------------------------
+    // ctl.r3 (CONTROL_R3): the "go" - a healer CC that converts into a kill
+    // ------------------------------------------------------------------------------------------------
+    // Bench3 rounds 1-2 (rogue / mage / feral / lock + Disc vs rogue + Disc, 560 hard CCs on the enemy healer, scratchpad
+    // ccconv.pl): a healer CC with the kill target at >= 60% converted (an enemy died within its duration + 3 s) 0 times
+    // in ~200; at 35-60% 10-50%, below 35% 50-100%. The kill target loses 15-25% HP during a full 10 s Blind / 5 s Cyclone
+    // with our DPS on it, ~0 with it elsewhere. The CC'ing mage kited the enemy rogue for most of its own Polymorph (the
+    // damage never came), the lock had the feared healer targeted / dotted. So: the CC is the finisher of a kill go,
+    // not its opener; a damage dealer must be free to use it; it must land at full DR.
+
+    // first-rank ids of the offensive cooldowns (Team.h TeamBurstSpell list, single-rank spells)
+    uint32 const CTL_BURSTS[] = {51713, 14177, 13750, 51690, 1719, 46924, 12292, 12472, 12042, 11129, 49206, 49016,
+                                 19574, 3045, 53434, 47241, 31884, 50334, 2825, 32182};
+
+    bool CtlBurstReady(Player* p)
+    {
+        for (uint32 id : CTL_BURSTS)
+            if (p->HasSpell(id) && !p->HasSpellCooldown(id))
+                return true;
+        return false;
+    }
+
+    // An ally that can deal damage to the kill target right now: alive, not controlled, in reach (melee 8 yd, ranged
+    // 36 yd + LOS), and a caster not kiting a melee on it. Healers do not count (their damage is extra).
+    Player* CtlGoDealer(Ctx& c, Player* kill)
+    {
+        Player* best = nullptr;
+        for (Player* a : c.allies)
+        {
+            if (IsHealerP(a) || !a->IsAlive() || Controlled(a) || Hp(a) < 35.0f)
+                continue;
+            float d = Dist(a, kill);
+            if (IsMeleeP(a) ? d > 8.0f : (d > 36.0f || !Los(a, kill)))
+                continue;
+            if (!IsMeleeP(a))
+                if (Player* m = MeleeOn(c, a, 6.0f))
+                    if (!InBreakableCc(m) && Hp(a) < 80.0f)
+                        continue;  // trained caster: it kites, the window passes without its damage
+            if (!best || a == c.bot)
+                best = a;
+        }
+        return best;
+    }
+
+    // The go: a healer CC now converts. why = reason for the log, nullptr = no go.
+    char const* CtlGoReason(Ctx& c, Player* kill, bool commit)
+    {
+        if (!kill || DamageImmune(kill) || TeamBigDefensive(c.bot, kill))
+            return nullptr;
+        Player* dealer = CtlGoDealer(c, kill);
+        if (!dealer)
+            return nullptr;
+        float kh = Hp(kill);
+        if (kh < Pm(c, PRM_CTL_GO_HP))
+            return "go, kill target low";
+        if (kh >= Pm(c, PRM_CTL_GO_BURST_HP))
+            return nullptr;
+        if (HardCcLeft(kill) >= 1500 && !InBreakableCc(kill) && !kill->HasAura(33786))
+            return "go, kill target stunned";
+        if (CtlBursting(dealer))
+            return "go, burst running";
+        if (commit && CtlBurstReady(dealer))
+            return "go, burst ready";
+        return nullptr;
+    }
+
+    // ctl.r3 bit 2 (DPS): the enemy healer / off-target sits in a hard CC with >= 2.5 s left -> the kill target gets our
+    // offensive cooldowns and a stun now (retail 3.3.5 arena: "CC the healer, stun the target, burst" - the stun keeps the
+    // kill target from its own defensives / running to its healer). One action per tick, the cooldowns first (most are
+    // off the GCD).
+    bool CtlGoCommit(Ctx& c, Kit const& k)
+    {
+        Player* bot = c.bot;
+        if (IsHealerP(bot) || c.enemies.size() < 2)
+            return false;
+        Player* kill = TeamKill(c);
+        if (!kill || DamageImmune(kill) || TeamBigDefensive(bot, kill) || Hp(kill) >= Pm(c, PRM_CTL_GO_BURST_HP))
+            return false;
+        Player* off = TeamOff(c, kill);
+        if (!off || HardCcLeft(off) < 2500)
+            return false;
+        float d = Dist(bot, kill);
+        if (IsMeleeP(bot) ? !bot->IsWithinMeleeRange(kill) : (d > 36.0f || !Los(bot, kill)))
+            return false;
+        CtlMem& m = CtlOf(c);
+        if (c.now - m.goMs < 400)
+            return false;
+        for (uint32 b : k.burst)
+        {
+            if (!b)
+                continue;
+            uint32 id = Rank(c, b);
+            if (!id || bot->HasAura(id) || !Ready(c, id))
+                continue;
+            if (b == W_BLADESTORM && OurCcNear(c, 10.0f))
+                continue;
+            SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+            if (!si)
+                continue;
+            Unit* tgt = si->NeedsExplicitUnitTarget() && !si->IsPositive() ? static_cast<Unit*>(kill) : static_cast<Unit*>(bot);
+            if (Cast(c, tgt, b, "ctl: go burst (healer cc'd)"))
+            {
+                m.goMs = c.now;
+                return true;
+            }
+        }
+        if (k.stun && Hp(kill) > 8.0f && !Controlled(kill) && !InBreakableCc(kill) && !PhysImmune(kill))
+        {
+            uint32 id = Rank(c, k.stun);
+            if (id && Ready(c, id) && CtlDrFull(kill, id) && Cast(c, kill, k.stun, "ctl: go stun (healer cc'd)"))
+            {
+                m.goMs = c.now;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ctl.r3 bit 2 (healer, RoleHealer.h): the kill target our healer damages while the enemy healer sits in a hard CC
+    // (>= 2 s left) and every ally is above ctl.go_safe_hp - the heals are not needed for those seconds and the enemy's
+    // are not coming (bench3: our Disc wanded or idled through 92% of our CCs on the enemy healer).
+    Player* CtlGoTarget(Ctx& c)
+    {
+        if (!(CtlR3(c) & 2u) || !CtlArena(c) || !IsHealerP(c.bot) || c.enemies.size() < 2)
+            return nullptr;
+        Player* kill = TeamKill(c);
+        if (!kill || DamageImmune(kill) || InBreakableCc(kill) || Hp(kill) >= Pm(c, PRM_CTL_GO_BURST_HP))
+            return nullptr;
+        Player* off = TeamOff(c, kill);
+        if (!off || HardCcLeft(off) < 2000)
+            return nullptr;
+        for (Player* a : c.allies)
+            if (Hp(a) < Pm(c, PRM_CTL_GO_SAFE_HP))
+                return nullptr;
+        if (Dist(c.bot, kill) > 36.0f || !Los(c.bot, kill))
+            return nullptr;
+        return kill;
+    }
+
+    // ------------------------------------------------------------------------------------------------
     // offense (bit 1) and chain (bit 8): the enemy healer / the off-target
     // ------------------------------------------------------------------------------------------------
     bool CtlOffense(Ctx& c, uint32 mode)
@@ -404,10 +589,13 @@ namespace BrainImpl
         Player* off = TeamOff(c, kill);
         if (!off || DamageImmune(off) || off == c.order)
             return false;
+        uint32 const r3 = CtlR3(c);
+        bool const gate = (r3 & 1u) != 0;          // ctl.r3 bit 1: the go replaces bit 1's window
+        bool const healerGo = (r3 & 4u) != 0;      // ctl.r3 bit 4: our healer CCs in a go, walking for short reach
         bool const healer = IsHealerP(bot);
         if (healer)
             for (Player* a : c.allies)
-                if (Hp(a) < Pm(c, PRM_CTL_OFF_SAFE_HP))
+                if (Hp(a) < Pm(c, healerGo ? PRM_CTL_GO_SAFE_HP : PRM_CTL_OFF_SAFE_HP))
                     return false;
         if (!healer && Hp(bot) < 35.0f)
             return false;
@@ -417,26 +605,36 @@ namespace BrainImpl
         for (Player* a : c.allies)
             if (!IsHealerP(a) && CtlBursting(a))
                 burst = true;
-        bool const strong = stunned || burst || kh < Pm(c, PRM_CTL_OFF_KILL_HP);
-        bool const window = (mode & 1u) && (strong || kh < Pm(c, PRM_CTL_OFF_HP));
+        char const* goWhy = gate ? CtlGoReason(c, kill, (r3 & 2u) != 0) : nullptr;
+        bool const strong = gate ? goWhy != nullptr : (stunned || burst || kh < Pm(c, PRM_CTL_OFF_KILL_HP));
+        bool const window = gate ? goWhy != nullptr : ((mode & 1u) && (strong || kh < Pm(c, PRM_CTL_OFF_HP)));
         // chain: the healer is in a CC now (anyone's on our side) that ends within ~2 s, the kill is still on
+        // (ctl.r3 bit 8: the go is still on - kill target below ctl.go_burst_hp - and the next link only at full DR)
         int32 left = HardCcLeft(off);
-        bool const chain = (mode & 8u) && left > 0 && left <= 2000 && kh < Pm(c, PRM_CTL_CHAIN_HP);
+        bool const drChain = (r3 & 8u) != 0;
+        bool const chain = ((mode & 8u) || drChain) && left > 0 && left <= 2000 &&
+                           kh < (drChain ? Pm(c, PRM_CTL_GO_BURST_HP) : Pm(c, PRM_CTL_CHAIN_HP));
         if (!window && !chain)
             return false;
         char const* why = "off-target, kill window";
         if (chain && !window)
             why = "chain";
+        else if (gate)
+            why = goWhy;
         else if (IsHealerP(off))
             why = stunned ? "healer, kill target stunned" : burst ? "healer, burst" : "healer, kill window";
+        bool const fullDr = (window && gate) || (chain && !window && drChain);
         for (CtlSpell const& cs : tab)
         {
-            if (!(cs.f & (CF_OFF | CF_OFFKILL)) || ((cs.f & CF_OFFKILL) && !(cs.f & CF_OFF) && !strong))
+            if (!(cs.f & (CF_OFF | CF_OFFKILL)) || ((cs.f & CF_OFFKILL) && !(cs.f & CF_OFF) && !strong && !(chain && drChain)))
                 continue;
             if ((cs.f & CF_PULL) || ((cs.f & CF_SILENCE) && !IsHealerP(off) && IsMeleeP(off)))
                 continue;
-            // a healer walks for no offense; a DPS only for its short-reach CCs
-            int r = CtlTry(c, off, cs, kill, !healer && (cs.f & CF_SHORT), why);
+            // a DPS walks only for its short-reach CCs; a healer only with ctl.r3 bit 4 in a go (Psychic Scream / HoJ:
+            // the Disc and the enemy healer stood 20+ yd apart in 111 of 115 kill windows, bench3 mirror)
+            bool walk = (cs.f & CF_SHORT) && (!healer || (healerGo && window));
+            float walkYd = healer ? Pm(c, PRM_CTL_GO_WALK_YD) : -1.0f;
+            int r = CtlTry(c, off, cs, kill, walk, why, fullDr, walkYd);
             if (r)
                 return true;
         }
@@ -446,16 +644,19 @@ namespace BrainImpl
     // From TeamTick (every role, after survival / interrupts). true = acted.
     bool CtlTick(Ctx& c, Kit const& k)
     {
-        (void)k;
         uint32 mode = uint32(Pm(c, PRM_CTL_MODE));
-        if (!mode || !CtlArena(c) || Casting(c.bot))
+        uint32 r3 = CtlR3(c);
+        if ((!mode && !r3) || !CtlArena(c) || Casting(c.bot))
             return false;
+        // ctl.r3 bit 2: the commit is not a control cast (no 1 s spacing)
+        if ((r3 & 2u) && CtlGoCommit(c, k))
+            return true;
         CtlMem& m = CtlOf(c);
         if (c.now - m.ccMs < 1000)
             return false;
         if ((mode & 2u) && CtlPeel(c, false))
             return true;
-        if ((mode & 9u) && CtlOffense(c, mode))
+        if (((mode & 9u) || (r3 & 13u)) && CtlOffense(c, mode))
             return true;
         return false;
     }
