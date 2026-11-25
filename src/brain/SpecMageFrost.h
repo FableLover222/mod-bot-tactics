@@ -665,6 +665,146 @@ namespace BrainImpl
         return false;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // mage.peel (MAGE_PEEL_R1.md, owner 3v3 replays 2026-11-25): a DK / Feral trained our Disc and the Frost mage cast
+    // 0 Deep Freezes and no Frost Nova on it; the Polymorph peel is (rightly) blocked by DoTs; the elemental's Freeze
+    // went only to a melee next to the mage. This peel uses only CC that damage does not end at once:
+    //   bit 1  Water Elemental Freeze (33395: 30 yd, ground target, roots up to 8 s) on the melee, then Deep Freeze
+    //          (44572: 5 s stun, frozen targets only - Fingers of Frost counts, 30 s cooldown);
+    //   bit 2  our healer below mage.peel_nova_hp and the melee within mage.peel_walk_yd of Frost Nova reach
+    //          (122 / 42917: 10 yd around the caster, roots up to 8 s): walk in and Nova;
+    //   bit 4  no root possible (cooldowns, DR, Hand of Freedom): Cone of Cold (120 / 42931: 10 yd cone, 50% slow 8 s)
+    //          or Frostbolt (116 / 42842: 30 yd, 40% slow 9 s) on it.
+    // Sources: wowhead.com/wotlk/spell=33395, 44572, 44544, 42917, 42931, 42842; warcraft.wiki.gg "Diminishing
+    // returns" (WotLK: 100 / 50 / 25 % then immune, reset after 15 s). DR groups as AC implements them
+    // (SpellMgr::GetDiminishingReturnsGroupForSpell): Frost Nova and Freeze share "controlled root" (SpellIconID 193),
+    // Deep Freeze is "controlled stun" - checked with BtPvp::DrAllows (full or half duration only) and again in Cast().
+    // true = acted this tick.
+    bool MagePeel(Ctx& c, Player* onMe)
+    {
+        Player* bot = c.bot;
+        uint32 const bits = uint32(Pm(c, PRM_MAGE_PEEL));
+        if (!(bits & 7u) || c.enemies.size() < 2)
+            return false;
+        // the pressed teammate and the melee on it: our healer first, then the lowest teammate
+        Player* vic = nullptr;
+        Player* mel = nullptr;
+        float vicScore = 0.0f;
+        for (Player* a : c.allies)
+        {
+            if (a == bot || !a->IsAlive() || DamageImmune(a))
+                continue;
+            bool const isHealer = a == c.healer;
+            float const line = isHealer ? Pm(c, PRM_MAGE_PEEL_HEAL_HP) : Pm(c, PRM_MAGE_PEEL_HP);
+            if (Hp(a) >= line)
+                continue;
+            Player* best = nullptr;
+            for (Player* e : c.enemies)
+            {
+                if (!IsMeleeP(e) || Controlled(e) || InBreakableCc(e) || DamageImmune(e) || Dist(e, a) > 6.0f)
+                    continue;
+                if (e->GetVictim() != a && e->GetTarget() != a->GetGUID())
+                    continue;
+                if (!best || Dist(bot, e) < Dist(bot, best))
+                    best = e;
+            }
+            if (!best)
+                continue;
+            float const score = (100.0f - Hp(a)) + (isHealer ? 30.0f : 0.0f);
+            if (score > vicScore)
+            {
+                vicScore = score;
+                vic = a;
+                mel = best;
+            }
+        }
+        if (!mel)
+            return false;
+        // an enemy in our (or a teammate's) breakable CC next to it: Freeze / Nova / Cone damage would break it
+        for (Player* e : c.enemies)
+            if (e != mel && InBreakableCc(e) && Dist(e, mel) < 12.0f)
+                return false;
+        MageMem& m = MageOf(c);
+        bool const wall = MageSpellWall(mel) || mel->HasAura(A_BLADESTORM);
+        uint32 const nova = Rank(c, M_NOVA), df = Rank(c, M_DEEPFREEZE);
+
+        // Deep Freeze on it while it is frozen (our Freeze / Nova, or Fingers of Frost) - the stun follows the root at
+        // once: a root ends early under our team's damage, and the melee walks out of the 12 yd the old rule wanted
+        // (Icebound Fortitude 48792 makes it stun-immune)
+        if ((bits & 1u) && df && !OnCd(bot, df) && !wall && !mel->HasAura(48792) && MageFrozen(c, mel) &&
+            BtPvp::DrAllows(mel, df) && Cast(c, mel, M_DEEPFREEZE, "deep freeze (peel)", true))
+            return true;
+        if (Rooted(mel) || wall || mel->HasAura(A_HOF))
+            return false;
+        bool const rootDr = nova && BtPvp::DrAllows(mel, nova);
+
+        // the elemental's Freeze (off our GCD) - Deep Freeze comes on the next tick
+        if ((bits & 1u) && rootDr && c.now - m.freezeMs > 1500)
+            if (Creature* pet = WaterElemental(bot))
+                if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) && pet->GetDistance(mel) < 29.0f &&
+                    pet->IsWithinLOSInMap(mel))
+                {
+                    m.freezeMs = c.now;
+                    if (pet->HasUnitState(UNIT_STATE_CASTING))
+                        pet->InterruptNonMeleeSpells(false);
+                    if (pet->CastSpell(mel->GetPositionX(), mel->GetPositionY(), mel->GetPositionZ(), M_PET_FREEZE, false) ==
+                        SPELL_CAST_OK)
+                    {
+                        Act(c, vic == c.healer ? "elemental freeze (peel healer)" : "elemental freeze (peel)");
+                        return true;
+                    }
+                }
+
+        // walk-in Frost Nova for our healer
+        if ((bits & 2u) && vic == c.healer && Hp(vic) < Pm(c, PRM_MAGE_PEEL_NOVA_HP) && rootDr && !OnCd(bot, nova) &&
+            !Rooted(bot) && !Controlled(bot))
+        {
+            float const d = Dist(bot, mel);
+            if (d <= 9.0f && Cast(c, bot, M_NOVA, "frost nova (peel healer)", true))
+            {
+                c.s->kiteUntil = c.now + 1500;
+                return true;
+            }
+            // (not with another free melee on us, not out of a cast of ours)
+            if (d > 9.0f && d <= 9.0f + Pm(c, PRM_MAGE_PEEL_WALK_YD) && (!onMe || onMe == mel) && !Casting(bot))
+            {
+                MoveTo(c, mel->GetPositionX(), mel->GetPositionY(), mel->GetPositionZ(), "walk-in nova (peel healer)");
+                return true;
+            }
+        }
+
+        // no root to give: slow it (Cone of Cold in reach, else Frostbolt when the cast is safe)
+        if ((bits & 4u) && !Slowed(mel))
+        {
+            Creature* const pet = WaterElemental(bot);
+            bool const freezeUp = pet && pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE);
+            // (the Freeze above could not go out - LOS, pet range, cooldown, DR - or bit 1 is off; a Frost Nova for the
+            // healer has already gone out above when bit 2 wanted it)
+            if (!((bits & 1u) && freezeUp && rootDr && pet->GetDistance(mel) < 29.0f && pet->IsWithinLOSInMap(mel)))
+            {
+                if (Dist(bot, mel) <= 9.0f && Cast(c, mel, M_CONE, "cone of cold (peel)"))
+                    return true;
+                if (Dist(bot, mel) > 9.0f && MageCastOk(c, CastMsOf(c, M_FROSTBOLT)) &&
+                    Cast(c, mel, M_FROSTBOLT, "frostbolt (peel slow)"))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // mage.peel bit 16: a frozen melee (on us or on a teammate) gets Deep Freeze while the root is on
+    bool MagePeelDfNow(Ctx& c, Player* e)
+    {
+        if (!(uint32(Pm(c, PRM_MAGE_PEEL)) & 16u) || !IsMeleeP(e) || e->HasAura(48792))
+            return false;
+        if (Dist(c.bot, e) <= 12.0f)
+            return true;
+        for (Player* a : c.allies)
+            if (e->GetVictim() == a || e->GetTarget() == a->GetGUID())
+                return true;
+        return false;
+    }
+
     // Shared mage reflexes, run as the ranged layer's Maintain hook every tick (also while casting). true = done
     // for this tick (used the GCD, or a cast in flight that should go on).
     bool MageReflexes(Ctx& c, Player* tgt, Player* onMe, float mana, MageFlavor const& fl)
@@ -826,6 +966,10 @@ namespace BrainImpl
             c.s->kiteUntil = c.now + 1500;
             return true;
         }
+        // mage.peel bits 1 / 2 / 4: a melee on a pressed teammate (our healer first) - before the elemental's Freeze goes
+        // to the enemy healer or the damage target
+        if (MagePeel(c, onMe))
+            return true;
         // mage.team_cc bit 2: Freeze the free enemy healer when Deep Freeze is ready for it (the Deep Freeze follows
         // below: 5 s without dispels and heals). While that is possible the Freeze is not spent on the damage target,
         // unless we need the peel (below 50%).
@@ -923,7 +1067,9 @@ namespace BrainImpl
             {
                 if (!TargetFrozen(e) || InBreakableCc(e) || DamageImmune(e) || (vImmune && MageSpellWall(e)))
                     continue;
-                bool meleeNear = IsMeleeP(e) && Dist(bot, e) <= 12.0f && RootLeft(e) < 3000;
+                // (mage.peel bit 16: at once while the root is on - owner 3v3 16:27: 7 Frost Novas, 1 Deep Freeze; the
+                // root ends early under our team's damage and the kite takes us beyond 12 yd before it is "about to end")
+                bool meleeNear = IsMeleeP(e) && ((Dist(bot, e) <= 12.0f && RootLeft(e) < 3000) || MagePeelDfNow(c, e));
                 bool killWin = e == tgt && Hp(e) < 45.0f;
                 // mage.team_cc bit 2: the frozen enemy healer (our Freeze, a Frost Nova) - 5 s without dispels and heals
                 bool healerWin = (teamCc & 2) && e == ccHealer;

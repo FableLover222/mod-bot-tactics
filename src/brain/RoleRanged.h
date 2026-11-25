@@ -897,6 +897,13 @@ namespace BrainImpl
                     // shoot on the move: one instant per GCD
                     if (!casting && shotT && !immuneUp && sp.Rotation && sp.Rotation(c, shotT, mana, true))
                         return;
+                    // mage.peel bit 8 (Core.h HealerKitePoint): drag the melee toward our healer, in her sight
+                    if (bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_PEEL)) & 8u) && c.healer && c.healer != bot &&
+                        HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z))
+                    {
+                        MoveTo(c, x, y, z, "kite (to healer)");
+                        return;
+                    }
                     if (AwayPoint(c, onMe, 8.0f, c.healer && c.healer != bot ? c.healer : nullptr, x, y, z))
                     {
                         MoveTo(c, x, y, z, "kite");

@@ -914,6 +914,53 @@ namespace BrainImpl
         return false;
     }
 
+    // mage.peel bit 8 (MAGE_PEEL_R1.md): the kite step from the melee `from` that drags it toward our healer `heal`
+    // and keeps us in her sight and range (owner 3v3 16:27: our Frost mage kited the Feral away from our Disc 19 times,
+    // toward her 9; the winning Fire mage of 16:36 dragged our rogue to its Disc 107 / 76 and her Psychic Scream (8 yd)
+    // caught him). AwayPoint only bends toward the healer when she lies within 108 degrees of "straight away" and never
+    // checks her sight. Candidates: 16 directions at `dist`; each must open the gap to the melee by 2 yd or more.
+    // Cost: yards beyond 12 from her, +15 out of her sight, +25 beyond 35 yd (heal range 40), +6 on top of her (<4 yd),
+    // +8 per other enemy melee within 6 yd of the point, minus 0.4 per yard of gap gained.
+    bool HealerKitePoint(Ctx& c, Unit* from, Unit* heal, float dist, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float const d0 = Dist(bot, from);
+        float best = 1e9f;
+        bool found = false;
+        for (int k = 0; k < 16; ++k)
+        {
+            float const a = float(k) * float(M_PI) / 8.0f;
+            float x = bot->GetPositionX() + std::cos(a) * dist;
+            float y = bot->GetPositionY() + std::sin(a) * dist;
+            float z;
+            if (!PointOk(bot, x, y, z))
+                continue;
+            float const dm = from->GetDistance(x, y, z);
+            if (dm < d0 + 2.0f)
+                continue;
+            float const dh = heal->GetDistance(x, y, z);
+            float cost = std::max(0.0f, dh - 12.0f) - 0.4f * (dm - d0);
+            if (!LosFromPoint(heal, x, y, z))
+                cost += 15.0f;
+            if (dh > 35.0f)
+                cost += 25.0f;
+            if (dh < 4.0f)
+                cost += 6.0f;
+            for (Player* e : c.enemies)
+                if (e != from && IsMeleeP(e) && !Controlled(e) && e->GetDistance(x, y, z) < 6.0f)
+                    cost += 8.0f;
+            if (cost < best)
+            {
+                best = cost;
+                ox = x;
+                oy = y;
+                oz = z;
+                found = true;
+            }
+        }
+        return found;
+    }
+
     // A nearby point out of `enemy`'s LOS, preferring one that keeps LOS to `keep` (our partner).
     bool LosBreakPoint(Ctx& c, Unit* enemy, Unit* keep, float& ox, float& oy, float& oz)
     {
