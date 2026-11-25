@@ -22,6 +22,7 @@ namespace BrainImpl
         M_BLASTWAVE = 11113, M_COMBUST = 11129, M_SCORCH = 2948, M_ABLAST = 30451, M_AMISSILES = 5143,
         M_ABARRAGE = 44425, M_APOWER = 12042, M_POM = 12043, M_SLOW = 31589, M_MAGEARMOR = 6117,
         M_MOLTEN = 30482, M_ICEARMOR = 7302, M_FROSTARMOR = 168, M_REMOVECURSE = 475, M_FROSTWARD = 6143, M_FIREWARD = 543,
+        M_CONJURE_GEM = 759,  // Conjure Mana Gem rank 1 (Agate); Rank() picks the known top rank (Mana Sapphire 42985)
         // auras
         MA_FOF = 44544, MA_FOF2 = 74396, MA_BRAINFREEZE = 57761, MA_HOTSTREAK = 48108, MA_BARRAGE = 44401,
         MA_HYPOTHERMIA = 41425, MA_AB_STACK = 36032, MA_WATER_ELEMENTAL = 510
@@ -519,6 +520,11 @@ namespace BrainImpl
         uint32 id = Rank(c, spell);
         if (!id || !Ready(c, id))
             return false;
+        // never cut our own Evocation with a kick (owner 3v3 2026-11-25 16:27: Evocation at 1% mana cancelled 0.3 s in by
+        // our own Counterspell on a heal; the mage stayed at 1-4% mana until it died)
+        if (Spell* ch = c.bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            if (sSpellMgr->GetFirstSpellInChain(ch->GetSpellInfo()->Id) == M_EVOC)
+                return false;
         bool duel = c.enemies.size() == 1;
         for (Player* e : c.enemies)
         {
@@ -1080,6 +1086,17 @@ namespace BrainImpl
                     meleeTeam = true;
             uint32 want = meleeTeam ? fl.armorMelee : fl.armorCaster;
             if ((Rank(c, want) && Cast(c, bot, want, "armor")) || Cast(c, bot, M_MOLTEN, "molten armor"))
+                return true;
+        }
+        // mage.mana_eco bit 4 (owner 3v3 2026-11-25: 0 mana gems used in 5 matches - none in the bags): conjure one out
+        // of combat (arena preparation), so the "mana gem" rule above has something to use
+        if ((uint32(Pm(c, PRM_MAGE_MANA_ECO)) & 4u) && !bot->IsInCombat() && Rank(c, M_CONJURE_GEM))
+        {
+            bool have = false;
+            for (uint32 entry : {33312u, 22044u, 8008u, 8007u, 5513u, 5514u})
+                if (bot->GetItemByEntry(entry))
+                    have = true;
+            if (!have && Cast(c, bot, M_CONJURE_GEM, "conjure mana gem"))
                 return true;
         }
         return false;
