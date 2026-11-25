@@ -358,8 +358,8 @@
     X(CTL_GO_SAFE_HP,           "ctl.go_safe_hp",              55,   0, 101)   /* ctl.r3 bits 2 / 4: our healer joins the go (damage / CC) only with every ally above this */ \
     X(CTL_GO_WALK_YD,           "ctl.go_walk_yd",              18,   0, 30)    /* ctl.r3 bit 4: our healer walks at most this far for a short-reach healer CC */ \
     X(CTL_WALK_YD,              "ctl.walk_yd",                  8,   0, 20)    /* walk at most this far into the reach of a CC */
-// A second list: BRAIN_PARAMS is one logical line of ~66 KB after the line splices, and MSVC stopped on it (C2018
-// "unknown character 0x5c") once 2 KB more were added (gate build mp1, 2026-11-25). New keys can go here.
+// A second X-list (mage.peel, MAGE_PEEL_R1.md); expanded after BRAIN_PARAMS at both sites below. (The C2018 "unknown
+// character 0x5c" of gate builds mp1 / mp2 was a literal "\n" in a warlock.r3 line, not the list length.)
 #define BRAIN_PARAMS_2(X) \
     X(MAGE_PEEL,                "mage.peel",                    0,   0, 31)    /* MAGE_PEEL_R1.md (SpecMageFrost.h MagePeel) bits: 1 peel a melee off a pressed teammate without breakable CC - Water Elemental Freeze (root), then Deep Freeze (stun); 2 walk-in Frost Nova for our healer below mage.peel_nova_hp; 4 Cone of Cold / Frostbolt slow when no root is left; 8 kite a melee on us toward our healer (her sight and range, Core.h HealerKitePoint); 16 Deep Freeze on a frozen melee while the root is still on */ \
     X(MAGE_PEEL_HEAL_HP,        "mage.peel_heal_hp",           85,   0, 101)   /* mage.peel bits 1 / 4: our healer below this with a melee on her */ \
