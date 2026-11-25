@@ -1836,6 +1836,15 @@ namespace BrainImpl
         return false;
     }
 
+    // LR3_KITEDOT: our Shadow school is locked out (Kick / Pummel / Mind Freeze / Spell Lock: 4-6 s, the core puts every
+    // spell of the school on cooldown - Corruption has no cooldown of its own). Standing under the melee then only costs
+    // health (bench6 baseline vs rogue + Disc: 42 s per lost match at < 5 yd without a cast): kite until it ends.
+    bool LockShadowLocked(Ctx& c)
+    {
+        uint32 const corr = Rank(c, L_CORR);
+        return corr && c.bot->HasSpellCooldown(corr);
+    }
+
     bool AffMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (LockReflexes(c, tgt, onMe, mana, FLAVOR_AFF))
@@ -1845,7 +1854,7 @@ namespace BrainImpl
         // WAF_TURRET: hold the position and cast under the melee (the layer would kite with the instants only)
         // (warlock.r3 LR3_KITEDOT: not while an instant is due - the layer kites and puts it out on the move)
         if (tgt && onMe && !LockNoHit(c, tgt) && !DamageImmune(tgt) && LockTurret(c) &&
-            !(LockR3(c, LR3_KITEDOT) && !Rooted(c.bot) && !Casting(c.bot) && LockR3InstantDue(c)))
+            !(LockR3(c, LR3_KITEDOT) && !Rooted(c.bot) && !Casting(c.bot) && (LockR3InstantDue(c) || LockShadowLocked(c))))
         {
             Player* bot = c.bot;
             if (MovingNow(bot) && c.s->moving)
