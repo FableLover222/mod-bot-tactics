@@ -359,8 +359,14 @@ namespace BrainImpl
         {
             if (id == 47476 || !bot->HasSpell(id) || bot->HasSpellCooldown(id))
                 continue;
-            if (bot->CastSpell(e, id, false) != SPELL_CAST_OK)
+            SpellCastResult const res = bot->CastSpell(e, id, false);
+            if (res != SPELL_CAST_OK)
+            {
+                if (MgMode(c) & MG_LOG)
+                    LOG_INFO("module", "[MG] {} kick commit on {} failed (spell {}, result {})", bot->GetName(), e->GetName(), id,
+                             uint32(res));
                 continue;
+            }
             ++MgOf(c).nCommit;
             Act(c, "mg: kick committed - baited by a fake cast");
             if (MgMode(c) & MG_LOG)
@@ -507,8 +513,9 @@ namespace BrainImpl
                             ++r.fakes;
                         ++m.nFakeSeen;
                         if (mode & MG_LOG)
-                            LOG_INFO("module", "[MG] {} sees a fake cast of {} (spell {}, {} ms left), fakes {}", bot->GetName(),
-                                     e->GetName(), r.spell, expLeft, uint32(r.fakes));
+                            LOG_INFO("module", "[MG] {} sees a fake cast of {} (spell {}, {} ms left), fakes {} | our dec {} kick due {} ms "
+                                     "commit {} dist {:.1f}", bot->GetName(), e->GetName(), r.spell, expLeft, uint32(r.fakes),
+                                     uint32(r.dec), int32(r.kickAtMs - c.now), r.commitMs, Dist(bot, e));
                         // bit 32: our EARLY kick was on its way (due within the commit window of the stop): it goes out
                         if ((mode & MG_COMMIT) && r.dec == MGK_EARLY && r.commitMs && r.kickAtMs + 100 >= c.now &&
                             r.kickAtMs <= c.now - 50 + r.commitMs)
