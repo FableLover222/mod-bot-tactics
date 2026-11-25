@@ -58,6 +58,64 @@ namespace BrainImpl
     };
     uint32 RogueBits(Ctx& c) { return uint32(Pm(c, PRM_ROGUE_FABLE)); }
 
+    // rogue.owner (ROGUE_OWNER_R1.md; default 0 = behaviour unchanged): what the owner's Assassination rogue does that the
+    // brain did not, measured on 119 owner 2v2 matches (with a Disc priest) against the bench rogue in the same comps
+    enum : uint32
+    {
+        RGO_OPEN_HOLD = 1,      // stealth kept until the opener lands: the 6 s give-up counts time in reach, not the run-in
+        RGO_STEALTH_WAIT = 2,   // an unseen arena enemy: wait in stealth by our healer, open on the stealther when it shows
+        RGO_ENVENOM_FIRST = 4,  // Assassination: Envenom (Deadly Poison on the target) before Slice and Dice
+        RGO_KIDNEY_HOLD = 8,    // Kidney Shot only in a kill window: target low, enemy healer in CC / out of sight / gone
+        RGO_EVASION_TEAM = 16,  // Evasion below 85% under a physical attacker in team fights too (rogue.fable 8 is 1v1 only)
+        RGO_KICK_HEALS = 32     // a healer's damage cast (Mind Blast, Smite, Holy Fire ...) is not kicked / stunned off
+    };
+    uint32 RogueOwner(Ctx& c) { return uint32(Pm(c, PRM_ROGUE_OWNER)); }
+    std::unordered_map<uint64, std::pair<uint32, uint32>> g_rgReach;  // bot -> (first ms in reach, last ms in reach), stealthed
+    std::unordered_map<uint64, uint32> g_rgWaitSince;                // bot -> ms the stealth wait for an unseen enemy began
+
+    // a spell that heals (direct, percent or over time): what a healer's Kick is for
+    bool RogueHealSpell(SpellInfo const* si)
+    {
+        for (SpellEffectInfo const& eff : si->GetEffects())
+        {
+            if (eff.Effect == SPELL_EFFECT_HEAL || eff.Effect == SPELL_EFFECT_HEAL_PCT || eff.Effect == SPELL_EFFECT_HEAL_MAX_HEALTH)
+                return true;
+            if (eff.Effect == SPELL_EFFECT_APPLY_AURA &&
+                (eff.ApplyAuraName == SPELL_AURA_PERIODIC_HEAL || eff.ApplyAuraName == SPELL_AURA_SCHOOL_ABSORB))
+                return true;
+        }
+        return false;
+    }
+
+    // rogue.owner bit 32: a cast of an enemy healer that is neither a heal nor CC (Mind Blast / Smite / Holy Fire / Wrath)
+    // is not worth the Kick: it locks a school the healer does not heal with (bench 2026-11-25: 8 of 16 Kicks went on a
+    // Disc priest's Mind Blast; the owner kicked 12 times in 119 matches, never a Mind Blast)
+    bool RogueSkipHealerCast(Ctx& c, Player* e, Spell* sp)
+    {
+        if (!(RogueOwner(c) & RGO_KICK_HEALS) || c.bot->getClass() != CLASS_ROGUE || !IsHealerP(e))
+            return false;
+        SpellInfo const* esi = sp->GetSpellInfo();
+        return !esi->IsChanneled() && !BtPvp::IsCcSpell(esi) && !RogueHealSpell(esi);
+    }
+
+    // rogue.owner bit 8: the owner's Kidney Shots fell where they kill (247 Kidneys in 120 matches, 2.0 per match vs the
+    // bot's 4.6): 38% with the enemy healer in CC (bot 26%), 32% on a target below 50% (bot 14%). Outside such a window
+    // the combo points go into Envenom.
+    bool RogueKidneyWindow(Ctx& c, Player* t, bool killWindow)
+    {
+        if (killWindow || Hp(t) < Pm(c, PRM_ROGUE_OWNER_KIDNEY_HP))
+            return true;
+        Player* eh = nullptr;
+        for (Player* e : c.enemies)
+            if (e != t && IsHealerP(e))
+                eh = e;
+        if (!eh)
+            return true;  // no healer to heal it through (1v1, healer dead, or none in the comp)
+        if (Controlled(eh) || InBreakableCc(eh) || HardCcLeft(eh) > 1000 || eh->HasAuraType(SPELL_AURA_MOD_SILENCE))
+            return true;
+        return Dist(eh, t) > 40.0f || !eh->IsWithinLOSInMap(t);
+    }
+
     enum class RogueTree : uint8
     {
         Assa,
@@ -359,6 +417,46 @@ namespace BrainImpl
                 if (e != t && !e->IsInCombat() && !Controlled(e) && Dist(bot, e) < 10.0f && BtPvp::DrAllows(e, RG_SAP) &&
                     Cast(c, e, RG_SAP, "sap (second enemy)"))
                     return true;
+        // rogue.owner bit 2: an arena enemy we cannot see (a prowling druid / stealthed rogue). The owner waited in stealth
+        // and opened on the stealther once it showed (vs Feral / rogue comps: opener on the DPS 33 of 44, at 13.9 s vs
+        // 10.5 s in open comps); the bot ran at the visible healer and opened on it at 7.6 s (28 of 42) - then the Feral
+        // Pounced it or our priest: vs Feral + Disc the bot rogue died first in 22 of 28 matches. Stay by our healer
+        // (Sap still allowed) up to rogue.owner_wait_ms, then the Cheap Shot goes on whoever came for her.
+        if ((RogueOwner(c) & RGO_STEALTH_WAIT) && c.bg && c.bg->isArena() && c.healer && c.healer != bot && c.healer->IsAlive())
+        {
+            uint64 key = bot->GetGUID().GetRawValue();
+            uint32 waitSince = 0;
+            {
+                std::lock_guard<std::mutex> lock(g_rgLock);
+                auto it = g_rgWaitSince.find(key);
+                if (it != g_rgWaitSince.end())
+                    waitSince = it->second;
+            }
+            // a visible enemy DPS at our healer while we waited: it is the opener target (the peel and the kill)
+            Player* came = nullptr;
+            if (waitSince)
+                for (Player* e : c.enemies)
+                    if (!IsHealerP(e) && Dist(e, c.healer) < 12.0f && !Controlled(e) && (!came || Dist(bot, e) < Dist(bot, came)))
+                        came = e;
+            if (came)
+            {
+                t = came;
+                d = Dist(bot, t);
+            }
+            else if (EnemyUnseen(c) && IsHealerP(t) && (!waitSince || c.now - waitSince < uint32(Pm(c, PRM_ROGUE_OWNER_WAIT_MS))))
+            {
+                if (!waitSince)
+                {
+                    std::lock_guard<std::mutex> lock(g_rgLock);
+                    g_rgWaitSince[key] = c.now;
+                }
+                if (Dist(bot, c.healer) > 6.0f)
+                    MoveTo(c, c.healer->GetPositionX(), c.healer->GetPositionY(), c.healer->GetPositionZ(), "stealth wait by our healer (unseen enemy)");
+                else if (MovingNow(bot) && s.moving)
+                    StopMove(c);
+                return true;
+            }
+        }
         bool sapped = InBreakableCc(t);
         // our target sapped (duel): pool energy to full, then open from behind
         if (sapped && bot->GetPower(POWER_ENERGY) < 90 && HardCcLeft(t) > 2500)
@@ -404,7 +502,21 @@ namespace BrainImpl
                 StopMove(c);
             Face(bot, t);
             // still nothing after 3 s in reach: break stealth with a normal attack
-            if (c.now - s.stSince > 6000)
+            // rogue.owner bit 1: stSince is the start of the Approach state - the whole run-in from the arena gate. On the
+            // bench the run-in alone took ~6 s, so a Sap (1 s global cooldown) or a short wait for energy at the target
+            // ended the stealth with a white hit: 2026-11-25 only 10 of 34 Assa matches opened with Cheap Shot / Garrote /
+            // Ambush (12% of 533 bench matches), the owner 98 of 119 (82%). The give-up now counts time in reach.
+            uint32 since = s.stSince;
+            if (RogueOwner(c) & RGO_OPEN_HOLD)
+            {
+                std::lock_guard<std::mutex> lock(g_rgLock);
+                std::pair<uint32, uint32>& r = g_rgReach[bot->GetGUID().GetRawValue()];
+                if (!r.first || c.now - r.second > 1000)
+                    r.first = c.now;
+                r.second = c.now;
+                since = r.first;
+            }
+            if (c.now - since > 6000)
                 return false;
             return true;
         }
@@ -535,6 +647,11 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (RogueStealthed(bot))
             return RogueStealthPhase(c, t, tree);
+        if (RogueOwner(c) & RGO_STEALTH_WAIT)
+        {
+            std::lock_guard<std::mutex> lock(g_rgLock);
+            g_rgWaitSince.erase(bot->GetGUID().GetRawValue());
+        }
         // owner rule: poisons (Wound Poison on the main hand) also before a fight that does not start from stealth (world
         // fights, BGs, a reset that dropped stealth); re-applied whenever the enchant is gone
         if (!bot->IsInCombat() && RoguePoisons(c, t))
@@ -573,6 +690,9 @@ namespace BrainImpl
         // first Evasion 10-15 s after the first hit; vs Feral 28% won with it above 80%, 17% at 60-79%; vs Arms 48% / 36%)
         float evasionHp = Pm(c, PRM_ROGUE_EVASION_HP);
         if ((RogueBits(c) & RGF_EVASION_EARLY) && c.enemies.size() == 1)
+            evasionHp = std::max(evasionHp, 85.0f);
+        // rogue.owner bit 16: the owner's Evasion went out at 86% own health on average (145 casts), the bot's at 71%
+        if (RogueOwner(c) & RGO_EVASION_TEAM)
             evasionHp = std::max(evasionHp, 85.0f);
         if (phys && (hp < evasionHp || burst) && !bot->HasAura(Rank(c, RG_EVASION)) && Cast(c, bot, RG_EVASION, "evasion"))
             return false;  // off-GCD
@@ -677,7 +797,7 @@ namespace BrainImpl
         Spell* sp = t->GetCurrentSpell(CURRENT_GENERIC_SPELL);
         if (!sp)
             sp = t->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
-        if (sp && inMelee && OnCd(bot, Rank(c, RG_KICK)) &&
+        if (sp && inMelee && OnCd(bot, Rank(c, RG_KICK)) && !RogueSkipHealerCast(c, t, sp) &&
             (IsHealerP(t) || BtPvp::IsCcSpell(sp->GetSpellInfo()) || sp->GetCastTime() >= 1500 || sp->GetSpellInfo()->IsChanneled()))
         {
             if (cp >= 2 && !Controlled(t) && Cast(c, t, RG_KIDNEY, "kidney shot (interrupt)"))
@@ -762,6 +882,14 @@ namespace BrainImpl
         bool inMelee = bot->IsWithinMeleeRange(t);
         uint32 kidney = Rank(c, RG_KIDNEY);
         bool kidneyUp = kidney && !OnCd(bot, kidney) && !PhysImmune(t) && BtPvp::DrAllows(t, kidney);
+        // rogue.owner bit 8: no Kidney chain (and no points / energy held for one) outside a kill window
+        bool const kidneyHold = (RogueOwner(c) & RGO_KIDNEY_HOLD) && !RogueKidneyWindow(c, t, killWindow);
+        if (kidneyHold)
+            kidneyUp = false;
+        // rogue.owner bit 4: Envenom before Slice and Dice. The owner cast 4.0 Envenoms and 0.8 Slice and Dice per match
+        // (58% / 11% of his finishers), the bot 2.9 / 3.3 (27% / 30%); the PvP premade has no Cut to the Chase, so every
+        // Slice and Dice is a finisher that does no damage
+        bool const envFirst = (RogueOwner(c) & RGO_ENVENOM_FIRST) && tree == RogueTree::Assa && HasDeadlyPoison(bot, t);
 
         // Shadow Dance: stealth openers out of stealth
         if (bot->HasAura(RG_DANCE))
@@ -787,7 +915,7 @@ namespace BrainImpl
         // finishers
         bool finish = cp >= int(Pm(c, PRM_ROGUE_FINISH_CP)) || (cp >= 2 && Hp(t) < Pm(c, PRM_ROGUE_FINISH_EXEC_HP)) || (cp >= 3 && killWindow && !kidneyUp);
         // hold points for Kidney when it comes back soon and the target is not stunned (stun lock beats damage)
-        if (finish && cp >= 4 && !killWindow && kidney && BtPvp::DrAllows(t, kidney) &&
+        if (finish && cp >= 4 && !killWindow && !kidneyHold && kidney && BtPvp::DrAllows(t, kidney) &&
             bot->GetSpellCooldownDelay(kidney) < uint32(Pm(c, PRM_ROGUE_KIDNEY_HOLD_MS)) &&
             stun == 0 && Hp(t) > Pm(c, PRM_ROGUE_KIDNEY_HOLD_TGT_HP))
             finish = false;
@@ -814,7 +942,7 @@ namespace BrainImpl
                 return true;
             // Slice and Dice first when it is down and the target is not about to die (Combat / Assassination)
             uint32 snd = Rank(c, RG_SND);
-            if (snd && !bot->HasAura(snd) && Hp(t) > Pm(c, PRM_ROGUE_SND_MIN_TGT_HP) && Cast(c, t, RG_SND, "slice and dice"))
+            if (snd && !envFirst && !bot->HasAura(snd) && Hp(t) > Pm(c, PRM_ROGUE_SND_MIN_TGT_HP) && Cast(c, t, RG_SND, "slice and dice"))
                 return true;
             if (tree == RogueTree::Assa && Hp(t) > 40.0f && !HasOwnBleed(bot, t) && Rank(c, RG_HFB) &&
                 Cast(c, t, RG_RUPTURE, "rupture (hunger for blood)"))

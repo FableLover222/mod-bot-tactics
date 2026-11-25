@@ -475,6 +475,9 @@ namespace BrainImpl
         Player* att = MeleeOn(c, healer, 6.0f);
         if (!att || PhysImmune(att))
             return false;
+        // rogue.owner bit 2: a rogue still in stealth peels with its opener (stealth phase), not with a Gouge out of it
+        if (bot->getClass() == CLASS_ROGUE && bot->HasStealthAura() && (uint32(Pm(c, PRM_ROGUE_OWNER)) & 2u))
+            return false;
         int nOn = 0;
         for (Player* e : c.enemies)
             if (IsMeleeP(e) && !Controlled(e) && Dist(e, healer) <= 6.0f)
@@ -618,6 +621,8 @@ namespace BrainImpl
     }
 
     // Interrupt reflex with the warrior stance dance (Pummel is Berserker-only): heals / CC / long casts in reach.
+    bool RogueSkipHealerCast(Ctx& c, Player* e, Spell* sp);  // SpecRogue.h (rogue.owner bit 32)
+
     bool MeleeInterrupt(Ctx& c, Kit const& k)
     {
         if (!k.interrupt[0])
@@ -642,6 +647,8 @@ namespace BrainImpl
                 if (!lock)
                     continue;
             }
+            if (RogueSkipHealerCast(c, e, sp))  // rogue.owner bit 32: a healer's damage cast keeps our Kick
+                continue;
             if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
                 continue;
             for (uint32 id : k.interrupt)
