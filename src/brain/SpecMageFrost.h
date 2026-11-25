@@ -1175,9 +1175,17 @@ namespace BrainImpl
             for (uint32 entry : {33312u, 22044u, 8008u, 8007u, 5513u, 5514u})
                 if (Item* gem = bot->GetItemByEntry(entry))
                 {
-                    _Spell const& gs = gem->GetTemplate()->Spells[0];
-                    if (gs.SpellId > 0 && !bot->HasSpellCooldown(gs.SpellId) &&
-                        bot->CastSpell(bot, gs.SpellId, false, gem) == SPELL_CAST_OK)
+                    // (3v3 validate 2026-11-25: 0 uses in 83 jobs - the gems keep their use spell in slot 2, e.g.
+                    // Mana Sapphire 33312 spellid_1 = 0, spellid_2 = 42987; take the first on-use spell instead of slot 1)
+                    int32 gsId = 0;
+                    for (_Spell const& gs : gem->GetTemplate()->Spells)
+                        if (gs.SpellId > 0 && gs.SpellTrigger == ITEM_SPELLTRIGGER_ON_USE)
+                        {
+                            gsId = gs.SpellId;
+                            break;
+                        }
+                    if (gsId > 0 && !bot->HasSpellCooldown(gsId) &&
+                        bot->CastSpell(bot, gsId, false, gem) == SPELL_CAST_OK)
                         Act(c, "mana gem");
                     break;
                 }
