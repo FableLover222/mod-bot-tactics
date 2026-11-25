@@ -11,16 +11,16 @@
  * to make the next Nature spell with a base cast time under 10 s instant (wowhead.com/wotlk/spell=69369).
  *
  * feral.ctl bits (arena with a partner only; default 0):
- *   1  proc Cyclone on the enemy healer in the kill window: our target below feral.ctl_hp, in a stun (not our Cyclone),
- *      or our / a teammate's burst running; at full Cyclone DR, the healer not in a CC already, not claimed by a
+ *   1  proc Cyclone on the enemy healer in the kill window: our target below feral.ctl_hp, or below it + 20 with a stun
+ *      on it (not our Cyclone), our / a teammate's burst running, or Maim ready to follow (bit 8); at full Cyclone DR, the healer not in a CC already, not claimed by a
  *      teammate's CC, not hit by a teammate. Ahead of the swiftness Healing Touch unless we are below 35%.
  *   2  keep the proc for the CC: no swiftness Entangling Roots while an enemy healer is up and the proc has > 2.5 s
- *      left; a proc about to expire (< 2 s) goes on the healer at any pressure (target below 90%), else a Healing Touch
+ *      left; a proc about to expire (< 2 s) goes on the healer with the target below feral.ctl_hp + 20, else a Healing Touch
  *      below 85%.
  *   4  proc Cyclone on the peeler: an enemy damage dealer (not our target) on us while we press our target (below 80%
  *      or the enemy healer), or on our healer below feral.ctl_peel_hp. Same DR / CC / claim rules.
  *   8  Maim the kill target while the enemy healer sits in a hard CC with >= 2 s left (3+ points, 2+ below 40%), full DR.
- *   16 Bear Form for the interrupt: the enemy healer casts a heal 8-25 yd away while our target is below feral.ctl_hp + 25:
+ *   16 Bear Form for the interrupt: the enemy healer casts / channels a heal 8-25 yd away while our target is below feral.ctl_hp + 25:
  *      Dire Bear Form, Feral Charge (Bear) (interrupt + 4 s immobilize), Bash if it is in reach and free, Cat Form.
  *      A heal in melee reach (no combo points on the healer for a Maim): Bear Form + Bash. Needs the rage from Furor.
  *   32 hold the plain stun Maim (4+ points) while the enemy healer is free and can reach the target; the interrupt Maim,
@@ -90,19 +90,33 @@ namespace BrainImpl
         return CtlTry(c, e, cyc, kill, false, why, true, -1.0f) == 1;
     }
 
-    // our kill target is in a kill window: low, stunned (not by our Cyclone), or a burst of ours is running
-    bool FeralKillWindow(Ctx& c, Player* t, float hpLine)
+    // Maim can follow the Cyclone now (bit 8): ready, full DR, 3+ points on t
+    bool FeralMaimNext(Ctx& c, Player* t)
+    {
+        uint32 maim = Rank(c, FD_MAIM);
+        return (FeralCtlBits(c) & FC_MAIM_WINDOW) && maim && !OnCd(c.bot, maim) && CtlDrFull(t, maim) &&
+               c.bot->GetComboPoints(t) >= 3 && !Controlled(t) && !PhysImmune(t);
+    }
+
+    // Our kill target is in a kill window. Low (below hpLine); or below hpLine + 20 with a stun on it (not our Cyclone),
+    // a burst of ours running, or our Maim ready to follow (Cyclone the healer, then Maim). fc1 (stunned at any health)
+    // Cycloned the healer with the target at >= 60% in 19 of 21 casts: 1 kill, 2-4 vs 5-2 for the base.
+    char const* FeralKillWindow(Ctx& c, Player* t, float hpLine)
     {
         if (!t || DamageImmune(t) || TeamBigDefensive(c.bot, t))
-            return false;
+            return nullptr;
         if (Hp(t) < hpLine)
-            return true;
+            return "healer, kill target low";
+        if (Hp(t) >= hpLine + 20.0f)
+            return nullptr;
         if (HardCcLeft(t) >= 1000 && !InBreakableCc(t) && !t->HasAura(FD_CYCLONE))
-            return true;
+            return "healer, kill target stunned";
         for (Player* a : c.allies)
             if (!IsHealerP(a) && CtlBursting(a))
-                return true;
-        return false;
+                return "healer, burst";
+        if (FeralMaimNext(c, t))
+            return "healer, maim next";
+        return nullptr;
     }
 
     // the enemy healer can heal t: alive, not in a hard CC, in 40 yd and sight of it
@@ -233,9 +247,17 @@ namespace BrainImpl
         {
             if (h == t || !IsHealerP(h) || DamageImmune(h) || Controlled(h) || InBreakableCc(h))
                 continue;
+            // a heal being cast (>= 0.7 s left) or channelled (Penance)
             Spell* sp = h->GetCurrentSpell(CURRENT_GENERIC_SPELL);
-            if (!sp || sp->getState() == SPELL_STATE_DELAYED || !sp->GetSpellInfo()->IsPositive() ||
-                sp->GetCastTimeRemaining() < 700)
+            auto friendly = [h](Spell* s)
+            {
+                Unit* tu = s->m_targets.GetUnitTarget();
+                return s->GetSpellInfo()->IsPositive() || (tu && (tu == h || tu->IsFriendlyTo(h)));
+            };
+            bool heal = sp && sp->getState() != SPELL_STATE_DELAYED && friendly(sp) && sp->GetCastTimeRemaining() >= 700;
+            Spell* ch = h->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            heal = heal || (ch && friendly(ch));
+            if (!heal)
                 continue;
             float d = Dist(bot, h);
             uint32 fc = Rank(c, FCS_BEAR_CHARGE);
@@ -277,14 +299,13 @@ namespace BrainImpl
         int32 const procLeft = FeralProcLeft(bot);
         bool const inMelee = bot->IsWithinMeleeRange(t);
         // 1: the healer Cyclone as the kill window opens
-        if (proc && (bits & FC_PROC_HEALER) && h && Hp(bot) >= 35.0f && inMelee && FeralKillWindow(c, t, hpLine))
-        {
-            char const* why = Hp(t) < hpLine ? "healer, kill target low" :
-                              HardCcLeft(t) >= 1000 ? "healer, kill target stunned" : "healer, burst";
-            std::string w = std::string("fctl ") + why;
-            if (FeralProcCyclone(c, h, t, w.c_str()))
-                return true;
-        }
+        if (proc && (bits & FC_PROC_HEALER) && h && Hp(bot) >= 35.0f && inMelee)
+            if (char const* why = FeralKillWindow(c, t, hpLine))
+            {
+                std::string w = std::string("fctl ") + why;
+                if (FeralProcCyclone(c, h, t, w.c_str()))
+                    return true;
+            }
         // 4: the peeler
         if (proc && (bits & FC_PROC_PEELER) && Hp(bot) >= 35.0f)
         {
@@ -306,7 +327,7 @@ namespace BrainImpl
         // 2: a proc about to expire is not wasted
         if (proc && (bits & FC_PROC_KEEP) && procLeft > 0 && procLeft < 2000)
         {
-            if (h && Hp(t) < 90.0f && Hp(bot) >= 35.0f && FeralProcCyclone(c, h, t, "fctl healer (proc expiring)"))
+            if (h && Hp(t) < hpLine + 20.0f && Hp(bot) >= 35.0f && FeralProcCyclone(c, h, t, "fctl healer (proc expiring)"))
                 return true;
             if (Hp(bot) < 85.0f && SwiftCast(c, bot, FD_HT, "fctl: healing touch (proc expiring)"))
                 return true;
