@@ -655,6 +655,12 @@ namespace BrainImpl
             return;
         if (TeamTick(c, *sp.kit))
             return;
+        // ctl.r3 bit 2 (Control.h): the enemy healer sits in a hard CC and our team is safe - our damage goes on the kill
+        // target now (the spec's own mana gates still apply; 10% mana is kept)
+        if (Player* go = CtlGoTarget(c))
+            if (100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) > 10.0f && sp.Damage &&
+                sp.Damage(c, go, lh, wantStill))
+                return;
 
         // Immunity break (Mass Dispel a Divine Shield / Ice Block) when we are not about to be interrupted
         if (breakId && lh > 45.0f && CastSafe(c, 1700))

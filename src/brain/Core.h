@@ -958,6 +958,7 @@ namespace BrainImpl
     bool TeamTick(Ctx& c, Kit const& k);
     bool CtlTick(Ctx& c, Kit const& k);  // Control.h (ctl.mode)
     bool CtlHealerPeel(Ctx& c);         // Control.h: a healer's instant peel before its heals
+    Player* CtlGoTarget(Ctx& c);        // Control.h (ctl.r3 bit 2): the kill target our healer damages in a go
     bool AntiRestealth(Ctx& c);  // AntiRestealth.h (core.anti_restealth)
 
     uint32 TeamBits(Ctx& c);
