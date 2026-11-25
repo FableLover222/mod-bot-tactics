@@ -239,8 +239,9 @@ namespace BrainImpl
     bool FeralBearStart(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
-        // Furor 5/5 (17061): 10 rage on the shift, else Bear Form brings no rage for the charge / Bash
-        if ((!bot->HasSpell(FCS_BEAR_CHARGE) && !Rank(c, FCS_BASH)) || !bot->HasSpell(17061))
+        // Furor 5/5 (17061): 10 rage on the shift, else Bear Form brings no rage for the charge / Bash. A talent is in
+        // m_talents, not m_spells (Player::HasSpell is false for it - fc3 never went bear): HasTalent / its passive aura.
+        if ((!bot->HasSpell(FCS_BEAR_CHARGE) && !Rank(c, FCS_BASH)) || !(bot->HasTalent(17061, bot->GetActiveSpec()) || bot->HasAura(17061)))
             return false;
         if (ManaPct(bot) < 30.0f || Rooted(bot) || Hp(bot) < 35.0f || !t || Hp(t) >= Pm(c, PRM_FERAL_CTL_HP) + 25.0f)
             return false;
