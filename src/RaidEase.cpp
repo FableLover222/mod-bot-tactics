@@ -72,6 +72,7 @@ namespace
         uint32 gunshipSeconds = 0;
         uint32 valithriaSeconds = 0;
         uint32 yoggP1Seconds = 0;
+        uint32 onyxiaAirSeconds = 0;
         uint32 leviathanHealthPct = 0;  // 0 / 100 = off
         bool leviathanSkipGauntlet = false;
     };
@@ -127,6 +128,7 @@ namespace
     constexpr uint32 RE_BOSS_YOGG = 12;                                       // Ulduar boss state index
     constexpr uint32 RE_MAP_ICC = 631;
     constexpr uint32 RE_MAP_NAXX = 533;
+    constexpr uint32 RE_MAP_ONYXIA = 249, RE_NPC_ONYXIA = 10184;
     constexpr uint32 NPC_LOATHEB = 16011, SPELL_FUNGAL_CREEP = 29232;  // the spore's death buff: +50% crit
     constexpr uint32 RE_NPC_GLUTH = 15932, RE_NPC_ZOMBIE_CHOW = 16360;
     constexpr uint32 ICC_STATE_GUNSHIP = 2, ICC_STATE_VALITHRIA = 10;
@@ -188,6 +190,7 @@ namespace
         c.gunshipSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.GunshipSeconds", 50);
         c.valithriaSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.ValithriaSeconds", 20);
         c.yoggP1Seconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.YoggPhase1Seconds", 240);
+        c.onyxiaAirSeconds = sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.OnyxiaAirSeconds", 90);
         c.leviathanHealthPct =
             std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.LeviathanHealthPct", 0));
         c.leviathanSkipGauntlet = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.LeviathanSkipGauntlet", false);
@@ -308,6 +311,9 @@ namespace
         bool yoggNudged = false;
         uint32 yoggP1Ms = 0;
         bool yoggP1Nudged = false;
+        // Onyxia
+        uint32 onyxiaAirMs = 0;
+        bool onyxiaLanded = false;
         uint32 tick = 0;
     };
     std::mutex g_killLock;
@@ -606,7 +612,8 @@ public:
     void OnMapUpdate(Map* map, uint32 diff) override
     {
         if (!g_Re.enable || !map ||
-            (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR && map->GetId() != RE_MAP_NAXX))
+            (map->GetId() != RE_MAP_ICC && map->GetId() != RE_MAP_ULDUAR && map->GetId() != RE_MAP_NAXX &&
+             map->GetId() != RE_MAP_ONYXIA))
             return;
         // The hook also runs for the map's MapInstanced parent (instance id 0: MapInstanced::Update calls
         // Map::Update on itself). Map::ToInstanceMap() is a reinterpret_cast on IsDungeon(), so on the parent the
@@ -635,6 +642,34 @@ public:
         if (map->GetId() == RE_MAP_ULDUAR)
         {
             UlduarUpdate(map, inst, w, elapsed);
+            return;
+        }
+        // Onyxia's air phase (owner 2026-11-26): it ends only at 40% health and the 3.3 whelps respawn until then;
+        // bots answer every whelp that engages them, so the raid put 5.1M into whelps and 0.19M into Onyxia in 2 min.
+        // After OnyxiaAirSeconds airborne she is brought to 40% (her script lands her at the next Fireball point).
+        if (map->GetId() == RE_MAP_ONYXIA)
+        {
+            Player* p = AnyAlivePlayer(map);
+            Creature* ony = p ? p->FindNearestCreature(RE_NPC_ONYXIA, 300.0f) : nullptr;
+            if (!ony || !ony->IsInCombat())
+            {
+                w.onyxiaAirMs = 0;
+                w.onyxiaLanded = false;
+                return;
+            }
+            if (g_Re.onyxiaAirSeconds && !w.onyxiaLanded && ony->IsFlying() && ony->GetHealthPct() > 40.0f)
+            {
+                w.onyxiaAirMs += elapsed;
+                if (w.onyxiaAirMs >= g_Re.onyxiaAirSeconds * 1000)
+                {
+                    w.onyxiaLanded = true;
+                    uint32 const target = uint32(ony->CountPctFromMaxHealth(39));
+                    if (ony->GetHealth() > target)
+                        Unit::DealDamage(p, ony, ony->GetHealth() - target);
+                    LOG_INFO("module", "[RaidEase] Onyxia {}: air phase ended after {} s", map->GetInstanceId(),
+                             w.onyxiaAirMs / 1000);
+                }
+            }
             return;
         }
 
