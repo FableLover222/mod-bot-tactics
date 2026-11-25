@@ -442,6 +442,23 @@ namespace BrainImpl
     // disc.trained bit 1: no damage, no enemy dispel while a melee trains us
     bool DiscTrainedHold(Ctx& c) { return DiscTrainedBit(c, 1u) && DiscTrainedBy(c) != nullptr; }
 
+    // disc.trained bit 8: no Dispel Magic on a unit carrying Unstable Affliction (30108 and ranks; wowhead.com/wotlk/
+    // spell=47843: a dispel silences the dispeller 5 s and deals damage). Dispel Magic takes a random magic debuff:
+    // bench hs3 vs Aff + UH + RSham, 4.4-5.1 self dispels per match, 1.2-1.3 UA silences per match on our Disc - every
+    // one of them at her own self dispel. An ally's hard CC (not a root / snare alone) is still worth it.
+    bool DiscUaBlocksDispel(Ctx& c, Unit* u)
+    {
+        if (!DiscTrainedBit(c, 8u))
+            return false;
+        bool ua = false;
+        for (auto const& kv : u->GetAppliedAuras())
+            if (!kv.second->IsPositive() && sSpellMgr->GetFirstSpellInChain(kv.second->GetBase()->GetId()) == 30108)
+                ua = true;
+        if (!ua)
+            return false;
+        return u == c.bot || OnlyRootOrSnare(u);
+    }
+
     // disc.guard bit 8: a damage cast of ours (Smite, Holy Fire, Mind Blast, Mana Burn) is in progress and the partner
     // was just hard-CC'd with an enemy DPS on it: stop it when we have an answer (a shield, or a heal below 85%) and
     // the mana for it. A cast at a target below 25% is finished (the kill).
@@ -703,7 +720,7 @@ namespace BrainImpl
             // TX_ALLDISPEL: hard CC (Polymorph, Fear, HoJ, Freeze, roots on a melee) off ANY ally, not only the first one
             if ((tb & TX_ALLDISPEL) && lh > 25.0f)
                 for (Player* a : c.allies)
-                    if (a != bot && reach(a) && DispelUseful(a, true) && PartnerDispelWorth(c, a) &&
+                    if (a != bot && reach(a) && !DiscUaBlocksDispel(c, a) && DispelUseful(a, true) && PartnerDispelWorth(c, a) &&
                         Cast(c, a, P_DISPEL, "dispel ally cc"))
                         return true;
             // TX_PRESHIELD: shield the ally the enemies are hitting (most attackers first) whenever Weakened Soul allows
@@ -859,11 +876,11 @@ namespace BrainImpl
             onMe->getClass() == CLASS_WARRIOR && Cast(c, bot, P_FEARWARD, "fear ward self"))
             return true;
         // friendly dispel of hard CC on the partner (HoJ, Repentance, Polymorph, Fear, root)
-        if (partner && Hp(low) > 25.0f && DispelUseful(partner, true) && PartnerDispelWorth(c, partner) &&
+        if (partner && Hp(low) > 25.0f && !DiscUaBlocksDispel(c, partner) && DispelUseful(partner, true) && PartnerDispelWorth(c, partner) &&
             Cast(c, partner, P_DISPEL, "dispel partner cc"))
             return true;
         // (rogue-priest fix: a root alone only with a melee in reach - Disc vs Frost mage: 3.4 root self dispels per duel at 22 yd)
-        if (!Controlled(bot) && DispelUseful(bot, true) &&
+        if (!Controlled(bot) && !DiscUaBlocksDispel(c, bot) && DispelUseful(bot, true) &&
             (!OnlyRootOrSnare(bot) || MeleeOn(c, bot, 10.0f)) && Cast(c, bot, P_DISPEL, "dispel self"))
             return true;
         // v122: enemy DoTs on us. Dispel Magic takes 2 magic DoTs (SW:Pain, Vampiric Touch, Corruption, Immolate ...; never
@@ -896,7 +913,7 @@ namespace BrainImpl
             // rogue-priest fix: one small DoT (a mage's Frostfire Bolt) is not worth a GCD + 14% base mana unless we are low
             if (needDots == 1u && !dotClass && Hp(bot) >= Pm(c, PRM_DISC_DISPEL_LONEDOT_HP))
                 needDots = 2u;
-            if (magicDots >= needDots && Cast(c, bot, P_DISPEL, "dispel dots self"))
+            if (magicDots >= needDots && !DiscUaBlocksDispel(c, bot) && Cast(c, bot, P_DISPEL, "dispel dots self"))
                 return true;
             if (disease && !bot->HasAura(552) && Hp(bot) < Pm(c, PRM_DISC_DISEASE_HP) && Cast(c, bot, 552, "abolish disease self"))
                 return true;
