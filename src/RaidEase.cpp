@@ -67,6 +67,7 @@ namespace
         std::unordered_set<uint32> blockAny;       // blocked from any caster
         std::unordered_set<uint32> scaleAlways;
         std::unordered_map<uint32, DieAt> dieAt;
+        std::unordered_map<uint32, uint32> tankMeleePct;  // BossTankMeleePct: boss entry -> % of its melee on tanks
         bool thaddiusPair = false;
         uint32 gunshipSeconds = 0;
         uint32 valithriaSeconds = 0;
@@ -190,6 +191,18 @@ namespace
         c.leviathanHealthPct =
             std::min<uint32>(100, sConfigMgr->GetOption<uint32>("BotTactics.RaidEase.LeviathanHealthPct", 0));
         c.leviathanSkipGauntlet = sConfigMgr->GetOption<bool>("BotTactics.RaidEase.LeviathanSkipGauntlet", false);
+        // BossTankMeleePct = "entry:pct,..." (owner 2026-11-25 Algalon 25: the bot tank died 54 s into the pull with
+        // 250k heals on it, 14k average swings, up to 47k; then Algalon walked through the raid)
+        for (std::string const& s : Split(sConfigMgr->GetOption<std::string>("BotTactics.RaidEase.BossTankMeleePct", "")))
+        {
+            size_t colon = s.find(':');
+            if (colon == std::string::npos)
+                continue;
+            uint32 entry = uint32(std::strtoul(s.substr(0, colon).c_str(), nullptr, 10));
+            uint32 pct = std::min<uint32>(100, uint32(std::strtoul(s.substr(colon + 1).c_str(), nullptr, 10)));
+            if (entry && pct)
+                c.tankMeleePct[entry] = pct;
+        }
         g_Re = std::move(c);
         g_diffOnce = new std::once_flag();  // recompute the variants for the new list (old flag leaked on purpose)
         LOG_INFO("server.loading", "[RaidEase] Enable={} SpellDamagePct={} TrashHitCapPct={} MeleeNonTankPct={} BlockKillers={} blockIds={} blockNames={} "
@@ -341,6 +354,13 @@ public:
             Player* p = target->ToPlayer();
             if (!p || !PlayerbotAI::IsTank(p, true))
                 damage = std::max<uint32>(1, damage * g_Re.meleeNonTankPct / 100);
+        }
+        if (!g_Re.tankMeleePct.empty() && attacker && attacker->IsCreature())
+        {
+            auto it = g_Re.tankMeleePct.find(attacker->GetEntry());
+            Player* p = target->ToPlayer();
+            if (it != g_Re.tankMeleePct.end() && p && PlayerbotAI::IsTank(p, true))
+                damage = std::max<uint32>(1, damage * it->second / 100);
         }
         if (IsRaidTrash(attacker))
             CapHit(target, damage);
