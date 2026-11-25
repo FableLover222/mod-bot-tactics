@@ -582,6 +582,63 @@ namespace BrainImpl
         return nullptr;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // mage.vs_healer (HEALER_SURVIVAL_R1.md). Owner 3v3 parena_20261126_013336 (rogue + Disc + Frost vs Arms + UH + HPal):
+    // from 69 s our Frost mage (Blue) was alone with the Holy paladin for 174 s and never killed it. The paladin stood
+    // 3.5 yd from the mage on average: 4 Hammer of Justice, 8 Judgement of Wisdom (mana back on its hits), 3 Divine
+    // Plea; its mana went 61% -> 84%, ours 70% -> 11% before the one Evocation. The mage cast 0 Polymorph (the duel rule
+    // "never against a healer"), stole only while above 50% mana (1 steal after 128 s), and its one Deep Freeze at 64%
+    // was trinketed at once. Retail 3.3.5: sheep -> Evocation / drink, keep out of HoJ range (10 yd), steal Divine Plea
+    // (wowhead.com/wotlk/spell=54428: 25% mana over 15 s) and Sacred Shield, burst into the trinket-less healer.
+    enum : uint32
+    {
+        MVH_RANGE = 1,   // step out of its 10 yd while it is slowed / rooted
+        MVH_EVO = 2,     // Polymorph it, then Evocation, below mage.vsh_mana
+        MVH_DFHOLD = 4,  // Deep Freeze only below mage.vsh_df_hp or with its trinket down
+        MVH_STEAL = 8,   // Spellsteal its Divine Plea / Sacred Shield / Hands at any mana
+    };
+
+    // the last enemy is a healer (arena endgame or a duel), or nullptr
+    Player* MageLoneHealer(Ctx& c, uint32 bit)
+    {
+        if (!(uint32(Pm(c, PRM_MAGE_VS_HEALER)) & bit) || c.enemies.size() != 1)
+            return nullptr;
+        Player* e = c.enemies[0];
+        return (e && e->IsAlive() && IsHealerP(e)) ? e : nullptr;
+    }
+
+    // MVH_STEAL: a buff of the healer worth a Spellsteal (20% of base mana, about 4% of our bar) at any mana
+    bool MageHealerStealWorth(Unit* e)
+    {
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            if (!kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel != DISPEL_MAGIC || (si->AttributesEx4 & SPELL_ATTR4_CANNOT_BE_STOLEN))
+                continue;
+            if (kv.second->GetBase()->GetDuration() < 3000 && kv.second->GetBase()->GetDuration() >= 0)
+                continue;
+            switch (sSpellMgr->GetFirstSpellInChain(si->Id))
+            {
+                case 54428:  // Divine Plea
+                case 53601:  // Sacred Shield
+                case 1044:   // Hand of Freedom
+                case 1022:   // Hand of Protection
+                case 29166:  // Innervate
+                case 10060:  // Power Infusion
+                case 974:    // Earth Shield
+                case 16188:  // Nature's Swiftness (shaman)
+                case 17116:  // Nature's Swiftness (druid)
+                case 31842:  // Divine Illumination
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
     struct MageFlavor
     {
         uint32 mainSchool;   // the school we deal damage with (a kick there costs us)
@@ -1078,6 +1135,28 @@ namespace BrainImpl
                     return true;
             }
 
+        // mage.vs_healer MVH_RANGE: the last enemy is a healer next to us (Hammer of Justice / Judgement reach 10 yd) and our
+        // slow / root holds it: open the gap to ~16 yd before the next cast
+        if (Player* lh = MageLoneHealer(c, MVH_RANGE))
+        {
+            float d = Dist(bot, lh);
+            float x, y, z;
+            if (d < 10.5f && !Casting(bot) && !Rooted(bot) && !Controlled(bot) && !Controlled(lh) && !InBreakableCc(lh) &&
+                Slowed(lh) && AwayPoint(c, lh, 16.0f - d, nullptr, x, y, z))
+            {
+                MoveTo(c, x, y, z, "kite (last enemy healer)");
+                return true;
+            }
+        }
+        // mage.vs_healer MVH_STEAL: Divine Plea / Sacred Shield / Hands off the last enemy healer at any mana
+        if (Player* lh = MageLoneHealer(c, MVH_STEAL))
+            if (mana > 8.0f && c.now - m.stealMs > 2500 && Dist(bot, lh) < 30.0f && Los(bot, lh) && !InBreakableCc(lh) &&
+                MageHealerStealWorth(lh) && Cast(c, lh, M_STEAL, "spellsteal (last enemy healer)"))
+            {
+                m.stealMs = c.now;
+                return true;
+            }
+
         // Mirror Image: pressed (two on us, or low with an attacker) - the images pull targets / damage
         if (attacked && (attackers >= 2 || hp < 55.0f) && Cast(c, bot, M_MIRROR, "mirror image"))
             return true;
@@ -1140,10 +1219,14 @@ namespace BrainImpl
                 // (Polymorph heals its target: never on a low one - v5 healed a 5% warrior to full and timed out)
                 bool oom = !IsHealerP(e) && Hp(e) > 60.0f && mana < 25.0f && Rank(c, M_EVOC) && !OnCd(bot, Rank(c, M_EVOC));
                 bool reset = !IsHealerP(e) && hp < 40.0f && Hp(e) > 70.0f && OnCd(bot, nova);
-                if ((oom || reset) && (Dist(bot, e) > 8.0f || Controlled(e) || Rooted(e)))
+                // mage.vs_healer MVH_EVO: the last enemy is a healer and we run dry - the sheep is the Evocation window
+                // (a healer tops up anyway; the duel rule above was against Polymorph as a mere delay)
+                bool healerEvo = MageLoneHealer(c, MVH_EVO) == e && mana < Pm(c, PRM_MAGE_VSH_MANA) && Rank(c, M_EVOC) &&
+                                 !OnCd(bot, Rank(c, M_EVOC));
+                if ((oom || reset || healerEvo) && (Dist(bot, e) > 8.0f || Controlled(e) || Rooted(e)))
                 {
                     polyT = e;
-                    why = oom ? "polymorph (evocation)" : "polymorph (reset)";
+                    why = healerEvo ? "polymorph (evocation, last healer)" : (oom ? "polymorph (evocation)" : "polymorph (reset)");
                 }
             }
             if (polyT && !InBreakableCc(polyT) && !Controlled(polyT) && !BtPvp::HasDamageOverTime(polyT) &&
@@ -1193,7 +1276,10 @@ namespace BrainImpl
         // Evocation: low mana (glyphed: also health) while nothing can reach / interrupt us for a while
         uint32 evoc = Rank(c, M_EVOC);
         // (not while something shoots at us: casters43 world vs MM hunter channelled Evocation 29x per 32 rounds under fire, 1-31)
-        if (evoc && (mana < 22.0f || (hp < 40.0f && mana < 60.0f)) && (attackers == 0 || mana < 8.0f) && !OnCd(bot, evoc) && MeleeEta(c) > 4.0f &&
+        // (mage.vs_healer MVH_EVO: also below mage.vsh_mana while the last enemy healer sits in our sheep)
+        Player* const evoSheep = MageLoneHealer(c, MVH_EVO);
+        bool const evoWin = evoSheep && InBreakableCc(evoSheep) && mana < Pm(c, PRM_MAGE_VSH_MANA);
+        if (evoc && (mana < 22.0f || (hp < 40.0f && mana < 60.0f) || evoWin) && (attackers == 0 || mana < 8.0f) && !OnCd(bot, evoc) && MeleeEta(c) > 4.0f &&
             !InterruptThreat(c, 4000) && Cast(c, bot, M_EVOC, "evocation"))
         {
             m.evocMs = c.now;
@@ -1426,8 +1512,13 @@ namespace BrainImpl
         // (mage.team_cc bit 2: kept for the free enemy healer while the damage target is above 40%, the stun would land
         // on that healer and the elemental is there to Freeze it)
         Player* const ccHealer = (uint32(Pm(c, PRM_MAGE_TEAM_CC)) & 2) ? MageCcHealer(c, t) : nullptr;
-        bool const dfHeld = ccHealer && th >= 40.0f && BtPvp::DrAllows(ccHealer, Rank(c, M_DEEPFREEZE)) &&
-                            WaterElemental(bot, true) != nullptr;
+        bool dfHeld = ccHealer && th >= 40.0f && BtPvp::DrAllows(ccHealer, Rank(c, M_DEEPFREEZE)) &&
+                      WaterElemental(bot, true) != nullptr;
+        // mage.vs_healer MVH_DFHOLD: the last enemy healer breaks the stun with its trinket at once (owner replay: Deep Freeze
+        // at 64%, trinket 0.1 s later) - keep it for a kill window, or for after the trinket
+        if (Player* lh = MageLoneHealer(c, MVH_DFHOLD))
+            if (lh == t && th >= Pm(c, PRM_MAGE_VSH_DF_HP) && EnemyTrinketUp(lh))
+                dfHeld = true;
         if (!dfHeld && frozen && BtPvp::DrAllows(t, Rank(c, M_DEEPFREEZE)) && Cast(c, t, M_DEEPFREEZE, "deep freeze (shatter)"))
             return true;
         // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
