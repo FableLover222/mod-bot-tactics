@@ -36,6 +36,14 @@
  *                 casts before mg.fake_min_ms of them had passed reacts faster than any fake stops - against it the
  *                 REAL / FAKE weights keep only mg.fast_keep % (the rest goes to HOLD). The old AI kicks ~100 ms after the
  *                 cast start: a 300-700 ms fake was simply kicked (mage 4.25 kicks taken per match on vs 0.5 off).
+ *   bit 32        human kicker (MINDGAMES_R1.md section 3): bots only kicked a cast that was still running and, with the old
+ *                 AI, ~100 ms into it, so no fake could ever bait one. With bit 32 an EARLY kick waits mg.hreact_min_ms ..
+ *                 mg.hreact_max_ms (250-550) from the cast start instead of mg.react_*, and a kick that was already "on its
+ *                 way" goes out anyway: the watched cast stopped on its own (a fake) and our EARLY kick was due within
+ *                 mg.commit_min_ms .. mg.commit_max_ms (150-250, rolled per cast) of the stop - the kick is spent on a
+ *                 caster that no longer casts (cooldown, no lockout), as a human's would. LATE kicks never commit (late
+ *                 beats fakes). Without bit 4 every kick is EARLY with the human reaction (no save / skip / late roll).
+ *                 Pet Spell Lock and Strangulate (2 min) never commit.
  *   bit 128       log every roll and a per-fight summary to Server.log ("[MG] ...") - bench only.
  *
  * 3.3.5 retail numbers behind the timing (wowhead.com/wotlk/spell=<id>, warcraft.wiki.gg "Interrupt"):
@@ -57,7 +65,7 @@
 
 namespace BrainImpl
 {
-    enum : uint32 { MG_HEAL = 1, MG_DPS = 2, MG_KICK = 4, MG_FAKEAWARE = 8, MG_KICKREAD = 16, MG_LOG = 128 };
+    enum : uint32 { MG_HEAL = 1, MG_DPS = 2, MG_KICK = 4, MG_FAKEAWARE = 8, MG_KICKREAD = 16, MG_COMMIT = 32, MG_LOG = 128 };
     enum : uint8 { MGR_NONE = 0, MGR_REAL = 1, MGR_FAKE = 2, MGR_HOLD = 3 };
     enum : uint8 { MGK_NONE = 0, MGK_EARLY = 1, MGK_LATE = 2, MGK_SAVE = 3, MGK_SKIP = 4 };
 
@@ -73,6 +81,7 @@ namespace BrainImpl
         uint8 dec = MGK_NONE; // our kick decision for the watched cast
         uint32 kickAtMs = 0;  // EARLY: not before
         int32 lateLeft = 0;   // LATE: when this much of the cast is left
+        uint32 commitMs = 0;  // bit 32: an EARLY kick due this soon after the cast stopped still goes out
     };
 
     struct MgState
@@ -97,7 +106,7 @@ namespace BrainImpl
         std::unordered_map<uint64, MgEnemy> en;
         // per-fight counters (bit 128 summary)
         uint32 nReal = 0, nFake = 0, nHold = 0, nFakeStop = 0, nFakeThrough = 0;
-        uint32 nFastKick = 0;
+        uint32 nFastKick = 0, nCommit = 0;
         uint32 nEarly = 0, nLate = 0, nSave = 0, nSkip = 0, nSaveKick = 0, nFakeSeen = 0;
     };
 
@@ -108,12 +117,12 @@ namespace BrainImpl
 
     void MgSummary(Player* bot, MgState const& m)
     {
-        if (!(m.nReal | m.nFake | m.nHold | m.nFastKick | m.nEarly | m.nLate | m.nSave | m.nSkip | m.nFakeSeen))
+        if (!(m.nReal | m.nFake | m.nHold | m.nFastKick | m.nCommit | m.nEarly | m.nLate | m.nSave | m.nSkip | m.nFakeSeen))
             return;
         LOG_INFO("module", "[MG] summary {} | cast real {} fake {} hold {} fakeStop {} fakeThrough {} | kick early {} late {} save {} "
-                 "skip {} saveKick {} | fakesSeen {} fastKicksTaken {}",
+                 "skip {} saveKick {} | fakesSeen {} fastKicksTaken {} committed {}",
                  bot->GetName(), m.nReal, m.nFake, m.nHold, m.nFakeStop, m.nFakeThrough, m.nEarly, m.nLate, m.nSave, m.nSkip,
-                 m.nSaveKick, m.nFakeSeen, m.nFastKick);
+                 m.nSaveKick, m.nFakeSeen, m.nFastKick, m.nCommit);
     }
 
     // per bot, reset with the fight (same rule as BotState: arena instance / coach key, or 5 s without a tick)
@@ -258,7 +267,7 @@ namespace BrainImpl
     bool MgKickGate(Ctx& c, Player* e, Spell* sp)
     {
         uint32 const mode = MgMode(c);
-        if (!(mode & MG_KICK) || !e || !sp)
+        if (!(mode & (MG_KICK | MG_COMMIT)) || !e || !sp)
             return true;
         SpellInfo const* esi = sp->GetSpellInfo();
         if (esi->IsChanneled())
@@ -281,13 +290,15 @@ namespace BrainImpl
             float const saveW = std::max(0.0f, Pm(c, PRM_MG_SAVE_W));
             float const skipW = std::max(0.0f, Pm(c, PRM_MG_SKIP_W));
             float pass = imp >= 3 ? 0.0f : imp == 2 ? (saveW + skipW) / 6.0f : imp == 1 ? (saveW + skipW) / 2.0f : saveW + skipW;
+            if (!(mode & MG_KICK))
+                pass = 0.0f;  // bit 32 alone: the human reaction only
             pass = std::min(pass, 95.0f);
             if (pass > 0.0f && frand(0.0f, 100.0f) < pass)
                 r.dec = frand(0.0f, saveW + skipW) < saveW ? MGK_SAVE : MGK_SKIP;
             else
             {
-                float lateP = Pm(c, PRM_MG_LATE_W);
-                if (mode & MG_FAKEAWARE)
+                float lateP = (mode & MG_KICK) ? Pm(c, PRM_MG_LATE_W) : 0.0f;
+                if ((mode & MG_FAKEAWARE) && (mode & MG_KICK))
                     lateP += Pm(c, PRM_MG_FAKE_LATE) * float(std::min<uint8>(r.fakes, 5));
                 lateP = std::min(lateP, 90.0f);
                 uint32 const lmin = uint32(Pm(c, PRM_MG_LATE_MIN_MS));
@@ -297,8 +308,12 @@ namespace BrainImpl
                 if (int32(sp->GetCastTime()) < r.lateLeft + 700)
                     lateP = 0.0f;
                 r.dec = frand(0.0f, 100.0f) < lateP ? MGK_LATE : MGK_EARLY;
-                uint32 const rmin = uint32(Pm(c, PRM_MG_REACT_MIN_MS));
-                r.kickAtMs = r.startMs + urand(rmin, std::max(rmin, uint32(Pm(c, PRM_MG_REACT_MAX_MS))));
+                bool const human = mode & MG_COMMIT;
+                uint32 const rmin = uint32(Pm(c, human ? PRM_MG_HREACT_MIN_MS : PRM_MG_REACT_MIN_MS));
+                uint32 const rmax = uint32(Pm(c, human ? PRM_MG_HREACT_MAX_MS : PRM_MG_REACT_MAX_MS));
+                r.kickAtMs = r.startMs + urand(rmin, std::max(rmin, rmax));
+                uint32 const cmin = uint32(Pm(c, PRM_MG_COMMIT_MIN_MS));
+                r.commitMs = human ? urand(cmin, std::max(cmin, uint32(Pm(c, PRM_MG_COMMIT_MAX_MS)))) : 0;
             }
             (r.dec == MGK_EARLY ? m.nEarly : r.dec == MGK_LATE ? m.nLate : r.dec == MGK_SAVE ? m.nSave : m.nSkip)++;
             if (mode & MG_LOG)
@@ -327,6 +342,30 @@ namespace BrainImpl
                 return false;
             default:
                 return true;
+        }
+    }
+
+    // bit 32: the EARLY kick that was on its way when e stopped its cast goes out anyway (a human's finger was already
+    // moving) - spent on a caster that no longer casts. Our own interrupt spells only (no pet Spell Lock), never the 2 min
+    // Strangulate, never while we cast ourselves.
+    void MgCommitKick(Ctx& c, Player* e, MgEnemy& r)
+    {
+        Player* bot = c.bot;
+        r.dec = MGK_NONE;
+        Spell* own = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+        if ((own && own->getState() != SPELL_STATE_DELAYED) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) || !e->IsAlive())
+            return;
+        for (uint32 id : INTERRUPTS)
+        {
+            if (id == 47476 || !bot->HasSpell(id) || bot->HasSpellCooldown(id))
+                continue;
+            if (bot->CastSpell(e, id, false) != SPELL_CAST_OK)
+                continue;
+            ++MgOf(c).nCommit;
+            Act(c, "mg: kick committed - baited by a fake cast");
+            if (MgMode(c) & MG_LOG)
+                LOG_INFO("module", "[MG] {} kick committed on {} (spell {}) - baited", bot->GetName(), e->GetName(), id);
+            return;
         }
     }
 
@@ -448,7 +487,7 @@ namespace BrainImpl
             }
         }
 
-        if (mode & (MG_KICK | MG_FAKEAWARE))
+        if (mode & (MG_KICK | MG_FAKEAWARE | MG_COMMIT))
         {
             for (Player* e : c.enemies)
             {
@@ -470,6 +509,10 @@ namespace BrainImpl
                         if (mode & MG_LOG)
                             LOG_INFO("module", "[MG] {} sees a fake cast of {} (spell {}, {} ms left), fakes {}", bot->GetName(),
                                      e->GetName(), r.spell, expLeft, uint32(r.fakes));
+                        // bit 32: our EARLY kick was on its way (due within the commit window of the stop): it goes out
+                        if ((mode & MG_COMMIT) && r.dec == MGK_EARLY && r.commitMs && r.kickAtMs + 100 >= c.now &&
+                            r.kickAtMs <= c.now - 50 + r.commitMs)
+                            MgCommitKick(c, e, r);
                     }
                     r.spell = 0;
                     r.dec = MGK_NONE;
