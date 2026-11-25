@@ -1239,7 +1239,10 @@ namespace BrainImpl
                     burstStun = true;
             }
             bool partnerFree = c.partner && c.partner != bot && c.partner->IsAlive() && !Controlled(c.partner);
-            if (opener && !finisher && !burstStun && on < 2 && !partnerLow && partnerFree && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_CHAIN_HP))
+            // (owner 3v3 2026-11-25 16:48: a Frost mage at 100% trinketed Cheap Shot at once with 2-3 of us targeting it -
+            // the hold also covers several attackers while we are healthy)
+            if (opener && !finisher && !burstStun && (on < 2 || Hp(bot) >= 80.0f) && !partnerLow && partnerFree &&
+                Hp(bot) >= Pm(c, PRM_CORE_TRINKET_CHAIN_HP))
             {
                 Act(c, "hold trinket (stun chain: finisher stun ready)");
                 return false;
