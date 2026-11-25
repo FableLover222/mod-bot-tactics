@@ -52,6 +52,10 @@ namespace BrainImpl
 
     bool FeralTricks(Ctx& c, Player* t, bool killWindow);
     bool FeralRotation(Ctx& c, Player* t, bool killWindow);
+    // feral.ctl (FeralCtl.h, arena control play)
+    bool FeralCtl(Ctx& c, Player* t);
+    bool FeralMaimHeld(Ctx& c, Player* t, bool killWindow);
+    bool FeralProcKept(Ctx& c);
 
     bool HasEvasion(Unit* u) { return u->HasAura(FD_EVASION1) || u->HasAura(FD_EVASION2); }
 
@@ -325,6 +329,8 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (bot->HasStealthAura())
             return FeralProwlPhase(c, t);
+        if (FeralCtl(c, t))
+            return true;
         if (FeralImmuneHeal(c))
             return true;
         // Cat Form whenever we are out of it (after a Predator's Swiftness heal, a fear, a reset)
@@ -424,7 +430,7 @@ namespace BrainImpl
                     if (e != t && IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) && BtPvp::DrAllows(e, FD_CYCLONE) &&
                         SwiftCast(c, e, FD_CYCLONE, "cyclone healer (swiftness)"))
                         return true;
-            if (t && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 8.0f && !Rooted(t) && !t->HasAura(A_HOF) &&
+            if (t && !FeralProcKept(c) && !bot->IsWithinMeleeRange(t) && Dist(bot, t) > 8.0f && !Rooted(t) && !t->HasAura(A_HOF) &&
                 BtPvp::DrAllows(t, FD_ROOTS) && SwiftCast(c, t, FD_ROOTS, "entangling roots (swiftness)"))
                 return true;
         }
@@ -485,7 +491,8 @@ namespace BrainImpl
         uint32 maim = Rank(c, FD_MAIM);
         bool maimUp = maim && !OnCd(bot, maim) && !PhysImmune(t) && BtPvp::DrAllows(t, maim);
         // stun lock: Maim as the opener stun runs out
-        if (maimUp && stun < 400 && !Controlled(t) && cp >= (killWindow ? 2 : 4) && Cast(c, t, FD_MAIM, "maim"))
+        if (maimUp && stun < 400 && !Controlled(t) && cp >= (killWindow ? 2 : 4) && !FeralMaimHeld(c, t, killWindow) &&
+            Cast(c, t, FD_MAIM, "maim"))
             return true;
         // a stunned rogue cannot dodge - Maim into Evasion at 2+ points; no filler into it from the front
         // (A/B vs Combat, 64 rounds: all fixes 26 wins, without this 21)
