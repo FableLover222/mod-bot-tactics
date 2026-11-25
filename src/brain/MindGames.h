@@ -69,6 +69,7 @@ namespace BrainImpl
         int32 left = 0;       // ... remaining then
         uint8 fakes = 0;      // casts of this enemy that ended early on their own (fake casts / jukes)
         uint8 fastKicks = 0;  // bit 16: our casts this enemy kicked before a fake could have stopped them
+        uint32 kickSeenMs = 0; // bit 16: when its last interrupt at us went out (counted once)
         uint8 dec = MGK_NONE; // our kick decision for the watched cast
         uint32 kickAtMs = 0;  // EARLY: not before
         int32 lateLeft = 0;   // LATE: when this much of the cast is left
@@ -91,6 +92,7 @@ namespace BrainImpl
         uint32 oSpell = 0;     // bit 16: our last cast of >= 1 s (any, rolled or not), its start and last tick seen
         uint32 oStart = 0;
         uint32 oSeen = 0;
+        uint32 oChanSeen = 0;  // bit 16: last tick we were seen channeling (a kicked channel is no fast kick of a cast)
         // attacker side
         std::unordered_map<uint64, MgEnemy> en;
         // per-fight counters (bit 128 summary)
@@ -392,42 +394,49 @@ namespace BrainImpl
             bool const casting = cs && cs->getState() == SPELL_STATE_PREPARING && cs->GetCastTime() >= 1000;
             uint32 const id = casting ? cs->GetSpellInfo()->Id : 0;
             uint32 const st = casting ? MgCastStart(c, cs) : 0;
-            if (m.oSpell && !(casting && id == m.oSpell && MgAbsDiff(st, m.oStart) < 300))
+            // An enemy interrupt that went out since the last ticks at us (its target): a fast kick unless the cast we
+            // were last seen on had already run mg.fake_min_ms. The old AI kicks ~100 ms in, often inside one brain tick:
+            // our cast is then never seen at all (started after this tick ran, gone before the next one) - so the kick
+            // is read from the kicker's cooldown, not from our cast.
+            uint32 const fmin = uint32(Pm(c, PRM_MG_FAKE_MIN_MS));
+            for (Player* e : c.enemies)
             {
-                // our cast is gone: an enemy interrupt that went out in the last ~400 ms stopped it
-                uint32 const ran = m.oSeen - m.oStart;
-                if (c.now - m.oSeen < 400 && ran < uint32(Pm(c, PRM_MG_FAKE_MIN_MS)))
+                if (e->GetTarget() != bot->GetGUID())
+                    continue;
+                for (uint32 kid : INTERRUPTS)
                 {
-                    for (Player* e : c.enemies)
+                    if (!e->HasSpell(kid))
+                        continue;
+                    SpellInfo const* si = sSpellMgr->GetSpellInfo(kid);
+                    uint32 const cd = si ? std::max(si->RecoveryTime, si->CategoryRecoveryTime) : 0;
+                    uint32 const delay = e->GetSpellCooldownDelay(kid);
+                    if (!cd || !delay || delay + 400 < cd)
+                        continue;
+                    uint32 const kickAt = c.now - std::min(cd - delay, c.now);
+                    MgEnemy& r = m.en[e->GetGUID().GetRawValue()];
+                    if (r.kickSeenMs && MgAbsDiff(kickAt, r.kickSeenMs) < 1500)
+                        break;  // this kick is already counted
+                    r.kickSeenMs = kickAt;
+                    if (m.oChanSeen && c.now - m.oChanSeen < 500)
+                        break;  // it stopped a channel of ours (Penance, Mind Flay ...): not a cast read
+                    bool const seen = m.oSpell && c.now - m.oSeen < 500;
+                    uint32 const ran = seen ? m.oSeen - m.oStart : 0;
+                    if (ran < fmin)
                     {
-                        bool kicked = false;
-                        for (uint32 kid : INTERRUPTS)
-                        {
-                            if (!e->HasSpell(kid))
-                                continue;
-                            SpellInfo const* si = sSpellMgr->GetSpellInfo(kid);
-                            uint32 cd = si ? std::max(si->RecoveryTime, si->CategoryRecoveryTime) : 0;
-                            uint32 delay = e->GetSpellCooldownDelay(kid);
-                            if (cd && delay && delay + 400 >= cd)
-                            {
-                                kicked = true;
-                                break;
-                            }
-                        }
-                        if (!kicked)
-                            continue;
-                        MgEnemy& r = m.en[e->GetGUID().GetRawValue()];
                         if (r.fastKicks < 250)
                             ++r.fastKicks;
                         ++m.nFastKick;
                         if (mode & MG_LOG)
-                            LOG_INFO("module", "[MG] {} kicked fast by {} ({} ms into spell {}), fastKicks {}", bot->GetName(),
-                                     e->GetName(), ran, m.oSpell, uint32(r.fastKicks));
-                        break;
+                            LOG_INFO("module", "[MG] {} kicked fast by {} ({} ms into {}), fastKicks {}", bot->GetName(),
+                                     e->GetName(), ran, seen ? "a seen cast" : "an unseen cast", uint32(r.fastKicks));
                     }
+                    break;
                 }
-                m.oSpell = 0;
             }
+            if (bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+                m.oChanSeen = c.now;
+            if (m.oSpell && !(casting && id == m.oSpell && MgAbsDiff(st, m.oStart) < 300))
+                m.oSpell = 0;
             if (casting)
             {
                 if (!m.oSpell)
