@@ -30,7 +30,8 @@ namespace BrainImpl
         if (c.now < c.s->kickTradeUntil)
             return true;
         // a melee next to us whose interrupt is on cooldown cannot stop the cast: heal through it
-        return !InterruptThreat(c, castMs, true);  // v122: melee kicks only
+        // (mg.mode bit 1, MindGames.h: a ready kick rolls real / fake / hold)
+        return !MgThreat(c, InterruptThreat(c, castMs, true), castMs, true);  // v122: melee kicks only
     }
 
     // v124: an enemy with an offensive cooldown up (Recklessness, Death Wish, Bladestorm, Avenging Wrath, Adrenaline
@@ -216,7 +217,8 @@ namespace BrainImpl
             if (bot->getClass() == CLASS_SHAMAN && (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & 256u) &&
                 cs->GetSpellInfo()->GetSchoolMask() == SPELL_SCHOOL_MASK_FIRE)
                 bait = true;
-            if (!bait && left > 250 && c.now >= s.kickTradeUntil && InterruptThreat(c, uint32(left), true))
+            if (!bait && left > 250 && c.now >= s.kickTradeUntil &&
+                MgThreat(c, InterruptThreat(c, uint32(left), true), uint32(left), true))  // (mg.mode bit 1: rolled casts run)
             {
                 bot->InterruptSpell(CURRENT_GENERIC_SPELL);
                 Act(c, "cancel cast (interrupt threat)");

@@ -128,6 +128,8 @@ namespace BrainImpl
             if (IsHealerP(e) && c.enemies.size() == 1 && Hp(e) < 60.0f && Hp(c.bot) > 35.0f && !esi->IsPositive() &&
                 !BtPvp::IsCcSpell(esi) && sSpellMgr->GetFirstSpellInChain(esi->Id) != 8129 && HunterR1(c, HR_SILENCE))
                 continue;
+            if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
+                continue;
             for (uint32 id : k.interrupt)
                 if (id && Cast(c, e, id, what, true))
                     return true;

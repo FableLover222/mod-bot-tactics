@@ -642,6 +642,8 @@ namespace BrainImpl
                 if (!lock)
                     continue;
             }
+            if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
+                continue;
             for (uint32 id : k.interrupt)
                 if (id && CastM(c, e, id, lock ? "interrupt cast (lock)" : (IsHealerP(e) ? "interrupt heal" : "interrupt cast")))
                     return true;

@@ -659,6 +659,8 @@ namespace BrainImpl
                     continue;
                 if (pet->GetDistance(e) > 29.0f || !pet->IsWithinLOSInMap(e))
                     continue;
+                if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
+                    continue;
                 if (pet->CastSpell(e, lockId, false) == SPELL_CAST_OK)
                 {
                     lm.petMs = c.now;

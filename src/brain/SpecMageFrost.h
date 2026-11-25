@@ -213,7 +213,8 @@ namespace BrainImpl
     Player* KickThreat(Ctx& c, uint32 castMs)
     {
         Player* thr = InterruptThreat(c, castMs);
-        return thr && Dist(c.bot, thr) <= 10.0f && KickAffordable(thr) ? thr : nullptr;
+        thr = thr && Dist(c.bot, thr) <= 10.0f && KickAffordable(thr) ? thr : nullptr;
+        return MgThreat(c, thr, castMs, false);  // mg.mode bit 2 (MindGames.h): a ready kick rolls real / fake / hold
     }
 
     // set by a caster that stands and casts under a melee on purpose (warlock AF_TURRET): only a ready kick stops a cast
@@ -546,6 +547,8 @@ namespace BrainImpl
                 if (!heal && !BtPvp::IsCcSpell(esi))
                     continue;
             }
+            if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
+                continue;
             if (Cast(c, e, spell, what, true))
                 return true;
         }
