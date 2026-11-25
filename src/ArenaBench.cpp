@@ -331,6 +331,7 @@ namespace
         uint32 season = 1;
         uint32 seasonB = 0xFFFFFFFF;  // s152: side B gear season (seasonB=N token); default = season
         uint32 varUp[2] = {0, 0}, varDown[2] = {0, 0};  // s153: varA=U/D varB=U/D per-slot season variance (percent)
+        uint32 manaPct[2] = {100, 100};  // manaA=N / manaB=N: mana in percent at the gates (HEALER_SURVIVAL_R1: endgame start)
         int pvpMask = -1;
         std::string mapKey = "na";
         bool headerWritten = false;
@@ -1970,6 +1971,8 @@ namespace
                     }
                     ForEachSlot([&](int s, uint32 i) {
                         Player* p = Bot(L, s, i);
+                        if (g.manaPct[s] < 100 && p->getPowerType() == POWER_MANA)  // manaA= / manaB=
+                            p->SetPower(POWER_MANA, p->GetMaxPower(POWER_MANA) * g.manaPct[s] / 100);
                         uint8 cls = p->getClass();
                         if (cls == CLASS_HUNTER || cls == CLASS_WARLOCK || cls == CLASS_DEATH_KNIGHT)
                             LOG_INFO("module", "[Bench] arena{}: gates open, {} ({}) pet {}", Tag(L), p->GetName(),
@@ -2152,6 +2155,7 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     std::string mapKey;
     uint32 seasonB = 0xFFFFFFFF;  // s152
     uint32 varUp[2] = {0, 0}, varDown[2] = {0, 0};  // s153
+    uint32 manaPct[2] = {100, 100};  // manaA=N / manaB=N
     int teamBits[2] = {-1, -1};  // "team=<A>/<B>": arena team coordinator bits per side (brain/Team.h)
     std::string prmItems[2];     // "pA=<items>" / "pB=<items>" (alias paramsA= / paramsB=): brain params of that side only
     std::string mapDefault = sConfigMgr->GetOption<std::string>("BotTactics.Bench.ArenaMap", "na");
@@ -2185,6 +2189,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
             varUp[sd] = std::min(100, std::atoi(lower.substr(5, sl - 5).c_str()));
             varDown[sd] = std::min(100, std::atoi(lower.substr(sl + 1).c_str()));
         }
+        else if (!numeric && (lower.rfind("manaa=", 0) == 0 || lower.rfind("manab=", 0) == 0))
+            manaPct[lower[4] == 'b' ? 1 : 0] = std::min<uint32>(uint32(std::atoi(lower.substr(6).c_str())), 100);
         else if (!numeric && lower.rfind("seasonb=", 0) == 0)
             seasonB = std::min<uint32>(uint32(std::atoi(lower.substr(8).c_str())), 4);  // s152: side B gear season
         else if (!numeric && (lower.rfind("pa=", 0) == 0 || lower.rfind("pb=", 0) == 0 || lower.rfind("paramsa=", 0) == 0 ||
@@ -2297,6 +2303,8 @@ bool ArenaBench::HandleCommand(ChatHandler* handler, std::string const& args)
     g.matches = std::clamp<uint32>(nums[0], 1, 500);
     g.season = std::min<uint32>(nums[1], 4);
     g.seasonB = seasonB;
+    g.manaPct[0] = manaPct[0];
+    g.manaPct[1] = manaPct[1];
     for (int sd = 0; sd < 2; ++sd)
     {
         g.varUp[sd] = varUp[sd];
