@@ -590,6 +590,97 @@ namespace BrainImpl
         return HunterVm(c, HM_FLARE) && HmFlare(c);
     }
 
+    // hunter.melee (Params.h; all three hunter specs; 0 = the rules before; E:\WoW\build\HUNTER_MELEE_R1.md). Owner's
+    // live arenas vs his rogue (11-23..26) and bench4 baseline: with a melee in reach the hunter either ran at Crippling
+    // Poison speed with his back to it (HM_NORAPTOR: "an escape is left" although none of them could fire), or stood with
+    // auto attack on and swung little: the 120 deg swing arc (core PlayerUpdates.cpp HasInArc(2pi/3)) is narrower than
+    // the 144 deg MeleeOnTarget turns for, Raptor Strike was re-queued every tick (8 cancels a second), Mongoose Bite
+    // and Counterattack were never cast. Retail 3.3.5: no ranged dead zone since 2.3 (warcraft.wiki.gg "Dead zone"), the
+    // shots only fail inside melee range (core Spell::CheckRange: min range + GetMeleeRange), so a hunter in melee
+    // range has his melee kit or nothing.
+    //   HMM_FIGHT  a melee in reach that we cannot outrun (our run speed <= its own): fight it face to face, even while
+    //              HM_NORAPTOR still sees an escape - the peel block runs first every tick and fires the escape the
+    //              moment its own rule allows (Wing Clip -> Disengage, Master's Call when snared, Deterrence).
+    //   HMM_SWING  the swing itself: turn into the 120 deg arc, Raptor Strike only when none is queued, Mongoose Bite
+    //              (after a dodge), Counterattack (after a parry), Wing Clip kept up (the walk-out: a clipped melee is
+    //              slower than an unsnared hunter), Kill Command with the pet on it.
+    //   HMM_TRAP   Freezing Trap at our feet before Frost Trap (they share the cooldown) on the melee on us without our
+    //              team's damage over time on it; then stop the swing and step out.
+    //   HMM_FEIGN  Feign Death when low with Disengage and Deterrence down: the core stops every attack on us
+    //              (CombatStop -> RemoveAllAttackers); we stand up at once and step out.
+    enum : uint32 { HMM_FIGHT = 1, HMM_SWING = 2, HMM_TRAP = 4, HMM_FEIGN = 8 };
+    enum : uint32 { HMM_MONGOOSE = 1495, HMM_COUNTER = 19306, HMM_FEIGN_ID = 5384 };
+    inline bool HunterMm(Ctx& c, uint32 bit)
+    {
+        return c.bot->getClass() == CLASS_HUNTER && (uint32(Pm(c, PRM_HUNTER_MELEE)) & bit) != 0;
+    }
+
+    // HMM_TRAP: Freezing Trap at our feet on the melee on us (it walks into it; we step out)
+    bool HmmFreezeFeet(Ctx& c, Player* m)
+    {
+        Player* bot = c.bot;
+        uint32 const ft = Rank(c, HM_FTRAP);
+        if (!ft || !Ready(c, ft) || !m || Dist(bot, m) > 3.5f || InBreakableCc(m) || Controlled(m) || DamageImmune(m) ||
+            m->HasAura(A_BLADESTORM) || HmTeamDotOn(c, m) || !BtPvp::DrAllows(m, Rank(c, H_FREEZEARROW)) || Hp(m) < 25.0f)
+            return false;
+        if (!Cast(c, bot, HM_FTRAP, "freezing trap (feet, melee on us)"))
+            return false;
+        if (bot->GetVictim() == m)
+            bot->AttackStop();
+        if (Pet* pet = bot->GetPet())
+            if (pet->GetVictim() == m)
+                PetAttack(c, nullptr);
+        c.s->kiteUntil = c.now + 3000;
+        return true;
+    }
+
+    // HMM_FEIGN: drop the melee (low, the escapes spent)
+    bool HmmFeign(Ctx& c, Kit const& k, Player* m)
+    {
+        Player* bot = c.bot;
+        if (!m || Hp(bot) > 50.0f || Dist(bot, m) > 6.0f || Controlled(m))
+            return false;
+        if ((k.escape && !Rooted(bot) && Ready(c, Rank(c, k.escape))) || (k.immune && Ready(c, Rank(c, k.immune))) ||
+            (k.immune && bot->HasAura(Rank(c, k.immune))))
+            return false;
+        uint32 const fd = Rank(c, HMM_FEIGN_ID);
+        if (!fd || !Cast(c, bot, HMM_FEIGN_ID, "feign death (drop the melee)", true))
+            return false;
+        bot->RemoveAurasDueToSpell(fd);
+        c.s->kiteUntil = c.now + 2000;
+        return true;
+    }
+
+    // HMM_SWING: one tick of the melee fight on m - stand, face, swing; the melee kit on the GCD
+    void HmmSwing(Ctx& c, Kit const& k, Player* m, bool casting, char const* why)
+    {
+        Player* bot = c.bot;
+        if (MovingNow(bot) && c.s->moving)
+            StopMove(c);
+        MeleeOnTarget(c, m);
+        // the swing needs m in the 120 deg front arc unless it stands inside our boundary radius
+        if (!bot->IsWithinBoundaryRadius(m) && !bot->HasInArc(float(M_PI) * 0.55f, m))
+            Face(bot, m);
+        PetAttack(c, m);
+        if (casting)
+            return;
+        if (Pet* pet = bot->GetPet())
+            if (pet->IsAlive() && pet->GetDistance(m) < 8.0f)
+                Cast(c, bot, H_KILLCMD, "kill command (melee fight)");
+        if (Cast(c, m, HMM_MONGOOSE, "mongoose bite (melee fight)"))
+            return;
+        if (Rank(c, HMM_COUNTER) && Cast(c, m, HMM_COUNTER, "counterattack (melee fight)"))
+            return;
+        if (k.slowMelee && !SnareImmune(m) && !Rooted(m) && m->GetSpeedRate(MOVE_RUN) > 0.55f)
+        {
+            Aura* wc = m->GetAura(Rank(c, k.slowMelee), bot->GetGUID());
+            if ((!wc || wc->GetDuration() < 1500) && Cast(c, m, k.slowMelee, "wing clip (melee fight)"))
+                return;
+        }
+        if (k.meleeStrike && !bot->GetCurrentSpell(CURRENT_MELEE_SPELL))
+            Cast(c, m, k.meleeStrike, why);
+    }
+
     void RangedTick(Ctx& c, RangedSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -731,6 +822,9 @@ namespace BrainImpl
                 if (k.slowMelee && HunterR1(c, HR_WCLIP))
                     if (Aura* wc = onMe->GetAura(Rank(c, k.slowMelee), bot->GetGUID()))
                         clipOn = wc->GetDuration() > 2000;
+                // hunter.melee HMM_FEIGN: low, the escapes spent - drop the melee and step out
+                if (HunterMm(c, HMM_FEIGN) && HmmFeign(c, k, onMe))
+                    return;
                 if (k.slowMelee && d <= 5.0f && !slowed && !noSnare && !clipOn && Cast(c, onMe, k.slowMelee, "wing clip"))
                     return;
                 // (warlock.fable_variant WAF_STAND, Affliction: no kite, the curse is Curse of Agony - no Curse of Exhaustion here)
@@ -744,6 +838,9 @@ namespace BrainImpl
                 bool const lockNoExh = bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_R2)) & 8u) != 0 && !bot->duel &&
                                        c.enemies.size() >= 2 && c.healer && c.healer != bot;
                 if (k.slowRanged && !slowed && !noSnare && !affStand && !lockNoExh && d > 5.5f && Cast(c, onMe, k.slowRanged, "concussive shot self-peel"))
+                    return;
+                // hunter.melee HMM_TRAP: Freezing Trap at our feet first (shared cooldown with Frost Trap)
+                if (HunterMm(c, HMM_TRAP) && d <= 5.0f && HmmFreezeFeet(c, onMe))
                     return;
                 if (k.slowAoe && d <= 5.0f && !noSnare && Cast(c, bot, k.slowAoe, "frost trap"))
                     return;
@@ -827,6 +924,11 @@ namespace BrainImpl
                     tgt = tgt ? tgt : (InBreakableCc(onMe) ? nullptr : onMe);
                     break;
                 }
+                if (HunterMm(c, HMM_SWING) && !InBreakableCc(onMe))
+                {
+                    HmmSwing(c, k, onMe, casting, "raptor strike (rooted)");
+                    return;
+                }
                 MeleeOnTarget(c, onMe);
                 PetAttack(c, onMe);
                 if (k.meleeStrike && Cast(c, onMe, k.meleeStrike, "raptor strike (rooted)"))
@@ -869,10 +971,17 @@ namespace BrainImpl
                 // nothing and shows it our back (no dodge / parry, no shot: 57 kite moves and ~3 damage shots per rogue duel).
                 // Fight it face to face (auto attack, Raptor Strike) until a tool is back - the peel block above runs first
                 // every tick (Wing Clip, Scatter, Disengage, Master's Call).
-                if (run && HunterV2(c, HF_MELEE) && d <= 5.5f && !Rooted(onMe) && !Controlled(onMe) && !immuneUp && !PhysImmune(onMe) &&
-                    bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f &&
-                    !(HunterVm(c, HM_NORAPTOR) && HmEscapeLeft(c, k, onMe)))
+                // (hunter.melee HMM_FIGHT: also while HM_NORAPTOR sees an escape left - the peel block fires it when it can)
+                bool const hmmFight = HunterMm(c, HMM_FIGHT);
+                if (run && (HunterV2(c, HF_MELEE) || hmmFight) && d <= 5.5f && !Rooted(onMe) && !Controlled(onMe) && !immuneUp &&
+                    !PhysImmune(onMe) && !InBreakableCc(onMe) && bot->GetSpeedRate(MOVE_RUN) <= onMe->GetSpeedRate(MOVE_RUN) + 0.02f &&
+                    (hmmFight || !(HunterVm(c, HM_NORAPTOR) && HmEscapeLeft(c, k, onMe))) && !(hmmFight && c.now < s.kiteUntil))
                 {
+                    if (HunterMm(c, HMM_SWING))
+                    {
+                        HmmSwing(c, k, onMe, casting, "raptor strike (melee fight)");
+                        return;
+                    }
                     if (MovingNow(bot) && s.moving)
                         StopMove(c);
                     MeleeOnTarget(c, onMe);
@@ -910,6 +1019,11 @@ namespace BrainImpl
                         return;
                     }
                     // cornered: fight where we stand
+                    if (HunterMm(c, HMM_SWING) && !InBreakableCc(onMe) && d <= 5.5f)
+                    {
+                        HmmSwing(c, k, onMe, casting, "raptor strike (cornered)");
+                        return;
+                    }
                     MeleeOnTarget(c, onMe);
                     if (k.meleeStrike)
                         Cast(c, onMe, k.meleeStrike, "raptor strike (cornered)");

@@ -548,6 +548,9 @@ namespace FrImpl
                 frInt(o, "aa", 1);
         if (u->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
             frInt(o, "as", 1);
+        // hunter: main-hand swing timer while melee attacking (a jump up between samples = a swing; HUNTER_MELEE_R1.md)
+        if (u->getClass() == CLASS_HUNTER && u->HasUnitState(UNIT_STATE_MELEE_ATTACKING))
+            frInt(o, "at", u->getAttackTimer(BASE_ATTACK));
 
         // movement: flags + geometric direction relative to facing
         uint32 mf = u->GetUnitMovementFlags();
