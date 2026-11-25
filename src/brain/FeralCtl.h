@@ -11,11 +11,11 @@
  * to make the next Nature spell with a base cast time under 10 s instant (wowhead.com/wotlk/spell=69369).
  *
  * feral.ctl bits (arena with a partner only; default 0):
- *   1  proc Cyclone on the enemy healer in the kill window: our target below feral.ctl_hp, or below it + 20 with a stun
+ *   1  proc Cyclone on the enemy healer in the kill window: our target below feral.ctl_hp, or below it + 10 with a stun
  *      on it (not our Cyclone), our / a teammate's burst running, or Maim ready to follow (bit 8); at full Cyclone DR, the healer not in a CC already, not claimed by a
  *      teammate's CC, not hit by a teammate. Ahead of the swiftness Healing Touch unless we are below 35%.
  *   2  keep the proc for the CC: no swiftness Entangling Roots while an enemy healer is up and the proc has > 2.5 s
- *      left; a proc about to expire (< 2 s) goes on the healer with the target below feral.ctl_hp + 20, else a Healing Touch
+ *      left; a proc about to expire (< 2 s) goes on the healer with the target below feral.ctl_hp, else a Healing Touch
  *      below 85%.
  *   4  proc Cyclone on the peeler: an enemy damage dealer (not our target) on us while we press our target (below 80%
  *      or the enemy healer), or on our healer below feral.ctl_peel_hp. Same DR / CC / claim rules.
@@ -98,16 +98,17 @@ namespace BrainImpl
                c.bot->GetComboPoints(t) >= 3 && !Controlled(t) && !PhysImmune(t);
     }
 
-    // Our kill target is in a kill window. Low (below hpLine); or below hpLine + 20 with a stun on it (not our Cyclone),
+    // Our kill target is in a kill window. Low (below hpLine); or below hpLine + 10 with a stun on it (not our Cyclone),
     // a burst of ours running, or our Maim ready to follow (Cyclone the healer, then Maim). fc1 (stunned at any health)
     // Cycloned the healer with the target at >= 60% in 19 of 21 casts: 1 kill, 2-4 vs 5-2 for the base.
+    // fc2 (+ 20): 15 of 21 still at 60-80%, 2 kills, 3-5 vs 5-3 (Control.h: a healer CC at >= 60% converts ~never).
     char const* FeralKillWindow(Ctx& c, Player* t, float hpLine)
     {
         if (!t || DamageImmune(t) || TeamBigDefensive(c.bot, t))
             return nullptr;
         if (Hp(t) < hpLine)
             return "healer, kill target low";
-        if (Hp(t) >= hpLine + 20.0f)
+        if (Hp(t) >= hpLine + 10.0f)
             return nullptr;
         if (HardCcLeft(t) >= 1000 && !InBreakableCc(t) && !t->HasAura(FD_CYCLONE))
             return "healer, kill target stunned";
@@ -327,7 +328,7 @@ namespace BrainImpl
         // 2: a proc about to expire is not wasted
         if (proc && (bits & FC_PROC_KEEP) && procLeft > 0 && procLeft < 2000)
         {
-            if (h && Hp(t) < hpLine + 20.0f && Hp(bot) >= 35.0f && FeralProcCyclone(c, h, t, "fctl healer (proc expiring)"))
+            if (h && Hp(t) < hpLine && Hp(bot) >= 35.0f && FeralProcCyclone(c, h, t, "fctl healer (proc expiring)"))
                 return true;
             if (Hp(bot) < 85.0f && SwiftCast(c, bot, FD_HT, "fctl: healing touch (proc expiring)"))
                 return true;
