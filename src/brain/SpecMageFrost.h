@@ -782,7 +782,7 @@ namespace BrainImpl
             // healer has already gone out above when bit 2 wanted it)
             if (!((bits & 1u) && freezeUp && rootDr && pet->GetDistance(mel) < 29.0f && pet->IsWithinLOSInMap(mel)))
             {
-                if (Dist(bot, mel) <= 9.0f && Cast(c, mel, M_CONE, "cone of cold (peel)"))
+                if (Dist(bot, mel) <= 9.0f && Cast(c, mel, M_CONE, "cone of cold (peel ally)"))
                     return true;
                 if (Dist(bot, mel) > 9.0f && MageCastOk(c, CastMsOf(c, M_FROSTBOLT)) &&
                     Cast(c, mel, M_FROSTBOLT, "frostbolt (peel slow)"))

@@ -899,7 +899,7 @@ namespace BrainImpl
                         return;
                     // mage.peel bit 8 (Core.h HealerKitePoint): drag the melee toward our healer, in her sight
                     if (bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_PEEL)) & 8u) && c.healer && c.healer != bot &&
-                        HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z))
+                        HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z, Pm(c, PRM_MAGE_PEEL_KITE_MIN)))
                     {
                         MoveTo(c, x, y, z, "kite (to healer)");
                         return;

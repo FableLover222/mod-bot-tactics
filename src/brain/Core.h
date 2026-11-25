@@ -921,7 +921,9 @@ namespace BrainImpl
     // checks her sight. Candidates: 16 directions at `dist`; each must open the gap to the melee by 2 yd or more.
     // Cost: yards beyond 12 from her, +15 out of her sight, +25 beyond 35 yd (heal range 40), +6 on top of her (<4 yd),
     // +8 per other enemy melee within 6 yd of the point, minus 0.4 per yard of gap gained.
-    bool HealerKitePoint(Ctx& c, Unit* from, Unit* heal, float dist, float& ox, float& oy, float& oz)
+    // minH > 0 (mage.peel_kite_min, R1 bench: "toward her" got our Disc killed more - the melee followed us onto her):
+    // no pull to 12 yd; a band of minH..30 yd from her, in her sight.
+    bool HealerKitePoint(Ctx& c, Unit* from, Unit* heal, float dist, float& ox, float& oy, float& oz, float minH = 0.0f)
     {
         Player* bot = c.bot;
         float const d0 = Dist(bot, from);
@@ -939,13 +941,15 @@ namespace BrainImpl
             if (dm < d0 + 2.0f)
                 continue;
             float const dh = heal->GetDistance(x, y, z);
-            float cost = std::max(0.0f, dh - 12.0f) - 0.4f * (dm - d0);
+            float cost = -0.4f * (dm - d0);
+            if (minH <= 0.0f)
+                cost += std::max(0.0f, dh - 12.0f) + (dh < 4.0f ? 6.0f : 0.0f);
+            else  // mage.peel_kite_min: stay in her range and sight, but not closer than minH (the melee is not dragged onto her)
+                cost += std::max(0.0f, dh - 30.0f) + (dh < minH ? (minH - dh) * 1.5f : 0.0f);
             if (!LosFromPoint(heal, x, y, z))
                 cost += 15.0f;
             if (dh > 35.0f)
                 cost += 25.0f;
-            if (dh < 4.0f)
-                cost += 6.0f;
             for (Player* e : c.enemies)
                 if (e != from && IsMeleeP(e) && !Controlled(e) && e->GetDistance(x, y, z) < 6.0f)
                     cost += 8.0f;
