@@ -351,6 +351,97 @@ namespace BrainImpl
         return false;
     }
 
+    // ---- disc.trained (HEALER_SURVIVAL_R1.md) ----------------------------------------------------------------------
+    // Bench 2026-11-25/26 (main bench, live41 params, rogue:0 + Disc + Frost vs Aff + UH + RSham, 104 matches): our Disc
+    // died in 91% at 51 s on average, a DK on her 22 s per match. While trained she cast per minute 4.3 SW:Pain, 2.7
+    // Devouring Plague, 1.0 wand, 0.4 Holy Fire / Mind Blast (DiscOffense from DiscHeal: "trained but healthy"), 2.75
+    // PW:S on another ally, 0.16 Flash Heal on herself; Pain Suppression came at 0-39% in 40 of 48 casts. Vs Arms + UH +
+    // HPal: 5.4 offensive Dispel Magic per trained minute. The owner's live 3v3 vs Arms + UH + HPal: Pure died at 30 / 41 s
+    // in both losses. Here: a team fight (2+ allies), a free enemy melee within 6 yd hitting / targeting us.
+    Player* DiscTrainedBy(Ctx& c, int* n = nullptr)
+    {
+        if (n)
+            *n = 0;
+        if (!uint32(Pm(c, PRM_DISC_TRAINED)) || c.world || c.allies.size() < 2)
+            return nullptr;
+        Player* bot = c.bot;
+        Player* first = nullptr;
+        for (Player* e : c.enemies)
+            if (IsMeleeP(e) && !Controlled(e) && !InBreakableCc(e) && Dist(bot, e) <= 6.0f &&
+                (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
+            {
+                if (!first)
+                    first = e;
+                if (n)
+                    ++*n;
+            }
+        return first;
+    }
+
+    inline bool DiscTrainedBit(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_DISC_TRAINED)) & bit) != 0; }
+
+    // no enemy in our breakable CC (Polymorph, Blind, Sap, Repentance ...) within reach of our Scream
+    bool DiscScreamSafe(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if (InBreakableCc(e) && Dist(c.bot, e) <= 9.0f)
+                return false;
+        return true;
+    }
+
+    // Psychic Scream (8 yd) on enemy melee m: also through our team's DoTs (bench: a dotted DK stays feared 2.9 s on
+    // average, 104 Screams; the old rule waited for 40-55% HP)
+    bool DiscTrainedScream(Ctx& c, Player* m, char const* why)
+    {
+        Player* bot = c.bot;
+        uint32 sid = Rank(c, P_SCREAM);
+        if (!sid || !Ready(c, sid) || Dist(bot, m) > 7.5f || FearImmune(m) || DamageImmune(m) || !BtPvp::DrAllows(m, sid) ||
+            !DiscScreamSafe(c))
+            return false;
+        c.co->ccPending = m->GetGUID();
+        c.co->ccPendingMs = c.now;
+        return Cast(c, bot, P_SCREAM, why);
+    }
+
+    // disc.trained bits 1 / 2 / 4, from DiscEmergency. true = acted.
+    bool DiscTrainedStep(Ctx& c)
+    {
+        Player* bot = c.bot;
+        int n = 0;
+        Player* m = DiscTrainedBy(c, &n);
+        float const bh = Hp(bot);
+        if (m && DiscTrainedBit(c, 2u))
+        {
+            float psHp = Pm(c, PRM_DISC_TRAINED_PS_HP) + (n >= 2 ? 15.0f : 0.0f);
+            if (bh < psHp && !bot->HasAura(P_PAINSUP) && !DamageImmune(bot) &&
+                Cast(c, bot, P_PAINSUP, "trained: pain suppression self"))
+                return true;
+            if (bh < Pm(c, PRM_DISC_TRAINED_SCREAM_HP) && DiscTrainedScream(c, m, "trained: psychic scream (melee on us)"))
+                return true;
+            if (bh < Pm(c, PRM_DISC_TRAINED_DP_HP) && Cast(c, bot, P_DESPERATE, "trained: desperate prayer"))
+                return true;
+        }
+        if (m && DiscTrainedBit(c, 1u) && !bot->HasAura(P_WEAKSOUL) && !bot->HasAura(Rank(c, P_SHIELD)) &&
+            Cast(c, bot, P_SHIELD, "trained: pw:shield self"))
+            return true;
+        // bit 4: a free enemy melee on a teammate below 70% within our Scream reach (TX_PEEL wants it below 60% and
+        // without DoTs on the melee)
+        if (DiscTrainedBit(c, 4u) && c.allies.size() >= 2 && !c.world)
+            for (Player* e : c.enemies)
+            {
+                Unit* v = e->GetVictim();
+                if (!v || v == bot || !IsMeleeP(e) || Controlled(e) || InBreakableCc(e) || v->GetTypeId() != TYPEID_PLAYER ||
+                    Hp(v) >= 70.0f || std::find(c.allies.begin(), c.allies.end(), v) == c.allies.end())
+                    continue;
+                if (DiscTrainedScream(c, e, "trained: psychic scream (melee on ally)"))
+                    return true;
+            }
+        return false;
+    }
+
+    // disc.trained bit 1: no damage, no enemy dispel while a melee trains us
+    bool DiscTrainedHold(Ctx& c) { return DiscTrainedBit(c, 1u) && DiscTrainedBy(c) != nullptr; }
+
     // disc.guard bit 8: a damage cast of ours (Smite, Holy Fire, Mind Blast, Mana Burn) is in progress and the partner
     // was just hard-CC'd with an enemy DPS on it: stop it when we have an answer (a shield, or a heal below 85%) and
     // the mana for it. A cast at a target below 25% is finished (the kill).
@@ -567,6 +658,8 @@ namespace BrainImpl
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
+            return true;
+        if (DiscTrainedStep(c))  // disc.trained (HEALER_SURVIVAL_R1)
             return true;
         // disc.focus (Disc R3): we are the melee's target. Replay parena_20261119_154937 (Disc vs Assassination rogue):
         // 3 free GCDs in 11 s (PW:S after the trinket, Pain Suppression at 5%, Desperate Prayer), no Psychic Scream.
@@ -1034,8 +1127,18 @@ namespace BrainImpl
             return true;
         // v114b: trained but healthy: offense on the melee (matrix: Disc vs Sub rogue, 6 of 16 rounds over 120 s - the
         // priest sat at full HP topping itself up while the rogue never dropped below 55%)
-        if (onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && DiscOffense(c, onMe, true))
+        // (disc.trained bit 1: not in a team fight - every GCD there goes to staying alive)
+        bool const trainedHold = DiscTrainedHold(c);
+        if (!trainedHold && onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && DiscOffense(c, onMe, true))
             return true;
+        // disc.trained bit 1: instants on ourselves first (a cast is a kick target under the melee)
+        if (trainedHold)
+        {
+            if (Hp(bot) < 97.0f && !bot->HasAura(Rank(c, P_RENEW), bot->GetGUID()) && Cast(c, bot, P_RENEW, "trained: renew self"))
+                return true;
+            if (!pomUp && !stealer && Cast(c, bot, P_POM, "trained: prayer of mending self"))
+                return true;
+        }
         // trained and nothing else to press: no empty GCD - top ourselves up, else hit the melee with Mind Blast
         if (onMe && CastSafe(c, 2000))
         {
@@ -1043,7 +1146,7 @@ namespace BrainImpl
                 return true;
             if (Hp(bot) < 92.0f && Cast(c, bot, P_FLASH, "flash heal self (trained)"))
                 return true;
-            if (!InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
+            if (!trainedHold && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
                 return true;
         }
         return false;
@@ -1057,11 +1160,12 @@ namespace BrainImpl
         if (DiscOomDuel(c))  // disc.oom_duel: only the Shadowfiend (it returns mana)
             return mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && !SpellImmune(c, dt) &&
                    Cast(c, dt, P_FIEND, "oom duel: shadowfiend");
+        bool const trainedHold = DiscTrainedHold(c);  // disc.trained bit 1: no enemy dispel under a melee
         for (Player* e : c.enemies)
-            if (EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
+            if (!trainedHold && EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
         // disc.team_dispel: heal buffs off the kill target while a teammate is on it (team above 60%, mana above the floor)
-        if (Pm(c, PRM_DISC_TEAM_DISPEL) > 0.5f && !c.world && !bot->duel && c.allies.size() > 1 && dt && !IsHealerP(dt) && lh >= 60.0f &&
+        if (!trainedHold && Pm(c, PRM_DISC_TEAM_DISPEL) > 0.5f && !c.world && !bot->duel && c.allies.size() > 1 && dt && !IsHealerP(dt) && lh >= 60.0f &&
             mana > Pm(c, PRM_DISC_TEAM_DISPEL_MANA) && c.now - c.s->lastTeamDispelMs > uint32(Pm(c, PRM_DISC_TEAM_DISPEL_GAP_MS)) &&
             !InBreakableCc(dt) && !SpellImmune(c, dt) && Dist(bot, dt) < 30.0f && Los(bot, dt))
         {
@@ -1096,6 +1200,8 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         if (DiscOomDuel(c))  // disc.oom_duel: DiscHeal / DiscOomStep spend the trickle, the wand fills in
+            return false;
+        if (DiscTrainedHold(c))  // disc.trained bit 1
             return false;
         bool const floorHold = DiscFloorHold(c, dt);  // disc.mana_floor
         bool lastOne = c.enemies.size() == 1 && !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));
