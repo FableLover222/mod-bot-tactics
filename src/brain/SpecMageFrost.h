@@ -607,8 +607,10 @@ namespace BrainImpl
         return (e && e->IsAlive() && IsHealerP(e)) ? e : nullptr;
     }
 
-    // MVH_STEAL: a buff of the healer worth a Spellsteal (20% of base mana, about 4% of our bar) at any mana
-    bool MageHealerStealWorth(Unit* e)
+    // MVH_STEAL: a buff of the healer worth a Spellsteal (20% of base mana, about 4% of our bar) at any mana: its mana /
+    // throughput buffs always; Sacred Shield and the Hands only in a kill window (bench hs1, 1v1 arena: stealing every
+    // Sacred Shield / Hand of Freedom at a 2.5 s gap made 19-29 steals per match, 100 -> 61% mana in 25 s)
+    bool MageHealerStealWorth(Unit* e, bool killWin)
     {
         for (auto const& kv : e->GetAppliedAuras())
         {
@@ -622,16 +624,19 @@ namespace BrainImpl
             switch (sSpellMgr->GetFirstSpellInChain(si->Id))
             {
                 case 54428:  // Divine Plea
+                case 29166:  // Innervate
+                case 10060:  // Power Infusion
+                case 31842:  // Divine Illumination
+                case 16188:  // Nature's Swiftness (shaman)
+                case 17116:  // Nature's Swiftness (druid)
+                    return true;
                 case 53601:  // Sacred Shield
                 case 1044:   // Hand of Freedom
                 case 1022:   // Hand of Protection
-                case 29166:  // Innervate
-                case 10060:  // Power Infusion
                 case 974:    // Earth Shield
-                case 16188:  // Nature's Swiftness (shaman)
-                case 17116:  // Nature's Swiftness (druid)
-                case 31842:  // Divine Illumination
-                    return true;
+                    if (killWin)
+                        return true;
+                    break;
                 default:
                     break;
             }
@@ -1150,8 +1155,8 @@ namespace BrainImpl
         }
         // mage.vs_healer MVH_STEAL: Divine Plea / Sacred Shield / Hands off the last enemy healer at any mana
         if (Player* lh = MageLoneHealer(c, MVH_STEAL))
-            if (mana > 8.0f && c.now - m.stealMs > 2500 && Dist(bot, lh) < 30.0f && Los(bot, lh) && !InBreakableCc(lh) &&
-                MageHealerStealWorth(lh) && Cast(c, lh, M_STEAL, "spellsteal (last enemy healer)"))
+            if (mana > 8.0f && c.now - m.stealMs > 6000 && Dist(bot, lh) < 30.0f && Los(bot, lh) && !InBreakableCc(lh) &&
+                MageHealerStealWorth(lh, Hp(lh) < 50.0f) && Cast(c, lh, M_STEAL, "spellsteal (last enemy healer)"))
             {
                 m.stealMs = c.now;
                 return true;
