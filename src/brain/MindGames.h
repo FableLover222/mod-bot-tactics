@@ -506,8 +506,11 @@ namespace BrainImpl
                 {
                     // the watched cast is gone with more than 250 ms still to go: it was stopped, and not by us
                     int32 const expLeft = r.left - int32(c.now - r.seenMs);
+                    // bit 32: only a cast we were deciding a kick on (r.dec set) counts - bench tune1: 1593 "fakes" in 32
+                    // matches, 950 of them casts 16 yd away we never meant to kick, and they pushed every kick LATE
                     if (expLeft > 250 && !Controlled(e) && !e->HasAuraType(SPELL_AURA_MOD_SILENCE) &&
-                        !e->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE) && !MgTeamJustKicked(c))
+                        !e->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE) && !MgTeamJustKicked(c) &&
+                        (!(mode & MG_COMMIT) || r.dec != MGK_NONE))
                     {
                         if (r.fakes < 250)
                             ++r.fakes;
