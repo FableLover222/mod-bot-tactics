@@ -186,11 +186,6 @@
     X(MAGE_ICEBLOCK_FIX,        "mage.iceblock_fix",            0,   0, 3)     /* Frost R3: 1 = the Ice Block leave-early rules also run while the block (a stun aura) makes us "controlled", 2 = exit sequence after the block (Ice Barrier at once, Cold Snap when Barrier is down, Arcane Explosion pulses for a stealthed enemy, Frost Nova held) */ \
     X(MAGE_KICK_RESPECT,        "mage.kick_respect",            0,   0, 1)     /* Frost R3: snared with a melee we cannot leave and its Kick ready: a Fireball bait first, then (un-kicked) Frostbolts instead of no cast at all */ \
     X(MAGE_MANA_ECO,            "mage.mana_eco",                0,   0, 7)     /* Frost R2: 1 = no Mana Shield with a healer of ours alive or below 60% mana, 2 = no plain Fire Blast / Ice Lance filler into a target a free enemy healer tops up, 4 = conjure a mana gem out of combat (owner 3v3 2026-11-25) */ \
-    X(MAGE_PEEL,                "mage.peel",                    0,   0, 31)    /* MAGE_PEEL_R1.md (SpecMageFrost.h MagePeel) bits: 1 peel a melee off a pressed teammate without breakable CC - Water Elemental Freeze (root), then Deep Freeze (stun); 2 walk-in Frost Nova for our healer below mage.peel_nova_hp; 4 Cone of Cold / Frostbolt slow when no root is left; 8 kite a melee on us toward our healer (her sight and range, RoleRanged.h); 16 Deep Freeze on a frozen melee while the root is still on */ \
-    X(MAGE_PEEL_HEAL_HP,        "mage.peel_heal_hp",           85,   0, 101)   /* mage.peel bits 1 / 4: our healer below this with a melee on her */ \
-    X(MAGE_PEEL_HP,             "mage.peel_hp",                60,   0, 101)   /* mage.peel bits 1 / 4: another teammate below this with a melee on it */ \
-    X(MAGE_PEEL_NOVA_HP,        "mage.peel_nova_hp",           50,   0, 101)   /* mage.peel bit 2: our healer below this - walk in and Frost Nova the melee on her */ \
-    X(MAGE_PEEL_WALK_YD,        "mage.peel_walk_yd",            6,   0, 15)    /* mage.peel bit 2: walk at most this far beyond Frost Nova reach for it */ \
     X(MAGE_AF,                  "mage.af",                      0,   0, 31)    /* Arcane / Fire R1 bits (SpecMageFire.h AF_*, FABLE_MAGE_AF_R1.md): 1 stand and cast under a melee we cannot leave (Fire: Scorch, Arcane: Arcane Blast; one bait cast into a ready kick), 2 Fire: Scorch instead of a 3.5 s Fireball under fire, 4 duel vs a healer: Counterspell waits for a cast of the healing school below 80%, 8 Fire: Living Bomb not re-bought after two dispels, Arcane: Slow at most every 8 s, 16 Mana Shield dropped below 40% mana */ \
     X(LOCK_FEAR_WINDOW,         "lock.fear_window",             1,   0, 1)     /* warlock plays its own Fear window */ \
     X(WARLOCK_FABLE_VARIANT,    "warlock.fable_variant",        0,   0, 65535) /* Affliction bits (SpecWarlockAffliction.h AF_*), 0 = off */ \
@@ -364,6 +359,14 @@
     X(CTL_GO_SAFE_HP,           "ctl.go_safe_hp",              55,   0, 101)   /* ctl.r3 bits 2 / 4: our healer joins the go (damage / CC) only with every ally above this */ \
     X(CTL_GO_WALK_YD,           "ctl.go_walk_yd",              18,   0, 30)    /* ctl.r3 bit 4: our healer walks at most this far for a short-reach healer CC */ \
     X(CTL_WALK_YD,              "ctl.walk_yd",                  8,   0, 20)    /* walk at most this far into the reach of a CC */
+// A second list: BRAIN_PARAMS is one logical line of ~66 KB after the line splices, and MSVC stopped on it (C2018
+// "unknown character 0x5c") once 2 KB more were added (gate build mp1, 2026-11-25). New keys can go here.
+#define BRAIN_PARAMS_2(X) \
+    X(MAGE_PEEL,                "mage.peel",                    0,   0, 31)    /* MAGE_PEEL_R1.md (SpecMageFrost.h MagePeel) bits: 1 peel a melee off a pressed teammate without breakable CC - Water Elemental Freeze (root), then Deep Freeze (stun); 2 walk-in Frost Nova for our healer below mage.peel_nova_hp; 4 Cone of Cold / Frostbolt slow when no root is left; 8 kite a melee on us toward our healer (her sight and range, Core.h HealerKitePoint); 16 Deep Freeze on a frozen melee while the root is still on */ \
+    X(MAGE_PEEL_HEAL_HP,        "mage.peel_heal_hp",           85,   0, 101)   /* mage.peel bits 1 / 4: our healer below this with a melee on her */ \
+    X(MAGE_PEEL_HP,             "mage.peel_hp",                60,   0, 101)   /* mage.peel bits 1 / 4: another teammate below this with a melee on it */ \
+    X(MAGE_PEEL_NOVA_HP,        "mage.peel_nova_hp",           50,   0, 101)   /* mage.peel bit 2: our healer below this - walk in and Frost Nova the melee on her */ \
+    X(MAGE_PEEL_WALK_YD,        "mage.peel_walk_yd",            6,   0, 15)    /* mage.peel bit 2: walk at most this far beyond Frost Nova reach for it */
 // clang-format on
 
 namespace BrainImpl
@@ -372,6 +375,7 @@ namespace BrainImpl
     {
 #define BRAIN_PRM_ENUM(id, key, def, lo, hi) PRM_##id,
         BRAIN_PARAMS(BRAIN_PRM_ENUM)
+        BRAIN_PARAMS_2(BRAIN_PRM_ENUM)
 #undef BRAIN_PRM_ENUM
         PRM_COUNT
     };
@@ -385,6 +389,7 @@ namespace BrainImpl
     PrmDef const PRM_DEFS[PRM_COUNT] = {
 #define BRAIN_PRM_DEF(id, key, def, lo, hi) {key, float(def), float(lo), float(hi)},
         BRAIN_PARAMS(BRAIN_PRM_DEF)
+        BRAIN_PARAMS_2(BRAIN_PRM_DEF)
 #undef BRAIN_PRM_DEF
     };
 
