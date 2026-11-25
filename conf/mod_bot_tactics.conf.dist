@@ -419,6 +419,25 @@ BotTactics.PvpLoadout.MaxSwitchesPerTick = 3
 #        1 = one "[PvpLoadout]" line per switch (bot, reason, premade, talent points, glyphs, time).
 BotTactics.PvpLoadout.Log = 1
 
+#    BotTactics.PvpLoadout.BgRegear
+#        1 = a random max-level bot entering a battleground (not an arena) whose equipped average item level is
+#        more than BgRegearBelow under its band ceiling (Playerbots.RandomGearItemLevelBands, guid hash), or above
+#        it, is re-geared once to its band (strip + random-bot AutoGear, enchants and gems). Skips ladder / bench
+#        bots and war-band members. World thread, one bot per 100 ms. Log lines "[BgRegear]"; .bt bgregear status.
+BotTactics.PvpLoadout.BgRegear = 1
+
+#    BotTactics.PvpLoadout.BgRegearBelow
+#        Item levels under the band ceiling that still count as "in band".
+BotTactics.PvpLoadout.BgRegearBelow = 12
+
+#    BotTactics.PvpLoadout.BgRegearHours
+#        A bot is checked at most once per this many hours (in memory, whatever the outcome).
+BotTactics.PvpLoadout.BgRegearHours = 12
+
+#    BotTactics.PvpLoadout.BgRegearLog
+#        1 = one "[BgRegear]" line per re-gear (band, avg ilvl before -> after, time).
+BotTactics.PvpLoadout.BgRegearLog = 1
+
 ###################################################################################################
 # GATE DUELS
 #

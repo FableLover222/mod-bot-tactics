@@ -51,6 +51,9 @@ namespace BotTactics
     // to `level` quietly (no level-up packet / OnPlayerLevelChanged, so no teleport for level), learns the spells and
     // talents its level-up handler would, re-rolls its gear with the random-bot settings. Returns a log fragment.
     std::string RaiseRandomBot(Player* p, uint8 level);
+
+    // True while the bot is a war-band member (any band state). Any thread (locked copy of the member set).
+    bool IsWarbandMember(ObjectGuid guid);
 }
 
 #endif
