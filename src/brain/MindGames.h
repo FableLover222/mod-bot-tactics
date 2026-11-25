@@ -32,6 +32,10 @@
  *   fake awareness (bit 8): every enemy cast of >= 1 s that ended with more than 250 ms left while the enemy was not
  *                 controlled / silenced and no kick of ours had just gone out is counted as a fake of that enemy; each
  *                 (up to 5) adds mg.fake_late to the LATE weight of our next rolls on its casts (cap 90%).
+ *   bit 16        fast kicker read (MINDGAMES_R1.md section 2, bench mg1): an enemy that kicked mg.fast_n of our
+ *                 casts before mg.fake_min_ms of them had passed reacts faster than any fake stops - against it the
+ *                 REAL / FAKE weights keep only mg.fast_keep % (the rest goes to HOLD). The old AI kicks ~100 ms after the
+ *                 cast start: a 300-700 ms fake was simply kicked (mage 4.25 kicks taken per match on vs 0.5 off).
  *   bit 128       log every roll and a per-fight summary to Server.log ("[MG] ...") - bench only.
  *
  * 3.3.5 retail numbers behind the timing (wowhead.com/wotlk/spell=<id>, warcraft.wiki.gg "Interrupt"):
@@ -53,7 +57,7 @@
 
 namespace BrainImpl
 {
-    enum : uint32 { MG_HEAL = 1, MG_DPS = 2, MG_KICK = 4, MG_FAKEAWARE = 8, MG_LOG = 128 };
+    enum : uint32 { MG_HEAL = 1, MG_DPS = 2, MG_KICK = 4, MG_FAKEAWARE = 8, MG_KICKREAD = 16, MG_LOG = 128 };
     enum : uint8 { MGR_NONE = 0, MGR_REAL = 1, MGR_FAKE = 2, MGR_HOLD = 3 };
     enum : uint8 { MGK_NONE = 0, MGK_EARLY = 1, MGK_LATE = 2, MGK_SAVE = 3, MGK_SKIP = 4 };
 
@@ -64,6 +68,7 @@ namespace BrainImpl
         uint32 seenMs = 0;    // ... last tick we saw it
         int32 left = 0;       // ... remaining then
         uint8 fakes = 0;      // casts of this enemy that ended early on their own (fake casts / jukes)
+        uint8 fastKicks = 0;  // bit 16: our casts this enemy kicked before a fake could have stopped them
         uint8 dec = MGK_NONE; // our kick decision for the watched cast
         uint32 kickAtMs = 0;  // EARLY: not before
         int32 lateLeft = 0;   // LATE: when this much of the cast is left
@@ -83,10 +88,14 @@ namespace BrainImpl
         uint32 bCancelAt = 0;
         bool bFake = false;
         bool bHealer = false;
+        uint32 oSpell = 0;     // bit 16: our last cast of >= 1 s (any, rolled or not), its start and last tick seen
+        uint32 oStart = 0;
+        uint32 oSeen = 0;
         // attacker side
         std::unordered_map<uint64, MgEnemy> en;
         // per-fight counters (bit 128 summary)
         uint32 nReal = 0, nFake = 0, nHold = 0, nFakeStop = 0, nFakeThrough = 0;
+        uint32 nFastKick = 0;
         uint32 nEarly = 0, nLate = 0, nSave = 0, nSkip = 0, nSaveKick = 0, nFakeSeen = 0;
     };
 
@@ -97,12 +106,12 @@ namespace BrainImpl
 
     void MgSummary(Player* bot, MgState const& m)
     {
-        if (!(m.nReal | m.nFake | m.nHold | m.nEarly | m.nLate | m.nSave | m.nSkip | m.nFakeSeen))
+        if (!(m.nReal | m.nFake | m.nHold | m.nFastKick | m.nEarly | m.nLate | m.nSave | m.nSkip | m.nFakeSeen))
             return;
         LOG_INFO("module", "[MG] summary {} | cast real {} fake {} hold {} fakeStop {} fakeThrough {} | kick early {} late {} save {} "
-                 "skip {} saveKick {} | fakesSeen {}",
+                 "skip {} saveKick {} | fakesSeen {} fastKicksTaken {}",
                  bot->GetName(), m.nReal, m.nFake, m.nHold, m.nFakeStop, m.nFakeThrough, m.nEarly, m.nLate, m.nSave, m.nSkip,
-                 m.nSaveKick, m.nFakeSeen);
+                 m.nSaveKick, m.nFakeSeen, m.nFastKick);
     }
 
     // per bot, reset with the fight (same rule as BotState: arena instance / coach key, or 5 s without a tick)
@@ -159,6 +168,20 @@ namespace BrainImpl
         float realW = std::max(0.0f, Pm(c, PRM_MG_REAL_W));
         float fakeW = std::max(0.0f, Pm(c, PRM_MG_FAKE_W));
         float holdW = std::max(0.0f, Pm(c, PRM_MG_HOLD_W));
+        bool fast = false;
+        if (mode & MG_KICKREAD)
+        {
+            auto it = m.en.find(thr->GetGUID().GetRawValue());
+            if (it != m.en.end() && it->second.fastKicks >= uint8(Pm(c, PRM_MG_FAST_N)))
+            {
+                // a fake cannot beat this kicker: keep a little real / fake (not fully predictable), the rest holds
+                float const keep = std::clamp(Pm(c, PRM_MG_FAST_KEEP), 0.0f, 100.0f) / 100.0f;
+                holdW += (realW + fakeW) * (1.0f - keep);
+                realW *= keep;
+                fakeW *= keep;
+                fast = true;
+            }
+        }
         if (healer)
         {
             float lh = 100.0f;
@@ -177,8 +200,9 @@ namespace BrainImpl
         m.rollUntil = c.now + (m.roll == MGR_HOLD ? 700u : 400u);
         (m.roll == MGR_REAL ? m.nReal : m.roll == MGR_FAKE ? m.nFake : m.nHold)++;
         if (mode & MG_LOG)
-            LOG_INFO("module", "[MG] {} cast roll {} vs {} ({} ms cast)", bot->GetName(),
-                     m.roll == MGR_REAL ? "real" : m.roll == MGR_FAKE ? "fake" : "hold", thr->GetName(), castMs);
+            LOG_INFO("module", "[MG] {} cast roll {} vs {} ({} ms cast){}", bot->GetName(),
+                     m.roll == MGR_REAL ? "real" : m.roll == MGR_FAKE ? "fake" : "hold", thr->GetName(), castMs,
+                     fast ? " fast kicker" : "");
         return m.roll != MGR_HOLD;
     }
 
@@ -360,6 +384,59 @@ namespace BrainImpl
             }
             else if (m.bSpell && !cs)
                 m.bSpell = 0;
+        }
+
+        if (mode & MG_KICKREAD)
+        {
+            Spell* cs = bot->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+            bool const casting = cs && cs->getState() == SPELL_STATE_PREPARING && cs->GetCastTime() >= 1000;
+            uint32 const id = casting ? cs->GetSpellInfo()->Id : 0;
+            uint32 const st = casting ? MgCastStart(c, cs) : 0;
+            if (m.oSpell && !(casting && id == m.oSpell && MgAbsDiff(st, m.oStart) < 300))
+            {
+                // our cast is gone: an enemy interrupt that went out in the last ~400 ms stopped it
+                uint32 const ran = m.oSeen - m.oStart;
+                if (c.now - m.oSeen < 400 && ran < uint32(Pm(c, PRM_MG_FAKE_MIN_MS)))
+                {
+                    for (Player* e : c.enemies)
+                    {
+                        bool kicked = false;
+                        for (uint32 kid : INTERRUPTS)
+                        {
+                            if (!e->HasSpell(kid))
+                                continue;
+                            SpellInfo const* si = sSpellMgr->GetSpellInfo(kid);
+                            uint32 cd = si ? std::max(si->RecoveryTime, si->CategoryRecoveryTime) : 0;
+                            uint32 delay = e->GetSpellCooldownDelay(kid);
+                            if (cd && delay && delay + 400 >= cd)
+                            {
+                                kicked = true;
+                                break;
+                            }
+                        }
+                        if (!kicked)
+                            continue;
+                        MgEnemy& r = m.en[e->GetGUID().GetRawValue()];
+                        if (r.fastKicks < 250)
+                            ++r.fastKicks;
+                        ++m.nFastKick;
+                        if (mode & MG_LOG)
+                            LOG_INFO("module", "[MG] {} kicked fast by {} ({} ms into spell {}), fastKicks {}", bot->GetName(),
+                                     e->GetName(), ran, m.oSpell, uint32(r.fastKicks));
+                        break;
+                    }
+                }
+                m.oSpell = 0;
+            }
+            if (casting)
+            {
+                if (!m.oSpell)
+                {
+                    m.oSpell = id;
+                    m.oStart = st;
+                }
+                m.oSeen = c.now;
+            }
         }
 
         if (mode & (MG_KICK | MG_FAKEAWARE))
