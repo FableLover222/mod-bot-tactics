@@ -105,7 +105,7 @@ namespace BrainImpl
     }
 
     // SHAMAN_DPS_R1 (ele.r1 / enh.r1 bit SDR_KICKSAVE): Wind Shear (6 s cooldown, 2 s school lock - Spell.dbc 57994) is
-    // kept for heals and CC. A Disc / Holy priest's Mind Blast / Smite / Holy Fire is not kicked: a 2 s lock of its
+    // kept for heals, CC and casts that lock the healer's heals. A Disc / Holy priest's Mind Blast is not kicked: a 2 s lock of its
     // damage school costs the healer nothing, and the next Penance / Flash Heal then meets a Wind Shear on cooldown
     // (bench4 live55 baseline: 4.75 Wind Shears per match on a healer's damage casts, 1.5 on heals).
     enum : uint32 { SDR_KICKSAVE = 1 };
@@ -123,7 +123,22 @@ namespace BrainImpl
     }
     inline bool ShamKickSave(Ctx& c, Player* e, SpellInfo const* esi)
     {
-        return (ShamDpsR1(c) & SDR_KICKSAVE) && IsHealerP(e) && !esi->IsPositive() && !BtPvp::IsCcSpell(esi);
+        if (!(ShamDpsR1(c) & SDR_KICKSAVE) || !IsHealerP(e) || esi->IsPositive() || BtPvp::IsCcSpell(esi))
+            return false;
+        // (sh2-sh4 bench: the Wind Shears on a Disc's casts were Mana Burn 232, Penance heal 108, Penance damage 58, Mind
+        // Blast 53, Hymn of Hope 23, Smite / Holy Fire 15 each. Mana Burn is a resource attack on us and stays kicked; a
+        // cast of the healer's own heal school (Holy: Smite, Holy Fire, Penance damage; Nature for a shaman / druid) locks
+        // her heals for 2 s and stays kicked. What is saved: Mind Blast and the like.)
+        if (sSpellMgr->GetFirstSpellInChain(esi->Id) == 8129)
+            return false;
+        uint32 healMask = 0;
+        switch (e->getClass())
+        {
+            case CLASS_PRIEST: case CLASS_PALADIN: healMask = SPELL_SCHOOL_MASK_HOLY; break;
+            case CLASS_SHAMAN: case CLASS_DRUID: healMask = SPELL_SCHOOL_MASK_NATURE; break;
+            default: break;
+        }
+        return !(esi->GetSchoolMask() & healMask);
     }
 
     // Interrupt reflex shared by every role: any enemy healer cast, or a CC / long cast by anyone, in reach of one of
