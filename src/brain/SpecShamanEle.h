@@ -211,6 +211,40 @@ namespace BrainImpl
         return false;
     }
 
+    // ele.r1 ER1_EM (SHAMAN_DPS_R1.md): Elemental Mastery (3 min; the next Lightning Bolt / Chain Lightning / Lava Burst is
+    // instant, plus 15% spell haste for 15 s - Spell.dbc 16166 / 64701) only when Lava Burst is off its cooldown and our
+    // Flame Shock is on the target: the instant is a Lava Burst that crits (Flame Shock up) and the haste covers the casts
+    // after it. live55 baseline: EM at 6 s, before any contact, in 6 of 8 matches; its instant waited 11 s for a Lava Burst.
+    bool EleEmLvb(Ctx& c, Unit* t, bool fsUp)
+    {
+        if (!(ShamDpsR1(c) & ER1_EM) || !fsUp || !t)
+            return false;
+        Player* bot = c.bot;
+        uint32 const lvb = Rank(c, E_LVB);
+        if (!lvb || bot->HasSpellCooldown(lvb) || bot->HasAura(E_EM) || Dist(bot, t) > 30.0f || !Los(bot, t))
+            return false;
+        if (Hp(t) > 95.0f && AttackersOf(c, bot) == 0)  // not a pre-pull: the target is hurt or we are in the fight
+            return false;
+        if (!Cast(c, bot, E_EM, "elemental mastery (lava burst)", true))
+            return false;
+        Cast(c, t, E_LVB, "lava burst (em)");
+        return true;
+    }
+
+    // ele.r1 ER1_NOHEALFS (SHAMAN_DPS_R1.md): in a team fight no Flame Shock on the enemy healer while our Hex can be used on
+    // it within the DoT's 18 s - Hex breaks on damage, and the Hex rules (EleMaintain, EA_HEX, Control.h CF_NODOT) skip a
+    // target with a DoT. live55 baseline: the opener Flame Shock went on the enemy Disc at 6.2 s (31 yd) in 5 of 8 matches.
+    bool EleFsOk(Ctx& c, Unit* t)
+    {
+        if (!(ShamDpsR1(c) & ER1_NOHEALFS) || c.bot->duel)
+            return true;
+        Player* tp = t ? t->ToPlayer() : nullptr;
+        if (!tp || !IsHealerP(tp) || c.enemies.size() + c.hidden.size() < 2)
+            return true;
+        uint32 const hex = Rank(c, E_HEX);
+        return !hex || c.bot->GetSpellCooldownDelay(hex) > 18000;
+    }
+
     bool EleMaintain(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         Player* bot = c.bot;
@@ -312,7 +346,10 @@ namespace BrainImpl
         // a Fire Ward (Frost Warding) reflects Flame Shock / Lava Burst back on us: a reflected one killed us at low HP
         // for real (casters20 Ele vs Frost mage, 2 draws in 16)
         bool fireWard = HasWard(t, M_FIREWARD);
-        if (!fireWard && !fsUp && Cast(c, t, E_FLAMESHOCK, "flame shock"))
+        if (!fireWard && !fsUp && EleFsOk(c, t) && Cast(c, t, E_FLAMESHOCK, "flame shock"))
+            return true;
+        // ele.r1 ER1_EM: Elemental Mastery (off the GCD) right before a Lava Burst that is ready, onto our Flame Shock
+        if (EleEmLvb(c, t, fsUp && !fireWard))
             return true;
         // Elemental Mastery: the next Lava Burst / Lightning Bolt is instant
         if (bot->HasAura(E_EM) || bot->HasAura(64701))
@@ -461,9 +498,14 @@ namespace BrainImpl
         bool fireWard = HasWard(t, M_FIREWARD);
         uint32 fs = Rank(c, E_FLAMESHOCK);
         bool fsUp = fs && t->HasAura(fs, bot->GetGUID());
-        if (!fireWard && !fsUp && Cast(c, t, E_FLAMESHOCK, "flame shock"))
+        if (!fireWard && !fsUp && EleFsOk(c, t) && Cast(c, t, E_FLAMESHOCK, "flame shock"))
             return true;
-        if (!bot->HasAura(E_EM) && fsUp && Hp(t) < 85.0f)
+        if (ShamDpsR1(c) & ER1_EM)
+        {
+            if (EleEmLvb(c, t, fsUp && !fireWard))
+                return true;
+        }
+        else if (!bot->HasAura(E_EM) && fsUp && Hp(t) < 85.0f)
             Cast(c, bot, E_EM, "elemental mastery", true);
         if (bot->HasAura(E_EM) || bot->HasAura(64701))
         {
@@ -485,9 +527,29 @@ namespace BrainImpl
         return true;
     }
 
+    // ele.r1 ER1_TSPEEL (SHAMAN_DPS_R1.md): Thunderstorm (10 yd around us, knock back + 50% daze, 45 s - Spell.dbc 59159) for
+    // our healer: a free melee on her within its reach is knocked off her. The old rule only fired for a melee on the
+    // shaman itself; the ranged layer's healer peel only knew the Frost Shock snare.
+    bool EleTsPeel(Ctx& c)
+    {
+        Player* bot = c.bot;
+        Player* h = c.healer;
+        if (!(ShamDpsR1(c) & ER1_TSPEEL) || !h || h == bot || !h->IsAlive() || HardCcLeft(bot) > 0)
+            return false;
+        Player* m = MeleeOn(c, h, 8.0f);
+        if (!m || Dist(bot, m) > 9.0f || Rooted(m) || InBreakableCc(m) || m->HasAura(A_BLADESTORM) || DamageImmune(m))
+            return false;
+        // really on her (her attacker) or she is hurt; not next to a breakable CC of ours (the damage breaks it)
+        if ((m->GetVictim() != h && Hp(h) > 70.0f) || OurCcNear(c, 12.0f))
+            return false;
+        return Cast(c, bot, E_THUNDER, "thunderstorm (peel healer)", true);
+    }
+
     bool EleKick(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
         if (CasterKick(c, E_SHEAR, "wind shear (cast)"))
+            return true;
+        if (EleTsPeel(c))
             return true;
         return EleTurret(c, tgt, onMe, mana);
     }

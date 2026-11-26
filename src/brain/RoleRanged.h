@@ -109,6 +109,8 @@ namespace BrainImpl
     // damage school costs the healer nothing, and the next Penance / Flash Heal then meets a Wind Shear on cooldown
     // (bench4 live55 baseline: 4.75 Wind Shears per match on a healer's damage casts, 1.5 on heals).
     enum : uint32 { SDR_KICKSAVE = 1 };
+    // ele.r1 bits (SpecShamanEle.h)
+    enum : uint32 { ER1_EM = 2, ER1_TSPEEL = 4, ER1_NOHEALFS = 8, ER1_TREMOR = 16, ER1_GROUND = 32 };
     inline uint32 ShamDpsR1(Ctx& c)
     {
         if (c.bot->getClass() != CLASS_SHAMAN)
@@ -1292,8 +1294,14 @@ namespace BrainImpl
         // guide: burst early (it makes a warrior burn Shield Block / Wall), whenever we have space
         if (!pressured && !Rooted(bot) && (!HunterV2(c, HF_RAPID) || HunterRapidOk(c)))
             for (uint32 b : k.burst)
+            {
+                // ele.r1 ER1_EM: Elemental Mastery is not an opener burst (live55 baseline: 6 of 8 went out at 6 s, before
+                // the first hit, its instant waited 11 s for a Lava Burst) - SpecShamanEle.h pairs it with Lava Burst
+                if (b && c.s->tab == 0 && (ShamDpsR1(c) & ER1_EM))
+                    continue;
                 if (b && !(HunterR3(c, H3_PS) && tgt->HasAura(P_PAINSUP)) && Cast(c, bot, b, "rapid fire"))
                     return;
+            }
         if (sp.Rotation && sp.Rotation(c, tgt, mana, false))
             return;
         // cast-time filler only when nothing can reach / interrupt us
