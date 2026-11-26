@@ -731,6 +731,21 @@ namespace BrainImpl
         CcHitThrough ccHit(c, bot->getClass() == CLASS_WARLOCK ? 0 : int32(Pm(c, PRM_CC_CAST_LEAD_MS)));
         Player* tgt = DamageTarget(c);
         Player* onMe = MeleeOn(c, bot, 8.0f);
+        // core.kite_victim (SPRIEST_R2.md): only a melee that is on us (its victim / its target is us) makes us kite.
+        // Before: any free melee within 8 yd - a Shadow priest next to the warlock the melee trains ran for 10-18 s per
+        // match and landed 0.2 Vampiric Touch / 0 Mind Blast (3v3 Aff+SP+RSham vs warrior+UH+HPal, 3-13).
+        if (onMe && Pm(c, PRM_CORE_KITE_VICTIM) > 0.5f && onMe->GetVictim() != bot && onMe->GetTarget() != bot->GetGUID())
+        {
+            onMe = nullptr;
+            float bd = 8.0f;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
+                    Dist(e, bot) <= bd)
+                {
+                    bd = Dist(e, bot);
+                    onMe = e;
+                }
+        }
         // a free melee running at us is handled like one on us (slow at range, keep kiting) until it is slowed
         if (!onMe)
             if (Player* ch = MeleeOn(c, bot, 13.0f))
