@@ -562,7 +562,27 @@ namespace BrainImpl
                 ua = true;
         if (!ua)
             return false;
-        return u == c.bot || OnlyRootOrSnare(u);
+        if (u == c.bot || OnlyRootOrSnare(u))
+            return true;
+        // bit 32 (TEAM3V3_PURE_BLUE_R1): on an ally only for a magic stun / fear / horror / Polymorph / charm with 4 s+
+        // left - not a silence. Owner 3v3 parena_20261126_123150 (vs Sub + Aff + RSham): "dispel ally cc" (disc.team
+        // TX_ALLDISPEL) on Blue at 61.9 s and 63.0 s for the felhunter's 3 s Spell Lock silence; the second one took his
+        // Unstable Affliction and silenced Pure for 5 s (bit 8 counts a silence as hard CC).
+        if (DiscTrainedBit(c, 32u))
+        {
+            for (auto const& kv : u->GetAppliedAuras())
+            {
+                Aura const* a = kv.second->GetBase();
+                SpellInfo const* si = a->GetSpellInfo();
+                if (kv.second->IsPositive() || si->Dispel != DISPEL_MAGIC || (a->GetDuration() >= 0 && a->GetDuration() < 4000))
+                    continue;
+                if (si->HasAura(SPELL_AURA_MOD_STUN) || si->HasAura(SPELL_AURA_MOD_FEAR) || si->HasAura(SPELL_AURA_MOD_CONFUSE) ||
+                    si->HasAura(SPELL_AURA_MOD_CHARM) || si->HasAura(SPELL_AURA_MOD_POSSESS))
+                    return false;
+            }
+            return true;
+        }
+        return false;
     }
 
     // disc.guard bit 8: a damage cast of ours (Smite, Holy Fire, Mind Blast, Mana Burn) is in progress and the partner
