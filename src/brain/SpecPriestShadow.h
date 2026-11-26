@@ -37,7 +37,7 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
-        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32, SF_GUARD = 64
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32, SF_GUARD = 64, SF_PEELRUN = 128
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -318,6 +318,36 @@ namespace BrainImpl
                             Cast(c, m, S_HORROR, "psychic horror (peel our healer)"))
                             return true;
             }
+        }
+        // SF_PEELRUN (SPRIEST_R2 round 3): our healer trained by a melee - walk into Psychic Scream reach of that melee
+        // and Scream it off (vs warrior + UH + HPal the shaman died first 27 of 32 times with the priest 20-40 yd away
+        // from her 71% of the time, out of Scream reach)
+        if (ShadowFv(c, SF_PEELRUN) && !onMe)
+        {
+            Player* heal = nullptr;
+            for (Player* a : c.allies)
+                if (a != bot && a->IsAlive() && IsHealerP(a))
+                    heal = a;
+            uint32 const scream = Rank(c, P_SCREAM);
+            if (heal && scream && Ready(c, scream))
+                if (Player* m = MeleeOn(c, heal, 6.0f))
+                    if ((m->GetVictim() == heal || m->GetTarget() == heal->GetGUID()) &&
+                        (Hp(heal) < 80.0f || AttackersOf(c, heal) >= 2) && !FearImmune(m) && !Controlled(m) &&
+                        !InBreakableCc(m) && BtPvp::DrAllows(m, scream))
+                    {
+                        float const d = Dist(bot, m);
+                        if (d <= 7.5f)
+                        {
+                            if (Cast(c, bot, P_SCREAM, "psychic scream (peel our healer)"))
+                                return true;
+                        }
+                        else if (d < 25.0f && !Rooted(bot) && Los(bot, m))
+                        {
+                            MoveTo(c, m->GetPositionX(), m->GetPositionY(), m->GetPositionZ(),
+                                   "move to scream (peel our healer)");
+                            return true;
+                        }
+                    }
         }
         if (onMe && onMe->getClass() == CLASS_WARRIOR && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) &&
             Cast(c, bot, P_FEARWARD, "fear ward self"))
