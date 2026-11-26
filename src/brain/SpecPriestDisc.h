@@ -442,6 +442,112 @@ namespace BrainImpl
     // disc.trained bit 1: no damage, no enemy dispel while a melee trains us
     bool DiscTrainedHold(Ctx& c) { return DiscTrainedBit(c, 1u) && DiscTrainedBy(c) != nullptr; }
 
+    // ---- disc.press (TEAM3V3_PURE_BLUE_R1.md) -----------------------------------------------------------------------
+    // Owner 3v3 parena_20261126_125121 (vs Disc + MM + Ret): in 69 s Pure cast ~15 offensive GCDs (6 Mana Burn on their
+    // Disc - "eco: mana burn (enemy healer)", 3 wand, 4 SW:Pain, Mind Blast, Shadowfiend) and ~14 heals on Red, who was the
+    // one the hunter + Ret trained; Red died at 68.7 s. disc.trained only looks at a melee on HER. Here: any teammate with
+    // 2+ enemies on it (PressCount, pets count), or below disc.press_hp with one.
+    inline uint32 DiscPressBits(Ctx& c) { return uint32(Pm(c, PRM_DISC_PRESS)); }
+
+    bool DiscPressHold(Ctx& c)
+    {
+        if (!(DiscPressBits(c) & 1u) || c.world || c.allies.size() < 2 || c.enemies.empty())
+            return false;
+        float const line = Pm(c, PRM_DISC_PRESS_HP);
+        for (Player* a : c.allies)
+            if (AllyPressed(c, a, line))
+                return true;
+        return false;
+    }
+
+    // disc.press bit 1: the Shadowfiend under pressure only when the mana is really needed
+    bool DiscPressFiendOk(Ctx& c) { return !DiscPressHold(c) || ManaPct(c.bot) < Pm(c, PRM_DISC_PRESS_FIEND_MANA); }
+
+    // disc.press bit 2: Psychic Scream when 2+ enemy melee units are on us (owner 3v3 parena_20261126_125445: Death Grip +
+    // Charge at 6 s, then the DK, its ghoul (two Gnaw stuns) and the warrior on Pure; dead at 26 s with one Scream). The
+    // ghoul is a pet - DiscTrainedBy / disc.focus count players only. Also through DoTs; not into our breakable CC.
+    bool DiscPressScream(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!(DiscPressBits(c) & 2u) || c.world || c.allies.size() < 2 || Hp(bot) >= Pm(c, PRM_DISC_PRESS_SCREAM_HP))
+            return false;
+        uint32 const sid = Rank(c, P_SCREAM);
+        if (!sid || !Ready(c, sid) || Controlled(bot) || !DiscScreamSafe(c))
+            return false;
+        int units = 0;
+        bool fearable = false;
+        Player* m = nullptr;
+        for (Player* e : c.enemies)
+        {
+            if (!IsMeleeP(e) || Controlled(e) || InBreakableCc(e) || Dist(bot, e) > 7.5f ||
+                (e->GetVictim() != bot && e->GetTarget() != bot->GetGUID()))
+                continue;
+            ++units;
+            if (!FearImmune(e) && !DamageImmune(e) && BtPvp::DrAllows(e, sid))
+            {
+                fearable = true;
+                if (!m)
+                    m = e;
+            }
+        }
+        for (Player* e : c.enemies)
+            if (Pet* p = e->GetPet())
+                if (p->IsAlive() && p->GetVictim() == bot && p->GetDistance(bot) <= 7.5f && !p->HasUnitState(UNIT_STATE_CONTROLLED))
+                {
+                    ++units;
+                    fearable = true;
+                }
+        if (units < 2 || !fearable)
+            return false;
+        if (m)
+        {
+            c.co->ccPending = m->GetGUID();
+            c.co->ccPendingMs = c.now;
+        }
+        return Cast(c, bot, P_SCREAM, "press: psychic scream (2+ melee on us)");
+    }
+
+    // disc.press bit 4: Fear Ward (6346: 3 min cooldown, absorbs one fear) back on cooldown in combat vs a fear comp. The
+    // preparation cover (PrebuffTeam.h PbPriest) puts the first one up before the gates; owner 3v3 125121: it took their
+    // Disc's first Scream at 31.3 s, the second Scream at 61.8 s feared Pure while Red died. Target: the pressed teammate a
+    // fearer stands next to (priest / warrior within 10-12 yd, a warlock on it or near), else ourselves.
+    bool DiscPressFearWard(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!(DiscPressBits(c) & 4u) || c.allies.size() < 2 || !bot->IsInCombat() || c.enemies.empty())
+            return false;
+        uint32 const fw = Rank(c, P_FEARWARD);
+        if (!fw || !Ready(c, fw))
+            return false;
+        std::vector<Player*> fearers;
+        for (Player* e : c.enemies)
+            if (e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_WARLOCK ||
+                (e->getClass() == CLASS_WARRIOR && e->HasSpell(5246)))
+                fearers.push_back(e);
+        if (fearers.empty())
+            return false;
+        for (Player* a : c.allies)
+            if (Hp(a) < 40.0f)
+                return false;  // heals first
+        Player* tgt = bot;
+        float const line = Pm(c, PRM_DISC_PRESS_HP);
+        for (Player* a : c.allies)
+        {
+            if (a == bot || a->HasAura(P_FEARWARD) || Dist(bot, a) >= 40.0f || !Los(bot, a) || !AllyPressed(c, a, line))
+                continue;
+            for (Player* f : fearers)
+            {
+                float const d = Dist(f, a);
+                bool const near = f->getClass() == CLASS_WARLOCK ? (d <= 12.0f || f->GetTarget() == a->GetGUID()) : d <= (f->getClass() == CLASS_PRIEST ? 12.0f : 10.0f);
+                if (near && !Controlled(f))
+                    tgt = a;
+            }
+        }
+        if (tgt->HasAura(P_FEARWARD))
+            return false;
+        return Cast(c, tgt, P_FEARWARD, tgt == bot ? "press: fear ward self" : "press: fear ward (pressed ally)");
+    }
+
     // disc.trained bit 8: no Dispel Magic on a unit carrying Unstable Affliction (30108 and ranks; wowhead.com/wotlk/
     // spell=47843: a dispel silences the dispeller 5 s and deals damage). Dispel Magic takes a random magic debuff:
     // bench hs3 vs Aff + UH + RSham, 4.4-5.1 self dispels per match, 1.2-1.3 UA silences per match on our Disc - every
@@ -662,7 +768,7 @@ namespace BrainImpl
                 if (DiscDuelDotFirst(c))  // disc.duel bit 4
                     return true;
                 Player* ft = DamageTarget(c);
-                if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
+                if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && DiscPressFiendOk(c) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
                     return true;
                 if (Cast(c, bot, P_HYMN_HOPE, "regen: hymn of hope"))
                     return true;
@@ -752,6 +858,8 @@ namespace BrainImpl
         if (DiscDuelStep(c))  // disc.duel bits 1 / 2 (DISC_DUEL_R1)
             return true;
         if (DiscTrainedStep(c))  // disc.trained (HEALER_SURVIVAL_R1)
+            return true;
+        if (DiscPressScream(c))  // disc.press bit 2 (TEAM3V3_PURE_BLUE_R1)
             return true;
         // disc.focus (Disc R3): we are the melee's target. Replay parena_20261119_154937 (Disc vs Assassination rogue):
         // 3 free GCDs in 11 s (PW:S after the trinket, Pain Suppression at 5%, Desperate Prayer), no Psychic Scream.
@@ -878,6 +986,8 @@ namespace BrainImpl
                             return true;
             }
         }
+        if (DiscPressFearWard(c))  // disc.press bit 4 (TEAM3V3_PURE_BLUE_R1)
+            return true;
         // v114: Desperate Prayer (instant self heal) and the racial / potion sustain when we are the low one
         // disc.focus bit 2 (self-heal order while a melee is on us and we are the low one): PW:S, Penance (first bolt
         // lands on cast), Desperate Prayer from disc.focus_desperate_hp (45 before, and ahead of the shield), Renew,
@@ -1008,7 +1118,11 @@ namespace BrainImpl
         // and a GCD while an ally sits below 85%
         bool noBait = (uint32(Pm(c, PRM_DISC_MANA_ECO)) & 8u) &&
                       bot->GetPower(POWER_MANA) * 100.0f < bot->GetMaxPower(POWER_MANA) * Pm(c, PRM_DISC_ECO_FILLER_MANA);
-        if (lh < 85.0f && !noBait && c.now - s.lastBaitMs > 4000)
+        // (disc.trained bit 16, TEAM3V3_PURE_BLUE_R1: not while a melee trains us - owner 3v3 125445: a full 1.5 s Mind Blast at
+        // 41% with the warrior, the DK and its ghoul on Pure, 3 s before her death; the DK never kicked it. disc.press bit 1:
+        // not while a teammate is under pressure)
+        bool const baitBlocked = (DiscTrainedBit(c, 16u) && DiscTrainedBy(c)) || DiscPressHold(c);
+        if (lh < 85.0f && !noBait && !baitBlocked && c.now - s.lastBaitMs > 4000)
             if (Player* thr = InterruptThreat(c, 1600))
                 if (std::find(c.enemies.begin(), c.enemies.end(), thr) != c.enemies.end() && !InBreakableCc(thr) &&
                     !SpellImmune(c, thr) &&
@@ -1074,7 +1188,7 @@ namespace BrainImpl
     // Penance only with the team >= 80% (it is the heal cooldown); Smite last. Trained by a melee: SW:Death only.
     bool DiscKillAssist(Ctx& c, Player* low, Player* onMe, bool wantStill)
     {
-        if (Pm(c, PRM_DISC_KILL_ASSIST) < 0.5f || c.allies.size() < 2)
+        if (Pm(c, PRM_DISC_KILL_ASSIST) < 0.5f || c.allies.size() < 2 || DiscPressHold(c))
             return false;
         Player* bot = c.bot;
         Player* t = DamageTarget(c);
@@ -1168,7 +1282,7 @@ namespace BrainImpl
             100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA)) < Pm(c, PRM_DISC_FIEND_MANA))
         {
             Player* ft = DamageTarget(c);
-            if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && Cast(c, ft, P_FIEND, "eco: shadowfiend"))
+            if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && DiscPressFiendOk(c) && Cast(c, ft, P_FIEND, "eco: shadowfiend"))
                 return true;
         }
         // v130: 1v1 vs a healer: no top-ups - every heal is mana the race needs for damage (Disc mirror v129/v130: the
@@ -1221,7 +1335,8 @@ namespace BrainImpl
         // priest sat at full HP topping itself up while the rogue never dropped below 55%)
         // (disc.trained bit 1: not in a team fight - every GCD there goes to staying alive)
         bool const trainedHold = DiscTrainedHold(c);
-        if (!trainedHold && onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && DiscOffense(c, onMe, true))
+        bool const pressHold = DiscPressHold(c);  // disc.press bit 1
+        if (!trainedHold && !pressHold && onMe && Hp(bot) >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && lh >= Pm(c, PRM_DISC_OFFENSE_SAFE_HP) && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && DiscOffense(c, onMe, true))
             return true;
         // disc.trained bit 1: instants on ourselves first (a cast is a kick target under the melee)
         if (trainedHold)
@@ -1238,7 +1353,7 @@ namespace BrainImpl
                 return true;
             if (Hp(bot) < 92.0f && Cast(c, bot, P_FLASH, "flash heal self (trained)"))
                 return true;
-            if (!trainedHold && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
+            if (!trainedHold && !pressHold && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
                 return true;
         }
         return false;
@@ -1252,7 +1367,30 @@ namespace BrainImpl
         if (DiscOomDuel(c))  // disc.oom_duel: only the Shadowfiend (it returns mana)
             return mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && !SpellImmune(c, dt) &&
                    Cast(c, dt, P_FIEND, "oom duel: shadowfiend");
-        bool const trainedHold = DiscTrainedHold(c);  // disc.trained bit 1: no enemy dispel under a melee
+        bool const trainedHold = DiscTrainedHold(c) || DiscPressHold(c);  // disc.trained bit 1 / disc.press bit 1: no offensive dispel
+        // disc.press bit 1: the free GCD goes to the pressed teammate - PW:Shield, else Renew (most enemies on it first)
+        if (DiscPressHold(c))
+        {
+            Player* best = nullptr;
+            int bestN = 0;
+            for (Player* a : c.allies)
+            {
+                if (a != bot && (Dist(bot, a) >= 40.0f || !Los(bot, a)))
+                    continue;
+                int const n = PressCount(c, a);
+                if (n > bestN || (n == bestN && n && best && Hp(a) < Hp(best)))
+                {
+                    best = a;
+                    bestN = n;
+                }
+            }
+            if (best && !best->HasAura(P_WEAKSOUL) && !best->HasAura(Rank(c, P_SHIELD)) &&
+                !(SpellStealer(c) && Hp(best) > 90.0f) && Cast(c, best, P_SHIELD, "press: pw:shield (pressed ally)"))
+                return true;
+            if (best && Hp(best) < 97.0f && !best->HasAura(Rank(c, P_RENEW), bot->GetGUID()) &&
+                Cast(c, best, P_RENEW, "press: renew (pressed ally)"))
+                return true;
+        }
         for (Player* e : c.enemies)
             if (!trainedHold && EnemyDispelWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                 return true;
@@ -1273,7 +1411,7 @@ namespace BrainImpl
         }
         if (Rank(c, P_INNERFIRE) && !bot->HasAura(Rank(c, P_INNERFIRE)) && lh > 70.0f && !SpellStealer(c) && Cast(c, bot, P_INNERFIRE, "inner fire"))
             return true;
-        if (mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && Cast(c, dt, P_FIEND, "shadowfiend"))
+        if (mana < Pm(c, PRM_DISC_FIEND_MANA) && dt && DiscPressFiendOk(c) && Cast(c, dt, P_FIEND, "shadowfiend"))
             return true;
         if (lh > 92.0f && partner && !partner->HasAura(P_WEAKSOUL) && MeleeOn(c, partner, 8.0f) && Cast(c, partner, P_SHIELD, "pw:shield partner"))
             return true;
@@ -1294,6 +1432,8 @@ namespace BrainImpl
         if (DiscOomDuel(c))  // disc.oom_duel: DiscHeal / DiscOomStep spend the trickle, the wand fills in
             return false;
         if (DiscTrainedHold(c))  // disc.trained bit 1
+            return false;
+        if (DiscPressHold(c))  // disc.press bit 1: a teammate is under pressure - heals only
             return false;
         bool const floorHold = DiscFloorHold(c, dt);  // disc.mana_floor
         bool lastOne = c.enemies.size() == 1 && !(Pm(c, PRM_HEALER_DUEL_FIX) > 0.5f && EnemyUnseen(c));

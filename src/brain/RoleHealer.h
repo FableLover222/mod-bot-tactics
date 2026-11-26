@@ -47,6 +47,8 @@ namespace BrainImpl
         return false;
     }
 
+    bool DiscPressHold(Ctx& c);  // SpecPriestDisc.h, disc.press bit 1 (TEAM3V3_PURE_BLUE_R1): no wand / offense walk under team pressure
+
     // v118: wand (Shoot) on t while standing with nothing else to cast. Any later cast cancels it (a wand auto-repeat
     // is broken by every other spell), so heals keep priority. Needs a wand in the ranged slot.
     bool WandShot(Ctx& c, Unit* t)
@@ -567,7 +569,7 @@ namespace BrainImpl
                 float myMana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
                 // (shaman.resto_mana_floor, RSHAM R3: no walk to a damage spot the floor will not let us cast from)
                 float const offMana = bot->getClass() == CLASS_SHAMAN ? std::max(30.0f, Pm(c, PRM_SHAMAN_RESTO_MANA_FLOOR)) : 30.0f;
-                bool offense = !c.world && !lastT && pk && lh >= 80.0f && myMana > offMana && !closeMelee;
+                bool offense = !c.world && !lastT && pk && lh >= 80.0f && myMana > offMana && !closeMelee && !DiscPressHold(c);
                 if (offense && (Dist(bot, pk) > 30.0f || !Los(bot, pk)))
                 {
                     if (partner && partner != bot && Los(partner, pk) && Dist(partner, pk) < 30.0f && Dist(bot, partner) > 3.0f)
@@ -700,7 +702,9 @@ namespace BrainImpl
         if (safe && sp.Damage && sp.Damage(c, dt, lh, wantStill))
             return;
         // v118: nothing else to do: wand the damage target (out of mana, or mana kept for heals) - no idle GCDs
-        if (dt && wantStill && lh >= 50.0f && !InBreakableCc(dt) && !DamageImmune(dt))
+        if (dt && wantStill && lh >= 50.0f && !InBreakableCc(dt) && !DamageImmune(dt) && !DiscPressHold(c))
             WandShot(c, dt);
+        else if (DiscPressHold(c) && bot->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+            bot->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);  // disc.press bit 1: a running wand stops too
     }
 }  // namespace BrainImpl
