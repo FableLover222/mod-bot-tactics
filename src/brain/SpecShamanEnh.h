@@ -37,6 +37,16 @@ namespace BrainImpl
         EF_SURV = 16    // Shamanistic Rage / Maelstrom heal earlier
     };
 
+    // enh.r1 bits (Params.h ENH_R1, SHAMAN_DPS_R1.md); bit 1 (Wind Shear kept for heals) is RoleRanged.h SDR_KICKSAVE
+    enum : uint32
+    {
+        NR1_TOTEM = 2,   // totem economy: the Tremor a fear team needs stays, no Strength of Earth over it
+        NR1_MW = 4,      // Maelstrom 5: instant Hex on the free enemy healer in a kill window, instant heal for our healer
+        NR1_SR = 8,      // Shamanistic Rage below 80% under attack, or inside a stun with an enemy on us
+        NR1_LUST = 16,   // Heroism once the team fight is on
+        NR1_PURGE = 32   // Purge economy: a defensive buff only when the strikes are on cooldown (or HoF / HoP / target low)
+    };
+
     struct EnhMem
     {
         uint32 groundMs = 0;   // last Grounding Totem try (EF_GROUND)
@@ -164,7 +174,11 @@ namespace BrainImpl
         // Shamanistic Rage (off-GCD): damage reduction + mana
         // EF_SURV: at 75% (30% less damage for 15 s on a 1 min cooldown: R1 Arms duels last 22 s, at 60% half of it is
         // lost with us)
-        if ((hp < ((fb & EF_SURV) ? 75.0f : 60.0f) && attacked) || ManaPct(bot) < 15.0f)
+        uint32 const nr1 = ShamDpsR1(c);
+        // enh.r1 NR1_SR: at 80% (SHAMAN_DPS_R1.md: one Shamanistic Rage per match at 56-59% health while the owner's rogue
+        // killed the Enhancement in 45-63 s); the stun case is EnhControlled
+        float const srHp = (nr1 & NR1_SR) ? 80.0f : ((fb & EF_SURV) ? 75.0f : 60.0f);
+        if ((hp < srHp && attacked) || ManaPct(bot) < 15.0f)
             Cast(c, bot, SH_SRAGE, "shamanistic rage");
         uint32 mw = MaelstromStacks(bot);
         // instant heal with 5 Maelstrom stacks
@@ -174,6 +188,23 @@ namespace BrainImpl
             mwHealHp = (t && Hp(t) < 30.0f && !DamageImmune(t) && !InBreakableCc(t)) ? 35.0f : 60.0f;
         if (mw >= 5 && hp < mwHealHp && Cast(c, bot, SH_HW, "healing wave (maelstrom)"))
             return true;
+        // enh.r1 NR1_MW (SHAMAN_DPS_R1.md): five Maelstrom stacks make Hex and Healing Wave instant too (Spell.dbc 53817
+        // EffectSpellClassMask: Lightning Bolt, Chain Lightning, Healing Wave, Lesser Healing Wave, Chain Heal, Hex).
+        // Our healer below 40% gets the instant Healing Wave; in a kill window (target below 60% or in a hard CC) the free
+        // enemy healer gets the instant Hex (a 1.5 s cast otherwise).
+        if ((nr1 & NR1_MW) && mw >= 5 && !bot->duel)
+        {
+            Player* h = c.healer;
+            if (h && h != bot && h->IsAlive() && Hp(h) < 40.0f && Dist(bot, h) < 38.0f && Los(bot, h) &&
+                Cast(c, h, SH_HW, "healing wave (maelstrom, healer)"))
+                return true;
+            if (t && (Hp(t) < 60.0f || HardCcLeft(t) > 1000) && !DamageImmune(t))
+                for (Player* e : c.enemies)
+                    if (e != t && IsHealerP(e) && !InBreakableCc(e) && !Controlled(e) && !DamageImmune(e) &&
+                        !BtPvp::HasDamageOverTime(e) && BtPvp::DrAllows(e, Rank(c, SH_HEX)) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                        Cast(c, e, SH_HEX, "hex (maelstrom, healer)"))
+                        return true;
+        }
         // EF_CLAW: Stoneclaw Totem as a shield. With Glyph of Stoneclaw Totem (in the PvP build) the drop puts an absorb
         // of 4x the totem's health on us for 15 s; 30 s cooldown, earth slot (the totem also taunts pets). Under attack
         // below 80%, not while the shield is still on. R1: 0.0 Stoneclaws per duel.
@@ -240,7 +271,11 @@ namespace BrainImpl
                     fear = true;
         // EF_EARTH: a Tremor that was just replaced / left behind comes back after 8 s at the earliest unless somebody is
         // feared right now (R1 vs Shadow priest: 4.6 Tremor + 1.9 Strength of Earth per 25 s duel, each replacing the other)
-        bool const tremorOk = !(fb & EF_EARTH) || feared || c.now - em.tremorMs > 8000;
+        // enh.r1 NR1_TOTEM: the same limit (10 s) without the rest of EF_EARTH. Live: 2 Tremors + 1 Strength of Earth per
+        // 53 s match vs the owner's rogue + Disc; bench 11-22: 8.1 Tremors + 6.1 Strength of Earth per 103 s match vs
+        // warrior + Disc - the two replaced each other every GCD while a priest stood within 20 yd.
+        bool const tremorOk = (!(fb & EF_EARTH) && !(nr1 & NR1_TOTEM)) || feared ||
+                              c.now - em.tremorMs > ((fb & EF_EARTH) ? 8000u : 10000u);
         if (fear && tremorOk && !TotemNear(c, SH_TREMOR, 25.0f) && Cast(c, bot, SH_TREMOR, "tremor totem"))
         {
             em.tremorMs = c.now;
@@ -266,11 +301,17 @@ namespace BrainImpl
             Cast(c, bot, SH_EARTHBIND, "earthbind totem"))
             return true;
         // Purge a defensive buff off the target (Ice Barrier, PW: Shield, Hand of Freedom / Protection, Innervate)
+        // enh.r1 NR1_PURGE (SHAMAN_DPS_R1.md): a Purge is a GCD the strikes do not get (bench 11-22: 8-9 Purges per match,
+        // 5 Stormstrikes in 103 s). Hand of Freedom / Protection always; the shields only when no strike is ready or the
+        // target is below 50%.
+        bool const purgeAll = !(nr1 & NR1_PURGE) || Hp(t) < 50.0f ||
+                              (OnCd(bot, Rank(c, SH_STORMSTRIKE)) && OnCd(bot, Rank(c, SH_LAVALASH)) && OnCd(bot, Rank(c, SH_EARTHSHOCK)));
         if (!InBreakableCc(t))
             for (uint32 b : {11426u, 13031u, 13032u, 13033u, 27134u, 33405u, 43038u, 43039u, 48065u, 48066u, 1044u, 1022u,
                              5599u, 10278u, 29166u, 17u, 592u, 600u, 3747u, 6065u, 6066u, 10898u, 10899u, 10900u, 10901u,
                              25217u, 25218u, 48065u})
-                if (t->HasAura(b) && Cast(c, t, SH_PURGE, "purge (defensive buff)"))
+                if (t->HasAura(b) && (purgeAll || b == 1044u || b == 1022u || b == 5599u || b == 10278u) &&
+                    Cast(c, t, SH_PURGE, "purge (defensive buff)"))
                     return true;
         // Hex as a reset when we lose the trade (target not in a DR'd / immune state)
         if (hp < 35.0f && Hp(t) > hp + 20.0f && !Controlled(t) && c.enemies.size() == 1 && Cast(c, t, SH_HEX, "hex (reset)"))
@@ -281,6 +322,7 @@ namespace BrainImpl
             // EF_EARTH: not over a Tremor we want, nor (vs a ranged target) over the Earthbind that keeps our snares off
             // EF_CLAW: the Stoneclaw Totem keeps the slot for 8 s (it taunts pets; the next totem is one more GCD)
             bool const earthBusy = ((fb & EF_EARTH) && (fear || (!IsMeleeP(t) && c.now - em.bindMs < 15000))) ||
+                                   ((nr1 & NR1_TOTEM) && fear) ||
                                    ((fb & EF_CLAW) && c.now - em.clawMs < 8000);
             if (!earthBusy && !TotemNear(c, SH_SOE, 20.0f) && Cast(c, bot, SH_SOE, "strength of earth totem"))
                 return true;
@@ -298,10 +340,37 @@ namespace BrainImpl
             !InBreakableCc(t) && !OurCcNear(c, 20.0f) && ManaPct(bot) > 25.0f && Cast(c, bot, SH_FIREELE, "fire elemental totem"))
             return true;
         // Heroism / Bloodlust in the kill window
-        if (killWindow && bot->IsWithinMeleeRange(t) && !bot->HasAura(SH_SATED) && !bot->HasAura(SH_EXHAUSTION) &&
+        // enh.r1 NR1_LUST (SHAMAN_DPS_R1.md): in a team fight once it is on - the target below 80% or the enemy healer in a
+        // hard CC - not only in the kill window
+        bool lustNow = killWindow;
+        if ((nr1 & NR1_LUST) && !bot->duel && c.enemies.size() >= 2 && !DamageImmune(t))
+        {
+            lustNow = lustNow || Hp(t) < 80.0f;
+            for (Player* e : c.enemies)
+                if (IsHealerP(e) && e != t && HardCcLeft(e) > 2000)
+                    lustNow = true;
+        }
+        if (lustNow && bot->IsWithinMeleeRange(t) && !bot->HasAura(SH_SATED) && !bot->HasAura(SH_EXHAUSTION) &&
             (Cast(c, bot, SH_HEROISM, "heroism") || Cast(c, bot, SH_BLOODLUST, "bloodlust")))
             return false;
         return false;
+    }
+
+    // enh.r1 NR1_SR: Shamanistic Rage is usable while stunned (Spell.dbc 30823 AttributesEx5 0x8): inside a stun with an
+    // enemy on us below 95% it goes out before the trinket logic (BrainImpl.h Controlled branch).
+    bool EnhControlled(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (bot->getClass() != CLASS_SHAMAN || c.s->tab != 1 || !(ShamDpsR1(c) & NR1_SR) || !bot->HasAuraType(SPELL_AURA_MOD_STUN) ||
+            Hp(bot) >= 95.0f || bot->HasAura(SH_SRAGE))
+            return false;
+        bool on = false;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && e->GetVictim() == bot && Dist(e, bot) < 8.0f)
+                on = true;
+        uint32 const id = Rank(c, SH_SRAGE);
+        SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+        return on && si && si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) && Cast(c, bot, SH_SRAGE, "shamanistic rage (stunned)", true);
     }
 
     bool EnhRotation(Ctx& c, Player* t, bool killWindow)

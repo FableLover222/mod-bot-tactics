@@ -810,6 +810,9 @@ namespace BrainImpl
             // dk.r1 bit 16 (DK R1): Icebound Fortitude inside a stun, before the medallion (SpecDkUnholy.h)
             if (DkControlled(c))
                 return true;
+            // enh.r1 bit 8 (SHAMAN_DPS_R1.md): Shamanistic Rage inside a stun with an enemy on us (SpecShamanEnh.h)
+            if (EnhControlled(c))
+                return true;
             // rogue-priest TEMP arm (disc.team / team bit 262144): Pain Suppression on ourselves inside a stun when the
             // core marks it usable while stunned (owner, live13: Disc priests "stood and took" a rogue's stun chain)
             if (bot->getClass() == CLASS_PRIEST && AiFactory::GetPlayerSpecTab(bot) == 0 && (DiscTeamX(c) & 262144u) &&
