@@ -30,6 +30,7 @@ void AddSC_bot_tactics_raid_rush();
 void AddSC_bot_tactics_raid_glory();
 void AddSC_bot_tactics_arena_bans();
 void AddSC_bot_tactics_bgregear();
+void AddSC_bot_tactics_raid_log();
 
 void Addmod_bot_tacticsScripts()
 {
@@ -61,4 +62,5 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_raid_glory();
     AddSC_bot_tactics_arena_bans();
     AddSC_bot_tactics_bgregear();
+    AddSC_bot_tactics_raid_log();  // after raid ease: sees the scaled damage
 }
