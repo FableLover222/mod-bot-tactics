@@ -36,6 +36,7 @@ namespace BrainImpl
         if (Rooted(bot) || Controlled(bot) || ForcedMove(c) || bot->IsMounted() || !bot->IsAlive())
             return false;
         bool const amHealer = IsHealerP(bot);
+        bool const hwFix = amHealer && Pm(c, PRM_CORE_HEAL_WALK_FIX) > 0.5f;
 
         Player* goal = nullptr;  // whom we walk to
         float farYd = 0.0f, stop = 0.0f, noLosFrom = 0.0f;
@@ -68,9 +69,10 @@ namespace BrainImpl
                     s.cohWalk = false;
                     return false;
                 }
-            // somebody else in reach needs us
+            // somebody else in reach needs us (core.heal_walk_fix: out to the heal reach, not 32 yd)
+            float const reach = hwFix ? Pm(c, PRM_CORE_HEAL_WALK_YD) : 32.0f;
             for (Player* a : c.allies)
-                if (a != bot && a != goal && Hp(a) < 55.0f && Dist(bot, a) < 32.0f && bot->IsWithinLOSInMap(a))
+                if (a != bot && a != goal && Hp(a) < 55.0f && Dist(bot, a) < reach && bot->IsWithinLOSInMap(a))
                 {
                     s.cohWalk = false;
                     return false;
@@ -120,6 +122,19 @@ namespace BrainImpl
 
         float const d = Dist(bot, goal);
         bool const los = d < 12.0f || bot->IsWithinLOSInMap(goal);
+        // core.heal_walk_fix (HEALWALK_GEAR_R1.md, W5): a hurt goal within heal reach and in sight gets a heal, not a
+        // walk. Before, the walk started at > team.healer_yd and ran on to 28 yd; CohesionStep returned true on every
+        // tick of it, so the heal layer never ran (Resto shaman: 0-3 heals on a dying warrior that was < 40 yd away).
+        if (hwFix && los && d <= Pm(c, PRM_CORE_HEAL_WALK_YD) && Hp(goal) < Pm(c, PRM_CORE_HEAL_WALK_HP))
+        {
+            if (s.cohWalk)
+            {
+                s.cohWalk = false;
+                StopMove(c);
+                Act(c, "cohesion: walk stopped (goal in heal reach)");
+            }
+            return false;
+        }
         if (s.cohWalk)
         {
             if (d <= stop && los)
