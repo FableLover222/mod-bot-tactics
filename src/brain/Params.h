@@ -375,6 +375,7 @@
     X(DISC_TRAINED_PS_HP,       "disc.trained_ps_hp",          50,   0, 101)   /* disc.trained bit 2: Pain Suppression on ourselves below this (+15 with two melee on us) */ \
     X(DISC_TRAINED_SCREAM_HP,   "disc.trained_scream_hp",      90,   0, 101)   /* disc.trained bit 2: Psychic Scream the melee on us below this */ \
     X(DISC_TRAINED_DP_HP,       "disc.trained_dp_hp",          60,   0, 101)   /* disc.trained bit 2: Desperate Prayer below this */ \
+    X(CORE_CLOAK_AOE,           "core.cloak_aoe",               1,   0, 1)     /* DISC_DUEL_R1.md (Core.h AoeAllResist, every class): no harmful magic AoE centred on us (Psychic Scream, Frost Nova, Howl of Terror ...) when every enemy player in its reach has Cloak of Shadows / a full immunity / is immune to it; 0 = old */ \
     X(MAGE_VS_HEALER,           "mage.vs_healer",               0,   0, 15)    /* HEALER_SURVIVAL_R1.md (SpecMageFrost.h MVH_*), the last enemy is a healer: 1 step out of its 10 yd (HoJ, Judgement) while it is slowed / rooted; 2 Polymorph it for Evocation below mage.vsh_mana; 4 Deep Freeze held until it is below mage.vsh_df_hp or its trinket is down; 8 Spellsteal its Divine Plea / Sacred Shield / Hand of Freedom at any mana */ \
     X(MAGE_VSH_MANA,            "mage.vsh_mana",               35,   0, 100)   /* mage.vs_healer bit 2: Polymorph + Evocation below this mana */ \
     X(MAGE_VSH_DF_HP,           "mage.vsh_df_hp",              60,   0, 101)   /* mage.vs_healer bit 4: Deep Freeze on the last enemy healer only below this */ \

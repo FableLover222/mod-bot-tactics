@@ -454,6 +454,45 @@ namespace BrainImpl
         return (si->GetSchoolMask() & SPELL_SCHOOL_MASK_MAGIC) || si->Id == P_WAND;
     }
 
+    // core.cloak_aoe (DISC_DUEL_R1.md): the same gate for a harmful magic AoE centred on us (Psychic Scream, Frost Nova,
+    // Howl of Terror, Hungering Cold, Thunderstorm, Dragon's Breath / Cone of Cold in front ...). CloakBlocks only sees a
+    // cast's target, and these are cast on ourselves: the owner's Disc duels had 2 of 14 Screams go into his Cloak of
+    // Shadows (31224, 90% spell resist), the 26 s cooldown wasted. No cast when every enemy player in its reach is under
+    // Cloak / a full immunity / immune to it (an AoE with nobody in reach keeps the old behaviour).
+    bool AoeAllResist(Ctx const& c, SpellInfo const* si)
+    {
+        if (!si || Pm(c, PRM_CORE_CLOAK_AOE) <= 0.5f || si->IsPositive() || !(si->GetSchoolMask() & SPELL_SCHOOL_MASK_MAGIC))
+            return false;
+        float radius = 0.0f;
+        bool cone = false;
+        for (SpellEffectInfo const& eff : si->GetEffects())
+        {
+            if (!eff.IsEffect())
+                continue;
+            for (Targets t : {eff.TargetA.GetTarget(), eff.TargetB.GetTarget()})
+            {
+                bool const cn = t == TARGET_UNIT_CONE_ENEMY_24 || t == TARGET_UNIT_CONE_ENEMY_54 || t == TARGET_UNIT_CONE_ENEMY_104;
+                if (t == TARGET_UNIT_SRC_AREA_ENEMY || cn)
+                {
+                    radius = std::max(radius, eff.CalcRadius(c.bot));
+                    cone = cone || cn;
+                }
+            }
+        }
+        if (radius <= 0.0f)
+            return false;
+        uint32 inReach = 0;
+        for (Player* e : c.enemies)
+        {
+            if (c.bot->GetDistance(e) > radius || (cone && !c.bot->HasInArc(float(M_PI) / 2.0f, e)))
+                continue;
+            ++inReach;
+            if (!e->HasAura(31224) && !DamageImmune(e) && !e->IsImmunedToSpell(si, c.bot))
+                return false;  // somebody in reach takes it
+        }
+        return inReach > 0;
+    }
+
     // an enemy of the arena team that is alive but not visible now (stealth / vanish, or never seen since the gates)
     bool EnemyUnseen(Ctx& c)
     {
@@ -1034,6 +1073,8 @@ namespace BrainImpl
             return false;
         bool hostile = tgt != bot && bot->IsHostileTo(tgt);
         if (hostile && CloakBlocks(c, tgt, si))
+            return false;
+        if (!hostile && AoeAllResist(c, si))  // core.cloak_aoe: our AoE would only hit a Cloak of Shadows
             return false;
         if (tgt != bot)
         {
