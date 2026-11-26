@@ -1,3 +1,16 @@
+        // "out of combat": the flag, or (sh5 bench: the flag was set from the gate on, 0 gate wolves in 24 matches) the
+        // opener has not happened yet - everybody above 95%, nobody on us - and mana above 40%
+        bool calm = !bot->IsInCombat();
+        if (!calm && ManaPct(bot) >= 40.0f)
+        {
+            calm = true;
+            for (Player* a : c.allies)
+                if (Hp(a) < 95.0f)
+                    calm = false;
+            for (Player* e : c.enemies)
+                if (Hp(e) < 95.0f || e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                    calm = false;
+        }
 /*
  * mod-bot-tactics - PvP brain: Enhancement shaman = MELEE role + KIT_ENH + these hooks.
  *
@@ -147,11 +160,21 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             nearE = std::min(nearE, Dist(bot, e));
         float const reach = c.s->tab == 1 ? 8.0f : 30.0f;  // where the spec starts to fight
+        // "out of combat": the flag, or (sh5 bench: the flag never cleared at the gate, 0 gate wolves in 24 matches) nobody
+        // on us yet, full health and the enemy still out of reach
+        bool calm = !bot->IsInCombat();
+        if (!calm && Hp(bot) >= 95.0f)
+        {
+            calm = true;
+            for (Player* e : c.enemies)
+                if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                    calm = false;
+        }
         if (bot->HasAura(SH_GHOSTWOLF))
         {
             if (w.mode == GWM_NONE)
                 return false;  // another rule's form (Enhancement gap closer / enh.fable EF_WOLF)
-            if (w.mode == GWM_PREP && !bot->IsInCombat() && nearE > reach && c.now - w.inMs < 20000)
+            if (w.mode == GWM_PREP && calm && nearE > reach && c.now - w.inMs < 20000)
                 return false;  // the layers walk us on, faster
             if (w.mode == GWM_ESCAPE)
             {
@@ -171,9 +194,9 @@ namespace BrainImpl
         if (!bot->HasSpell(16287) || Rooted(bot) || Slowed(bot) || c.now - w.outMs < 3000)
             return false;
         // (a) preparation / gate
-        if (!bot->IsInCombat())
+        if (calm)
         {
-            if (MovingNow(bot) && nearE > reach + 10.0f && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gate)"))
+            if (nearE > reach + 10.0f && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gate)"))
             {
                 w.mode = GWM_PREP;
                 w.inMs = c.now;
