@@ -105,8 +105,9 @@ namespace BrainImpl
     }
 
     // SHAMAN_DPS_R1 (ele.r1 / enh.r1 bit SDR_KICKSAVE): Wind Shear (6 s cooldown, 2 s school lock - Spell.dbc 57994) is
-    // kept for heals, CC and casts that lock the healer's heals. A Disc / Holy priest's Mind Blast is not kicked: a 2 s lock of its
-    // damage school costs the healer nothing, and the next Penance / Flash Heal then meets a Wind Shear on cooldown
+    // kept for heals, CC and casts that lock the healer's heals. A Disc / Holy priest's Mind Blast is not kicked: a
+    // 2 s lock of its damage school costs the healer nothing, and the next Penance / Flash Heal then meets a Wind Shear on
+    // cooldown
     // (bench4 live55 baseline: 4.75 Wind Shears per match on a healer's damage casts, 1.5 on heals).
     enum : uint32 { SDR_KICKSAVE = 1 };
     // ele.r1 bits (SpecShamanEle.h)
