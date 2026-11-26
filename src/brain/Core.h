@@ -245,6 +245,9 @@ namespace BrainImpl
     {
         ObjectGuid kill;
         uint32 killSince = 0;
+        // team.follow_human: the human leader's current target and since when it holds
+        ObjectGuid leadTgt;
+        uint32 leadSince = 0;
         uint32 updMs = 0;
         uint32 lastSeen = 0;
         // CC announced by a teammate (e.g. Psychic Scream in ~0.5 s): damage dealers stop hitting it now
@@ -1853,6 +1856,61 @@ namespace BrainImpl
         if (c.now - co.updMs < 400 && co.updMs)
             return;
         co.updMs = c.now;
+        // team.follow_human (TEAM3V3_PURE_BLUE_R1.md). Owner 3v3 parena_20261126_125121: Red (human) sat on the MM hunter,
+        // Blue's Frostbolts went to the Ret (13-46 s) and the Disc (46-68 s) - the score below (100 - HP, sticky, focus_sync)
+        // let Blue's own damage pull the kill target off the human's. With the key the human's target IS the kill target
+        // once he has held it team.follow_ms (a tab / misclick does not flip the team). Not while it is immune, in our
+        // breakable CC or out of his reach, and not while he is CC'd or has no target: then the coach keeps its own pick.
+        // Value 2 (bench only): a brain melee DPS of our team stands in for the human.
+        if (uint32 const fh = uint32(Pm(c, PRM_TEAM_FOLLOW_HUMAN)); fh && c.bg && c.bg->isArena() && !c.bot->duel)
+        {
+            Player* lead = nullptr;
+            for (Player* a : c.allies)
+                if (a != c.bot && !IsHealerP(a) && IsRealPlayer(a))
+                {
+                    lead = a;
+                    break;
+                }
+            if (!lead && (fh & 2u))
+                for (Player* a : c.allies)
+                    if (!IsHealerP(a) && IsMeleeP(a) && BrainDriven(a))
+                    {
+                        lead = a;
+                        break;
+                    }
+            if (lead && !Controlled(lead))
+            {
+                Unit* lt = lead->GetVictim();
+                if (!lt)
+                    lt = ObjectAccessor::GetUnit(*lead, lead->GetTarget());
+                Player* lp = (lt && lt->GetTypeId() == TYPEID_PLAYER) ? lt->ToPlayer() : nullptr;
+                if (lp && std::find(c.enemies.begin(), c.enemies.end(), lp) == c.enemies.end())
+                    lp = nullptr;
+                if (!lp)
+                {
+                    co.leadTgt.Clear();
+                    co.leadSince = 0;
+                }
+                else
+                {
+                    if (co.leadTgt != lp->GetGUID())
+                    {
+                        co.leadTgt = lp->GetGUID();
+                        co.leadSince = c.now;
+                    }
+                    if (c.now - co.leadSince >= uint32(Pm(c, PRM_TEAM_FOLLOW_MS)) && !DamageImmune(lp) && !InBreakableCc(lp) &&
+                        Dist(lead, lp) < 45.0f)
+                    {
+                        if (co.kill != lp->GetGUID())
+                        {
+                            co.kill = lp->GetGUID();
+                            co.killSince = c.now;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         Player* cur = co.kill ? ObjectAccessor::FindPlayer(co.kill) : nullptr;
         bool curOk = cur && std::find(c.enemies.begin(), c.enemies.end(), cur) != c.enemies.end();
         Player* best = nullptr;
@@ -1947,6 +2005,42 @@ namespace BrainImpl
                 if (!alt || Dist(c.bot, e) < Dist(c.bot, alt))
                     alt = e;
         return alt;
+    }
+
+    // TEAM3V3_PURE_BLUE_R1: how many enemies work on ally a now - enemy players (not in hard / our breakable CC) whose
+    // victim or target it is (a melee within 8 yd, a ranged one within 40 yd), plus enemy pets in melee on it (a DK
+    // ghoul, a hunter pet). meleeOut: the free enemy melee player closest to a, if any.
+    int PressCount(Ctx& c, Player* a, Player** meleeOut = nullptr)
+    {
+        int n = 0;
+        Player* mel = nullptr;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || InBreakableCc(e))
+                continue;
+            if (e->GetVictim() != a && e->GetTarget() != a->GetGUID())
+                continue;
+            float const d = Dist(e, a);
+            if (IsMeleeP(e) ? d > 8.0f : d > 40.0f)
+                continue;
+            ++n;
+            if (IsMeleeP(e) && (!mel || d < Dist(mel, a)))
+                mel = e;
+        }
+        for (Player* e : c.enemies)
+            if (Pet* p = e->GetPet())
+                if (p->IsAlive() && p->GetVictim() == a && p->GetDistance(a) < 6.0f && !p->HasUnitState(UNIT_STATE_CONTROLLED))
+                    ++n;
+        if (meleeOut)
+            *meleeOut = mel;
+        return n;
+    }
+
+    // ally a is under pressure: 2+ enemies on it, or below hpLine with one
+    bool AllyPressed(Ctx& c, Player* a, float hpLine)
+    {
+        int const n = PressCount(c, a);
+        return n >= 2 || (n >= 1 && Hp(a) < hpLine);
     }
 
 }  // namespace BrainImpl
