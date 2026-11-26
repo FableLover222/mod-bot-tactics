@@ -157,7 +157,7 @@ namespace BrainImpl
                 if (Hp(a) < 95.0f)
                     calm = false;
             for (Player* e : c.enemies)
-                if (Hp(e) < 95.0f || e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                if (Hp(e) < 95.0f || (e->GetVictim() == bot && Dist(bot, e) < 8.0f))  // (a target alone is no opener: the enemy picks us at the gate)
                     calm = false;
         }
         if (bot->HasAura(SH_GHOSTWOLF))
@@ -181,7 +181,7 @@ namespace BrainImpl
             Act(c, "leave ghost wolf");
             return false;
         }
-        if (!bot->HasSpell(16287) || Rooted(bot) || Slowed(bot) || c.now - w.outMs < 3000)
+        if (!(bot->HasSpell(16287) || bot->HasAura(16287)) || Rooted(bot) || Slowed(bot) || c.now - w.outMs < 3000)
             return false;
         // (a) preparation / gate
         if (calm)
