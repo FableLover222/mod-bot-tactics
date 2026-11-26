@@ -160,14 +160,17 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             nearE = std::min(nearE, Dist(bot, e));
         float const reach = c.s->tab == 1 ? 8.0f : 30.0f;  // where the spec starts to fight
-        // "out of combat": the flag, or (sh5 bench: the flag never cleared at the gate, 0 gate wolves in 24 matches) nobody
-        // on us yet, full health and the enemy still out of reach
+        // "out of combat": the flag, or (sh5 bench: no gate wolf in 24 matches - the flag is set from the gate on) the opener
+        // has not happened yet - everybody above 95%, nobody on us - with mana above 40%
         bool calm = !bot->IsInCombat();
-        if (!calm && Hp(bot) >= 95.0f)
+        if (!calm && ManaPct(bot) >= 40.0f)
         {
             calm = true;
+            for (Player* a : c.allies)
+                if (Hp(a) < 95.0f)
+                    calm = false;
             for (Player* e : c.enemies)
-                if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                if (Hp(e) < 95.0f || e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
                     calm = false;
         }
         if (bot->HasAura(SH_GHOSTWOLF))
