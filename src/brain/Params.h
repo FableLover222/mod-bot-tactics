@@ -405,7 +405,8 @@
     X(DISC_PRESS,               "disc.press",                   0,   0, 7)     /* TEAM3V3_PURE_BLUE_R1.md (SpecPriestDisc.h DiscPress*), team fight, any teammate under pressure (2+ enemies on it, or below disc.press_hp with one): 1 heal first - no damage spell, Mana Burn, wand, offensive dispel or bait, Shadowfiend only below disc.press_fiend_mana; 2 Psychic Scream when 2+ enemy melee units (pets count: the DK ghoul) are on us below disc.press_scream_hp; 4 Fear Ward back on cooldown in combat vs a fear comp (priest / warlock / warrior with Intimidating Shout), on the pressed teammate a fearer is next to, else on ourselves */ \
     X(DISC_PRESS_HP,            "disc.press_hp",               70,   0, 101)   /* disc.press: a teammate below this with one enemy on it is under pressure */ \
     X(DISC_PRESS_FIEND_MANA,    "disc.press_fiend_mana",       30,   0, 101)   /* disc.press bit 1: Shadowfiend under pressure only below this own mana */ \
-    X(DISC_PRESS_SCREAM_HP,     "disc.press_scream_hp",        80,   0, 101)   /* disc.press bit 2 */
+    X(DISC_PRESS_SCREAM_HP,     "disc.press_scream_hp",        80,   0, 101)   /* disc.press bit 2 */ \
+    X(MAGE_TEAM,                "mage.team",                    0,   0, 3)     /* TEAM3V3_PURE_BLUE_R1.md (SpecMageFrost.h MageTeamPeel): 1 peel the enemy bursting on a teammate (Avenging Wrath, Recklessness, Death Wish, Bladestorm-free burst list) or the melee training our pressed healer (DK + ghoul): Deep Freeze when frozen, else elemental Freeze, Polymorph (no DoT, nobody of ours on it), Frost Nova in reach; 2 keep Deep Freeze for that peel while a teammate is under melee pressure (no shatter / kill-window Deep Freeze unless the target is below 25%) */
 // clang-format on
 
 namespace BrainImpl

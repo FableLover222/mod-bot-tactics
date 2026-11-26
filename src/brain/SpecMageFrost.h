@@ -867,6 +867,121 @@ namespace BrainImpl
         return false;
     }
 
+    // ------------------------------------------------------------------------------------------------
+    // mage.team (TEAM3V3_PURE_BLUE_R1.md). Owner 3v3 parena_20261126_125121 (vs Disc + MM + Ret): Blue's Deep Freeze went
+    // on the Ret at 40.8 s as a shatter, his Frost Nova at 50 s on their Disc - nothing was left when the Ret's Avenging
+    // Wrath (65.6 s) killed Red at 68.7 s. 125445 (vs Arms + UH + HPal): Nova, Deep Freeze, Cheap Shot, Dismantle,
+    // Kidney all went on the warrior, one Polymorph on the DK at 20.4 s, nothing on the ghoul; the DK + ghoul killed Pure
+    // at 26 s.
+    // The enemy to peel: one with a burst cooldown up (GuardBurst) hitting a teammate, else a free melee training our
+    // healer while she is under pressure (2+ units on her - the ghoul counts).
+    Player* MageTeamPeelTarget(Ctx& c, bool* burstOut = nullptr)
+    {
+        Player* bot = c.bot;
+        Player* best = nullptr;
+        int bestRank = 0;
+        for (Player* e : c.enemies)
+        {
+            if (Controlled(e) || InBreakableCc(e) || DamageImmune(e) || IsHealerP(e))
+                continue;
+            Unit* v = e->GetVictim();
+            Player* a = (v && v->GetTypeId() == TYPEID_PLAYER) ? v->ToPlayer() : nullptr;
+            if (!a || a == bot || std::find(c.allies.begin(), c.allies.end(), a) == c.allies.end())
+                continue;
+            if (IsMeleeP(e) ? Dist(e, a) > 8.0f : Dist(e, a) > 40.0f)
+                continue;
+            int rank = 0;
+            if (GuardBurst(e))
+                rank = 2;
+            else if (a == c.healer && IsMeleeP(e) && Dist(e, a) <= 6.0f && PressCount(c, a) >= 2)
+                rank = 1;
+            if (rank > bestRank || (rank && rank == bestRank && best && Dist(bot, e) < Dist(bot, best)))
+            {
+                best = e;
+                bestRank = rank;
+            }
+        }
+        if (burstOut)
+            *burstOut = bestRank == 2;
+        return best;
+    }
+
+    // mage.team bit 1: Deep Freeze (frozen / Fingers of Frost), else the elemental's Freeze (Deep Freeze next tick), else
+    // Polymorph (no DoT on it, none of ours hitting it), else Frost Nova in reach
+    bool MageTeamPeel(Ctx& c)
+    {
+        if (!(uint32(Pm(c, PRM_MAGE_TEAM)) & 1u) || c.world || c.enemies.size() < 2)
+            return false;
+        Player* bot = c.bot;
+        bool burst = false;
+        Player* e = MageTeamPeelTarget(c, &burst);
+        if (!e || e->HasAura(A_BLADESTORM) || MageSpellWall(e))
+            return false;
+        for (Player* o : c.enemies)
+            if (o != e && InBreakableCc(o) && Dist(o, e) < 12.0f)
+                return false;
+        MageMem& m = MageOf(c);
+        uint32 const nova = Rank(c, M_NOVA), df = Rank(c, M_DEEPFREEZE);
+        bool const inReach = Dist(bot, e) < 30.0f && Los(bot, e);
+        if (df && !OnCd(bot, df) && inReach && !e->HasAura(48792) && MageFrozen(c, e) && BtPvp::DrAllows(e, df) &&
+            Cast(c, e, M_DEEPFREEZE, burst ? "team: deep freeze (peel burst)" : "team: deep freeze (peel healer train)", true))
+            return true;
+        bool const rootOk = !Rooted(e) && !e->HasAura(A_HOF) && nova && BtPvp::DrAllows(e, nova);
+        if (rootOk && df && !OnCd(bot, df) && !e->HasAura(48792) && c.now - m.freezeMs > 1500)
+            if (Creature* pet = WaterElemental(bot))
+                if (pet->HasSpell(M_PET_FREEZE) && !pet->HasSpellCooldown(M_PET_FREEZE) && pet->GetDistance(e) < 29.0f &&
+                    pet->IsWithinLOSInMap(e))
+                {
+                    m.freezeMs = c.now;
+                    if (pet->HasUnitState(UNIT_STATE_CASTING))
+                        pet->InterruptNonMeleeSpells(false);
+                    if (pet->CastSpell(e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), M_PET_FREEZE, false) == SPELL_CAST_OK)
+                    {
+                        Act(c, burst ? "team: elemental freeze (peel burst)" : "team: elemental freeze (peel healer train)");
+                        return true;
+                    }
+                }
+        bool mateOn = false;
+        for (Player* a : c.allies)
+            if (a != bot && !IsHealerP(a) && a->GetVictim() == e)
+                mateOn = true;
+        if (!mateOn && inReach && Rank(c, M_POLY) && c.now - m.polyMs > 2000 && !BtPvp::HasDamageOverTime(e) &&
+            BtPvp::DrAllows(e, Rank(c, M_POLY)) && (MageCastOk(c, CastMsOf(c, M_POLY)) || MageTurret(c)) &&
+            Cast(c, e, M_POLY, burst ? "team: polymorph (peel burst)" : "team: polymorph (peel healer train)"))
+        {
+            m.polyMs = c.now;
+            return true;
+        }
+        if (rootOk && !OnCd(bot, nova) && Dist(bot, e) <= 9.0f && Cast(c, bot, M_NOVA, "team: frost nova (peel)", true))
+        {
+            c.s->kiteUntil = c.now + 1500;
+            return true;
+        }
+        return false;
+    }
+
+    // mage.team bit 2: a teammate (not us) has an enemy melee on it under pressure - Deep Freeze stays for the peel
+    bool MageDfReserve(Ctx& c, Unit* t)
+    {
+        if (!(uint32(Pm(c, PRM_MAGE_TEAM)) & 2u) || c.world || c.enemies.size() < 2)
+            return false;
+        if (t && t->GetTypeId() == TYPEID_PLAYER && Hp(t) < 25.0f)
+            return false;
+        // the peel target itself is never held back
+        if (t && t->GetTypeId() == TYPEID_PLAYER && MageTeamPeelTarget(c) == t->ToPlayer())
+            return false;
+        for (Player* a : c.allies)
+        {
+            if (a == c.bot)
+                continue;
+            Player* mel = nullptr;
+            int const n = PressCount(c, a, &mel);
+            if (mel && (n >= 2 || Hp(a) < 70.0f))
+                return mel != t;
+        }
+        return false;
+    }
+
     // Shared mage reflexes, run as the ranged layer's Maintain hook every tick (also while casting). true = done
     // for this tick (used the GCD, or a cast in flight that should go on).
     bool MageReflexes(Ctx& c, Player* tgt, Player* onMe, float mana, MageFlavor const& fl)
@@ -1032,6 +1147,9 @@ namespace BrainImpl
         // to the enemy healer or the damage target
         if (MagePeel(c, onMe))
             return true;
+        // mage.team bit 1 (TEAM3V3_PURE_BLUE_R1): the enemy bursting on a teammate / training our pressed healer
+        if (MageTeamPeel(c))
+            return true;
         // mage.team_cc bit 2: Freeze the free enemy healer when Deep Freeze is ready for it (the Deep Freeze follows
         // below: 5 s without dispels and heals). While that is possible the Freeze is not spent on the damage target,
         // unless we need the peel (below 50%).
@@ -1132,7 +1250,7 @@ namespace BrainImpl
                 // (mage.peel bit 16: at once while the root is on - owner 3v3 16:27: 7 Frost Novas, 1 Deep Freeze; the
                 // root ends early under our team's damage and the kite takes us beyond 12 yd before it is "about to end")
                 bool meleeNear = IsMeleeP(e) && ((Dist(bot, e) <= 12.0f && RootLeft(e) < 3000) || MagePeelDfNow(c, e));
-                bool killWin = e == tgt && Hp(e) < 45.0f;
+                bool killWin = e == tgt && Hp(e) < 45.0f && !MageDfReserve(c, e);  // (mage.team bit 2: kept for the peel)
                 // mage.team_cc bit 2: the frozen enemy healer (our Freeze, a Frost Nova) - 5 s without dispels and heals
                 bool healerWin = (teamCc & 2) && e == ccHealer;
                 if ((meleeNear || killWin || healerWin) && BtPvp::DrAllows(e, Rank(c, M_DEEPFREEZE)) &&
@@ -1527,6 +1645,8 @@ namespace BrainImpl
         if (Player* lh = MageLoneHealer(c, MVH_DFHOLD))
             if (lh == t && th >= Pm(c, PRM_MAGE_VSH_DF_HP) && EnemyTrinketUp(lh))
                 dfHeld = true;
+        if (t->GetTypeId() == TYPEID_PLAYER && MageDfReserve(c, t))  // mage.team bit 2 (TEAM3V3_PURE_BLUE_R1)
+            dfHeld = true;
         if (!dfHeld && frozen && BtPvp::DrAllows(t, Rank(c, M_DEEPFREEZE)) && Cast(c, t, M_DEEPFREEZE, "deep freeze (shatter)"))
             return true;
         // Shatter: Ice Lance on a frozen target (moving, or when a Frostbolt cannot finish)
