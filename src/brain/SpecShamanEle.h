@@ -223,7 +223,9 @@ namespace BrainImpl
         uint32 const lvb = Rank(c, E_LVB);
         if (!lvb || bot->HasSpellCooldown(lvb) || bot->HasAura(E_EM) || Dist(bot, t) > 30.0f || !Los(bot, t))
             return false;
-        if (Hp(t) > 95.0f && AttackersOf(c, bot) == 0)  // not a pre-pull: the target is hurt or we are in the fight
+        // the target is hurt (below 90%): not on the opener - sh2 vs warrior + Disc cast it at 6.5 s, right after the first Flame
+        // Shock, and sat the haste out in the Charge stun ("we are attacked" was true from the Charge on)
+        if (Hp(t) >= 90.0f || MovingNow(bot))
             return false;
         if (!Cast(c, bot, E_EM, "elemental mastery (lava burst)", true))
             return false;
