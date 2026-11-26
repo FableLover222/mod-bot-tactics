@@ -538,8 +538,8 @@ namespace BrainImpl
             for (Player* f : fearers)
             {
                 float const d = Dist(f, a);
-                bool const near = f->getClass() == CLASS_WARLOCK ? (d <= 12.0f || f->GetTarget() == a->GetGUID()) : d <= (f->getClass() == CLASS_PRIEST ? 12.0f : 10.0f);
-                if (near && !Controlled(f))
+                bool const isNear = f->getClass() == CLASS_WARLOCK ? (d <= 12.0f || f->GetTarget() == a->GetGUID()) : d <= (f->getClass() == CLASS_PRIEST ? 12.0f : 10.0f);
+                if (isNear && !Controlled(f))
                     tgt = a;
             }
         }
