@@ -1,16 +1,3 @@
-        // "out of combat": the flag, or (sh5 bench: the flag was set from the gate on, 0 gate wolves in 24 matches) the
-        // opener has not happened yet - everybody above 95%, nobody on us - and mana above 40%
-        bool calm = !bot->IsInCombat();
-        if (!calm && ManaPct(bot) >= 40.0f)
-        {
-            calm = true;
-            for (Player* a : c.allies)
-                if (Hp(a) < 95.0f)
-                    calm = false;
-            for (Player* e : c.enemies)
-                if (Hp(e) < 95.0f || e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
-                    calm = false;
-        }
 /*
  * mod-bot-tactics - PvP brain: Enhancement shaman = MELEE role + KIT_ENH + these hooks.
  *
