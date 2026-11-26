@@ -606,6 +606,8 @@ namespace BrainImpl
     // a duel with the potion ban). In a safe window (DiscSafeWindow at disc.regen_safe_hp): bit 2 a drink when the core
     // has us out of combat; bit 1 Hymn of Hope when no interrupt can reach us within 3 s (the Shadowfiend first when it
     // is ready: it returns a share of the maximum mana the Hymn raises).
+    bool DiscDuelDotFirst(Ctx& c);  // disc.duel bit 4 (below)
+
     bool DiscRegen(Ctx& c)
     {
         uint32 rg = uint32(Pm(c, PRM_DISC_REGEN));
@@ -657,12 +659,83 @@ namespace BrainImpl
             uint32 hymn = Rank(c, P_HYMN_HOPE);
             if (hymn && Ready(c, hymn) && !InterruptThreat(c, 3000))
             {
+                if (DiscDuelDotFirst(c))  // disc.duel bit 4
+                    return true;
                 Player* ft = DamageTarget(c);
                 if (ft && !InBreakableCc(ft) && !SpellImmune(c, ft) && Cast(c, ft, P_FIEND, "regen: shadowfiend (before hymn)"))
                     return true;
                 if (Cast(c, bot, P_HYMN_HOPE, "regen: hymn of hope"))
                     return true;
             }
+        }
+        return false;
+    }
+
+    // ---- disc.duel (DISC_DUEL_R1.md): a 1v1 against one enemy melee. Owner's duels vs his Assassination rogue: "if Pure
+    // would use Fear on each cooldown, I would probably lose". Replays: 2 of 14 Screams into his Cloak, 15-33 s per duel
+    // with the Scream ready and him in reach (our own SW:Pain / Devouring Plague blocked it: the fear holds ~1.7k damage,
+    // a DoT tick is ~500), a Hymn of Hope channel during our fear left him free to restealth, Sap and bandage.
+    Player* DiscDuelFoe(Ctx& c)
+    {
+        if (c.allies.size() != 1 || c.enemies.size() != 1 || EnemyUnseen(c))
+            return nullptr;
+        Player* e = c.enemies[0];
+        return IsMeleeP(e) ? e : nullptr;
+    }
+
+    inline uint32 DiscDuelBits(Ctx& c) { return uint32(Pm(c, PRM_DISC_DUEL)); }
+
+    bool DiscDuelStep(Ctx& c)
+    {
+        uint32 const dd = DiscDuelBits(c);
+        if (!(dd & 3u))
+            return false;
+        Player* e = DiscDuelFoe(c);
+        Player* bot = c.bot;
+        uint32 const sid = Rank(c, P_SCREAM);
+        if (!e || !sid || Controlled(bot))
+            return false;
+        float const d = Dist(bot, e);
+        if (d > 7.5f || FearImmune(e) || DamageImmune(e) || !BtPvp::DrAllows(e, sid))
+            return false;
+        // bit 2: his Cloak ends within 1 s and the Scream is ready by then - no GCD now, the Scream goes the first tick after
+        if (dd & 2u)
+            if (Aura* cl = e->GetAura(31224))
+            {
+                int32 const left = cl->GetDuration();
+                uint32 const cdLeft = OnCd(bot, sid) ? bot->GetSpellCooldownDelay(sid) : 0;
+                if (left <= 1000 && int32(cdLeft) <= left + 200 && Hp(bot) > Pm(c, PRM_DISC_DUEL_HOLD_HP) && d <= 6.5f)
+                {
+                    c.co->ccPending = e->GetGUID();  // no DoT / Mind Blast on him meanwhile
+                    c.co->ccPendingMs = c.now;
+                    Act(c, "duel: gcd held for the scream (cloak ending)");
+                    return true;
+                }
+            }
+        // bit 1: Psychic Scream on cooldown (Cast / core.cloak_aoe keeps it out of the Cloak)
+        if ((dd & 1u) && Ready(c, sid) && !e->HasAura(31224) && !InBreakableCc(e) && !Controlled(e))
+        {
+            c.co->ccPending = e->GetGUID();
+            c.co->ccPendingMs = c.now;
+            if (Cast(c, bot, P_SCREAM, "duel: psychic scream (on cooldown)"))
+                return true;
+        }
+        return false;
+    }
+
+    // disc.duel bit 4: before a Hymn of Hope channel, SW:Pain on a lone stealth-class enemy (it cannot restealth with it)
+    bool DiscDuelDotFirst(Ctx& c)
+    {
+        if (!(DiscDuelBits(c) & 4u) || c.allies.size() != 1 || c.enemies.size() != 1)
+            return false;
+        Player* e = c.enemies[0];
+        if (!(e->getClass() == CLASS_ROGUE || e->getClass() == CLASS_DRUID) || SpellImmune(c, e) ||
+            e->HasAura(Rank(c, P_SWP), c.bot->GetGUID()) || Dist(c.bot, e) > 30.0f || !Los(c.bot, e))
+            return false;
+        if (Cast(c, e, P_SWP, "duel: sw:pain (before hymn, anti-restealth)"))
+        {
+            c.s->lastDotMs = c.now;
+            return true;
         }
         return false;
     }
@@ -675,6 +748,8 @@ namespace BrainImpl
         float lh = Hp(low);
         bool lowAttacked = MeleeOn(c, low, 6.0f) != nullptr;
         if (lh < Pm(c, PRM_DISC_PAINSUP_HP) && Cast(c, low, P_PAINSUP, "pain suppression"))
+            return true;
+        if (DiscDuelStep(c))  // disc.duel bits 1 / 2 (DISC_DUEL_R1)
             return true;
         if (DiscTrainedStep(c))  // disc.trained (HEALER_SURVIVAL_R1)
             return true;
