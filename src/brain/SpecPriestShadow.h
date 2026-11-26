@@ -38,7 +38,7 @@ namespace BrainImpl
     enum : uint32
     {
         SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32,
-        SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256
+        SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256, SF_CASTMORE = 512
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -89,9 +89,30 @@ namespace BrainImpl
         return tgt && Dist(bot, tgt) < 6.0f;
     }
 
+    // SF_CASTMORE (SPRIEST_R2 round 6): MageCastOk lets a cast start only when no free enemy melee can reach us before it
+    // ends - any melee, also one that is busy with our warlock. In 3v3 there is always one: the priest landed 0.9 Mind
+    // Flay per minute and almost no Vampiric Touch / Mind Blast, 6.3 SW:Pain + 5.3 Devouring Plague (instants only).
+    // Here only a melee that is on us (victim / target) and can reach us in the cast time holds the cast; a ready
+    // interrupt that reaches us still does.
+    bool ShadowFreeCast(Ctx& c, uint32 castMs)
+    {
+        if (KickThreat(c, castMs + 200) && !KickRespectAllows(c))
+            return false;
+        Player* bot = c.bot;
+        float const castSec = float(castMs) / 1000.0f;
+        for (Player* e : c.enemies)
+            if (IsMeleeP(e) && !Controlled(e) && !InBreakableCc(e) && !Rooted(e) &&
+                (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
+                Dist(bot, e) < 5.0f + e->GetSpeed(MOVE_RUN) * castSec)
+                return false;
+        return true;
+    }
+
     // a cast of castMs may start: standing under the melee only its ready kick stops it
     bool ShadowCastOk(Ctx& c, uint32 castMs)
     {
+        if (!g_shadowStand && ShadowFv(c, SF_CASTMORE))
+            return ShadowFreeCast(c, castMs);
         if (!g_shadowStand)
             return MageCastOk(c, castMs);
         return c.now < ShadowOf(c).freeUntil || !KickThreat(c, castMs + 200);
@@ -100,6 +121,14 @@ namespace BrainImpl
     // a cast-time spell when it can finish (LockCast; standing under a melee we do not walk for range)
     bool ShadowCast(Ctx& c, Unit* t, uint32 first, char const* what)
     {
+        if (!g_shadowStand && ShadowFv(c, SF_CASTMORE))
+        {
+            if (!Rank(c, first) || !Ready(c, Rank(c, first)) || !ShadowFreeCast(c, CastMsOf(c, first)))
+                return false;
+            if (MageToRange(c, t, first))
+                return true;
+            return Cast(c, t, first, what);
+        }
         if (!g_shadowStand)
             return LockCast(c, t, first, what);
         if (!Rank(c, first) || !Ready(c, Rank(c, first)) || !ShadowCastOk(c, CastMsOf(c, first)))
@@ -230,7 +259,25 @@ namespace BrainImpl
         bool const stand = ShadowStand(c, tgt, onMe);
         if (ShadowBaitInFlight(c))
             return true;
-        if (stand ? ShadowStandInFlight(c, hp) != 0 : CasterInFlight(c, 0) != 0)
+        // SF_CASTMORE: a cast / channel in flight is kept unless an interrupt or a melee that is on us gets there first
+        // (CasterInFlight cancelled it for any melee coming near)
+        if (!stand && ShadowFv(c, SF_CASTMORE))
+        {
+            Spell* cs = CastingNow(bot);
+            Spell* ch = bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
+            if (cs || ch)
+            {
+                uint32 const left = cs ? uint32(std::max<int32>(0, cs->GetCastTimeRemaining())) : 600u;
+                if (left > 200 && !ShadowFreeCast(c, left))
+                {
+                    bot->InterruptSpell(cs ? CURRENT_GENERIC_SPELL : CURRENT_CHANNELED_SPELL);
+                    Act(c, "cancel cast (threat on us)");
+                }
+                else
+                    return true;
+            }
+        }
+        else if (stand ? ShadowStandInFlight(c, hp) != 0 : CasterInFlight(c, 0) != 0)
             return true;
         RacialSustain(c, attacked);
         // Dispersion: low, or out of mana with nothing else to do
