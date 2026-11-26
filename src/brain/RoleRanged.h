@@ -127,8 +127,8 @@ namespace BrainImpl
         if (!(ShamDpsR1(c) & SDR_KICKSAVE) || !IsHealerP(e) || esi->IsPositive() || BtPvp::IsCcSpell(esi))
             return false;
         // (sh2-sh4 bench: the Wind Shears on a Disc's casts were Mana Burn 232, Penance heal 108, Penance damage 58, Mind
-        // Blast 53, Hymn of Hope 23, Smite / Holy Fire 15 each. The Mana Burns go at OUR healer (550 landed on our Disc in
-        // 32 Elemental matches): the kick keeps her mana and stays - sh2 with the first version of this bit (no kick on any
+        // Blast 53, Hymn of Hope 23, Smite / Holy Fire 15 each. The Mana Burns go at OUR healer (550 landed on our Disc in the
+        // day's ~70 Elemental matches): the kick keeps her mana and stays - sh2 with the first version of this bit (no kick on any
         // damage cast) fell from 5-27 to 1-31. A cast of the healer's own heal school (Holy: Smite, Holy Fire, Penance
         // damage; Nature for a shaman / druid) locks her heals for 2 s and stays kicked. Saved: Mind Blast and the like.)
         if (sSpellMgr->GetFirstSpellInChain(esi->Id) == 8129)
