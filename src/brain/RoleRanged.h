@@ -104,6 +104,26 @@ namespace BrainImpl
         return si ? si->GetMaxRange(false, c.bot) : 35.0f;
     }
 
+    // SHAMAN_DPS_R1 (ele.r1 / enh.r1 bit SDR_KICKSAVE): Wind Shear (6 s cooldown, 2 s school lock - Spell.dbc 57994) is
+    // kept for heals and CC. A Disc / Holy priest's Mind Blast / Smite / Holy Fire is not kicked: a 2 s lock of its
+    // damage school costs the healer nothing, and the next Penance / Flash Heal then meets a Wind Shear on cooldown
+    // (bench4 live55 baseline: 4.75 Wind Shears per match on a healer's damage casts, 1.5 on heals).
+    enum : uint32 { SDR_KICKSAVE = 1 };
+    inline uint32 ShamDpsR1(Ctx& c)
+    {
+        if (c.bot->getClass() != CLASS_SHAMAN)
+            return 0;
+        if (c.s->tab == 0)
+            return uint32(Pm(c, PRM_ELE_R1));
+        if (c.s->tab == 1)
+            return uint32(Pm(c, PRM_ENH_R1));
+        return 0;
+    }
+    inline bool ShamKickSave(Ctx& c, Player* e, SpellInfo const* esi)
+    {
+        return (ShamDpsR1(c) & SDR_KICKSAVE) && IsHealerP(e) && !esi->IsPositive() && !BtPvp::IsCcSpell(esi);
+    }
+
     // Interrupt reflex shared by every role: any enemy healer cast, or a CC / long cast by anyone, in reach of one of
     // the kit's interrupts. Returns true when one went out.
     bool InterruptReflex(Ctx& c, Kit const& k, char const* what)
@@ -123,6 +143,8 @@ namespace BrainImpl
                 continue;
             // the healer: any real cast; others: CC or long casts
             if (!IsHealerP(e) && !BtPvp::IsCcSpell(esi) && sp->GetCastTime() < 1800 && !channel)
+                continue;
+            if (ShamKickSave(c, e, esi))
                 continue;
             // hunter.r1 HR_SILENCE: the lone healer is in reach of a kill - the shot waits for its heal
             if (IsHealerP(e) && c.enemies.size() == 1 && Hp(e) < 60.0f && Hp(c.bot) > 35.0f && !esi->IsPositive() &&

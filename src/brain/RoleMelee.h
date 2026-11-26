@@ -671,6 +671,8 @@ namespace BrainImpl
             }
             if (RogueSkipHealerCast(c, e, sp))  // rogue.owner bit 32: a healer's damage cast keeps our Kick
                 continue;
+            if (ShamKickSave(c, e, esi))  // enh.r1 bit 1 (RoleRanged.h): Wind Shear kept for the heal
+                continue;
             if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
                 continue;
             for (uint32 id : k.interrupt)
