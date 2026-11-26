@@ -382,7 +382,8 @@ namespace BrainImpl
         if (esKeep)
         {
             bool const self = Hp(bot) < Pm(c, PRM_RSHAM_ES_SELF_HP) && Hp(pt) > 70.0f && (onMe || AttackersOf(c, bot) > 0) ||
-                              (RSham5(c, RS5_ESTRAIN) && (AttackersOf(c, bot) >= 2 || (onMe && !MeleeOn(c, pt, 8.0f))) && Hp(pt) > 45.0f);
+                              (RSham5(c, RS5_ESTRAIN) && c.allies.size() >= 3 &&
+                               (AttackersOf(c, bot) >= 2 || (onMe && !MeleeOn(c, pt, 8.0f))) && Hp(pt) > 45.0f);
             Player* const w = self ? bot : pt;
             if (holder == w)
                 return false;
@@ -503,7 +504,7 @@ namespace BrainImpl
                 if ((m->GetVictim() == partner || m->GetTarget() == partner->GetGUID()) && Hp(partner) < 85.0f &&
                     !Controlled(m) && !InBreakableCc(m) && !DamageImmune(m))
                 {
-                    if (!Slowed(m) && Dist(bot, m) < 20.0f && Los(bot, m) &&
+                    if (!Slowed(m) && Hp(partner) < 65.0f && mana > 30.0f && Dist(bot, m) < 20.0f && Los(bot, m) &&
                         Cast(c, m, E_FROSTSHOCK, "frost shock (peel partner)"))
                         return true;
                     if (!Slowed(m) && Dist(bot, m) <= 9.0f && !TotemNear(c, E_EARTHBIND, 10.0f) &&
