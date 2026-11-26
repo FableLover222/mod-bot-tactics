@@ -129,7 +129,10 @@ namespace BrainImpl
     //                 the first hit, while bit 2 kept her Earth Shield on the warlock) - we are the target (2+ enemies on
     //                 us, or a melee on us and none on the partner): the shield is ours, above rsham.es_self_hp too.
     //   RS5_CLAW2     the glyphed Stoneclaw shield below 90% (was 75%) once 2+ enemies are on us.
-    enum : uint32 { RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4, RS5_ESTRAIN = 8, RS5_CLAW2 = 16 };
+    enum : uint32
+    {
+        RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4, RS5_ESTRAIN = 8, RS5_CLAW2 = 16, RS5_LUST = 32, RS5_HEXGO = 64
+    };
     bool RSham5(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -690,6 +693,30 @@ namespace BrainImpl
                     sm.purgeMs = c.now;
                     return true;
                 }
+        }
+        // RS5_LUST / RS5_HEXGO (RSHAM R6, owner 2026-11-27: "the plan sounds like shit" - judge the shaman against a good
+        // 3.3 arena Resto): in 64 bench arenas the bot cast Heroism / Bloodlust 0 times (usable in arena: Spell.dbc
+        // attr4 has no NOT_IN_ARENA) and Hex 0.16 times per match. The kill window is an enemy (not immune) below 45%.
+        if (RSham5(c, RS5_LUST) || RSham5(c, RS5_HEXGO))
+        {
+            Player* low = nullptr;
+            for (Player* e : c.enemies)
+                if (Hp(e) < 45.0f && !DamageImmune(e) && !IsHealerP(e) && Dist(bot, e) < 40.0f)
+                    low = e;
+            // Heroism / Bloodlust once per fight for the kill (team not in an emergency)
+            if (low && RSham5(c, RS5_LUST) && lh >= 35.0f && ShamLust(c))
+                return true;
+            // Hex the enemy healer so the kill goes through (no DoT on it, DR, no kick in reach of the cast)
+            if (low && RSham5(c, RS5_HEXGO) && lh >= 40.0f && c.now - sm.hexMs > 2000)
+                for (Player* e : c.enemies)
+                    if (IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) && !DamageImmune(e) &&
+                        !BtPvp::HasDamageOverTime(e) && BtPvp::DrAllows(e, Rank(c, E_HEX)) && Dist(bot, e) < 30.0f &&
+                        Los(bot, e) && CastSafe(c, CastMsOf(c, E_HEX) + 200) &&
+                        Cast(c, e, E_HEX, "hex (enemy healer, kill window)"))
+                    {
+                        sm.hexMs = c.now;
+                        return true;
+                    }
         }
         if (RSham2(c, RS2_HEX) && !trained && lh >= 60.0f && c.now - sm.hexMs > 2000)
         {
