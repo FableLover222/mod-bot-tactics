@@ -111,6 +111,69 @@ namespace BrainImpl
         return RSham4(c, RS4_TRAINED) && Hp(c.bot) < 60.0f && (onMe || AttackersOf(c, c.bot) > 0);
     }
 
+    // rsham.r5 (RSHAM R5, 2026-11-26, RSHAM_R5.md). Resto vs Disc on the same comps (bench replays 11-25/26, 2700
+    // matches): with mana left both heal at about the same rate under pressure (shaman 5.1-8.2, Disc 4.5-9.0 heals per
+    // 10 s with a teammate below 50%), but the shaman regains 33-36% of its mana in the first 60 s against 41-62% for
+    // the Disc and is below 10% mana at 70-80 s (Disc 84-101 s); the partner dies with both healers at 1-3% mana.
+    //   RS5_MANAPOT   both healers carry a Runic Mana Potion / Injector (4200 mana, ~27% of the shaman's pool; not
+    //                 flagged "not usable in arena") and never drank one: the only potion of the match was a healing
+    //                 potion at 1-2% mana. Below rsham.pot_mana, own HP 50%+, off the GCD.
+    //   RS5_ESPARTNER the partner was below 70% for 59 s per match (Ret + Resto vs rogue + Disc) and had an Earth Shield
+    //                 cast on it in the last 25 s for only 42% of that time: the shield went to us whenever a melee
+    //                 touched us (and replaced our Water Shield). It stays on the partner; on us only below
+    //                 rsham.es_self_hp with the partner above 70%; a shield that is gone comes back at once.
+    //   RS5_KEYPURGE  Purge a key magic buff (Hand of Protection / Freedom / Sacrifice, Power Infusion, Innervate,
+    //                 Divine Plea, Icy Veins, Sacred Shield, Fear Ward while our team has a fear) every 3 s, also below
+    //                 shaman.resto_mana_floor (which only lets absorb shields through).
+    enum : uint32 { RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4 };
+    bool RSham5(Ctx& c, uint32 bit)
+    {
+        return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
+               (uint32(Pm(c, PRM_RSHAM_R5)) & bit) != 0;
+    }
+
+    // RS5_MANAPOT (see above). Off the GCD: the caller goes on.
+    void RShamManaPotion(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!RSham5(c, RS5_MANAPOT) || !bot->IsInCombat() || Hp(bot) < 50.0f || Controlled(bot) ||
+            c.now - c.s->lastPotionTryMs < 2000)
+            return;
+        float const mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
+        if (mana >= Pm(c, PRM_RSHAM_POT_MANA))
+            return;
+        c.s->lastPotionTryMs = c.now;
+        uint32 sp = 0;
+        if (Item* it = DiscManaItem(bot, false, sp))
+            if (bot->CastSpell(bot, sp, false, it) == SPELL_CAST_OK)
+                Act(c, "mana potion (rsham.r5)");
+    }
+
+    // RS5_KEYPURGE: a buff of e worth a Purge on its own
+    bool RShamKeyBuff(Ctx& c, Player* e)
+    {
+        static uint32 const ids[] = {1022, 1044, 6940, 10060, 29166, 54428, 12472, 53601};
+        bool fearTeam = false;
+        for (Player* a : c.allies)
+            if (a->getClass() == CLASS_WARLOCK || a->getClass() == CLASS_PRIEST || a->getClass() == CLASS_WARRIOR)
+                fearTeam = true;
+        for (auto const& kv : e->GetAppliedAuras())
+        {
+            if (!kv.second->IsPositive())
+                continue;
+            SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+            if (si->Dispel != DISPEL_MAGIC)
+                continue;
+            uint32 const first = sSpellMgr->GetFirstSpellInChain(si->Id);
+            if (first == 6346 && fearTeam)
+                return true;
+            for (uint32 id : ids)
+                if (first == id)
+                    return true;
+        }
+        return false;
+    }
+
     // arena: an enemy alive that none of us has in sight (a rogue in stealth since the gates)
     bool RShamArenaUnseen(Ctx& c)
     {
@@ -306,6 +369,24 @@ namespace BrainImpl
         for (Player* a : c.allies)
             if (a->HasAura(es, bot->GetGUID()))
                 holder = a;
+        // RS5_ESPARTNER (see RSham5): the partner keeps it; on us only when we are low and it is not
+        bool const esKeep = RSham5(c, RS5_ESPARTNER) && pt != bot && pt->IsAlive() && Dist(bot, pt) < 40.0f;
+        if (esKeep)
+        {
+            bool const self = Hp(bot) < Pm(c, PRM_RSHAM_ES_SELF_HP) && Hp(pt) > 70.0f && (onMe || AttackersOf(c, bot) > 0);
+            Player* const w = self ? bot : pt;
+            if (holder == w)
+                return false;
+            // gone: back at once (1.5 s for the aura of our last cast to land); moved: 4 s after the last cast
+            if (c.now - sm.esMs < (holder ? 4000u : 1500u))
+                return false;
+            if (Cast(c, w, E_EARTHSHIELD, holder ? "earth shield (moved, rsham.r5)" : "earth shield (partner, rsham.r5)"))
+            {
+                sm.esMs = c.now;
+                return true;
+            }
+            return false;
+        }
         // (RS4_TRAINED: the shield stays on us while we are the one trained)
         if (holder == bot && RShamTrained(c, onMe))
             return false;
@@ -388,7 +469,10 @@ namespace BrainImpl
             if (rt && !bot->HasAura(rt, bot->GetGUID()) && Cast(c, bot, E_RIPTIDE, "riptide (trained)"))
                 return true;
             uint32 const es = Rank(c, E_EARTHSHIELD);
-            if (es && !bot->HasAura(es, bot->GetGUID()) && c.now - sm.esMs > 3000 &&
+            // (RS5_ESPARTNER: only on RShamEarthShield's own terms - we low, the partner above 70%)
+            bool const esOk = !RSham5(c, RS5_ESPARTNER) || !partner || partner == bot ||
+                              (hp < Pm(c, PRM_RSHAM_ES_SELF_HP) && Hp(partner) > 70.0f);
+            if (es && esOk && !bot->HasAura(es, bot->GetGUID()) && c.now - sm.esMs > 3000 &&
                 (!partner || partner == bot || Hp(partner) > 50.0f) && Cast(c, bot, E_EARTHSHIELD, "earth shield (trained)"))
             {
                 sm.esMs = c.now;
@@ -396,6 +480,7 @@ namespace BrainImpl
             }
         }
         RacialSustain(c, onMe != nullptr);
+        RShamManaPotion(c);  // RS5_MANAPOT, off the GCD
         if (mana < (fixMana ? Pm(c, PRM_SHAMAN_RESTO_TIDE_MANA) : 35.0f) && Cast(c, bot, E_MANATIDE, "mana tide totem"))
             return true;
         // shaman.resto2 bit 32: Heroism / Bloodlust when the damage dealer of the team is on its target (30% haste for 40 s:
@@ -440,6 +525,15 @@ namespace BrainImpl
             ripHp = std::min<float>(ripHp, 75.0f);
         if (lh < ripHp && Cast(c, low, E_RIPTIDE, "riptide"))
             return true;
+        // RS5_KEYPURGE (see RSham5)
+        if (RSham5(c, RS5_KEYPURGE) && !trained && lh >= 40.0f && mana > 15.0f && c.now - sm.purgeMs > 3000)
+            for (Player* e : c.enemies)
+                if (e->IsAlive() && !InBreakableCc(e) && !e->HasAura(A_DIVINE_SHIELD) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                    RShamKeyBuff(c, e) && Cast(c, e, E_PURGE, "purge (key buff, rsham.r5)"))
+                {
+                    sm.purgeMs = c.now;
+                    return true;
+                }
         // RS4_SHIELDPURGE (see the enum): the absorb shield on the enemy our partner hits comes off at once
         if (RSham4(c, RS4_SHIELDPURGE) && !trained && lh >= 50.0f && mana > 15.0f && c.now - sm.purgeMs > 1500 &&
             partner && partner != bot)
