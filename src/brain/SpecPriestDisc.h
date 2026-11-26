@@ -744,7 +744,10 @@ namespace BrainImpl
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         if (mana >= Pm(c, PRM_DISC_REGEN_MANA))
             return false;
-        if ((rg & 4u) && mana < 30.0f && !bot->InArena() && bot->IsInCombat() && Hp(bot) > 50.0f &&
+        // disc.arena_pot (RSHAM_R5.md): the mana potion also in an arena, below disc.arena_pot_mana (Runic Mana Potion /
+        // Injector carry no "not usable in arena" flag; the brain healers carried one and never drank it there)
+        bool const arenaPot = bot->InArena() && Pm(c, PRM_DISC_ARENA_POT) > 0.5f && mana < Pm(c, PRM_DISC_ARENA_POT_MANA);
+        if ((((rg & 4u) && mana < 30.0f && !bot->InArena()) || arenaPot) && bot->IsInCombat() && Hp(bot) > 50.0f &&
             !(bot->duel && Pm(c, PRM_CORE_NO_DUEL_POTIONS) > 0.5f) && c.now - s.lastPotionTryMs >= 2000)
         {
             s.lastPotionTryMs = c.now;
