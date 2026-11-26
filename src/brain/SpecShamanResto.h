@@ -125,7 +125,11 @@ namespace BrainImpl
     //   RS5_KEYPURGE  Purge a key magic buff (Hand of Protection / Freedom / Sacrifice, Power Infusion, Innervate,
     //                 Divine Plea, Icy Veins, Sacred Shield, Fear Ward while our team has a fear) every 3 s, also below
     //                 shaman.resto_mana_floor (which only lets absorb shields through).
-    enum : uint32 { RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4 };
+    //   RS5_ESTRAIN   (SPRIEST_R2, 3v3 Aff+SP+RSham vs warrior+UH+HPal: the shaman is the train, dead at 26-32 s, 12 s from
+    //                 the first hit, while bit 2 kept her Earth Shield on the warlock) - we are the target (2+ enemies on
+    //                 us, or a melee on us and none on the partner): the shield is ours, above rsham.es_self_hp too.
+    //   RS5_CLAW2     the glyphed Stoneclaw shield below 90% (was 75%) once 2+ enemies are on us.
+    enum : uint32 { RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4, RS5_ESTRAIN = 8, RS5_CLAW2 = 16 };
     bool RSham5(Ctx& c, uint32 bit)
     {
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
@@ -373,7 +377,8 @@ namespace BrainImpl
         bool const esKeep = RSham5(c, RS5_ESPARTNER) && pt != bot && pt->IsAlive() && Dist(bot, pt) < 40.0f;
         if (esKeep)
         {
-            bool const self = Hp(bot) < Pm(c, PRM_RSHAM_ES_SELF_HP) && Hp(pt) > 70.0f && (onMe || AttackersOf(c, bot) > 0);
+            bool const self = Hp(bot) < Pm(c, PRM_RSHAM_ES_SELF_HP) && Hp(pt) > 70.0f && (onMe || AttackersOf(c, bot) > 0) ||
+                              (RSham5(c, RS5_ESTRAIN) && (AttackersOf(c, bot) >= 2 || (onMe && !MeleeOn(c, pt, 8.0f))) && Hp(pt) > 45.0f);
             Player* const w = self ? bot : pt;
             if (holder == w)
                 return false;
@@ -559,7 +564,8 @@ namespace BrainImpl
                 (!fixHeal || !BtPvp::HasDamageOverTime(onMe)) && CastSafe(c, 1700) && Cast(c, onMe, E_HEX, "hex (self-peel)"))
                 return true;
         }
-        if (RSham3(c, RS3_CLAW) && hp < 75.0f && (onMe || AttackersOf(c, bot) > 0) && bot->HasAura(SH_GLYPH_STONECLAW) &&
+        if (RSham3(c, RS3_CLAW) && (hp < 75.0f || (RSham5(c, RS5_CLAW2) && hp < 90.0f && AttackersOf(c, bot) >= 2)) &&
+            (onMe || AttackersOf(c, bot) > 0) && bot->HasAura(SH_GLYPH_STONECLAW) &&
             !bot->HasAura(SH_STONECLAW_SHIELD))
         {
             bool fearTeam = false;

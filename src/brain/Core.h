@@ -1346,6 +1346,15 @@ namespace BrainImpl
             if (on >= 1 && Hp(bot) < 85.0f)
                 chainWhy = burstStun ? "stun chain: burst stun" : (finisher ? "stun chain: finisher stun" : nullptr);
         }
+        // core.trinket_train_hold (SPRIEST_R2): a healthy healer keeps the medallion for the stun that kills - a short
+        // stun (<= 3 s) above 80% is sat out even with 2+ enemies on us (3v3 vs warrior + UH + HPal: the Resto shaman
+        // trinketed Intercept at 99% and sat the ghoul's Gnaw at 60% with nothing left)
+        if (Pm(c, PRM_CORE_TRINKET_TRAIN_HOLD) > 0.5f && IsHealerP(bot) && on >= 2 && Hp(bot) >= 80.0f && left <= 3000 &&
+            !partnerLow && !chainWhy && !guardBreak)
+        {
+            Act(c, "hold trinket (short stun, healthy)");
+            return false;
+        }
         bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow || chainWhy ||
                        left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
         if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2 && !guardBreak))

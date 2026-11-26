@@ -310,7 +310,8 @@ namespace BrainImpl
                 if (sh && mana > 15.0f && !best->HasAura(P_WEAKSOUL) && !best->HasAura(sh) &&
                     Cast(c, best, P_SHIELD, "pw:shield (ally under attack)"))
                     return true;
-                if (IsHealerP(best) && Hp(best) < 75.0f)
+                // (the healer under 2+ enemies went from 50% to dead in 2.6 s: the peel cannot wait for 75%)
+                if (IsHealerP(best) && (Hp(best) < 75.0f || AttackersOf(c, best) >= 2))
                     if (Player* m = MeleeOn(c, best, 6.0f))
                         if (!Controlled(m) && !InBreakableCc(m) && !PhysImmune(m) && Dist(bot, m) < 30.0f && Los(bot, m) &&
                             BtPvp::DrAllows(m, Rank(c, S_HORROR)) && !(ShadowFv(c, SF_NOWASTE) && MageSpellWall(m)) &&
