@@ -360,9 +360,11 @@ namespace BrainImpl
     //      Survival Instincts and Barkskin if ready; we walk to our healer when out of its reach; back to Cat once the
     //      regeneration is over and we are above feral.def_back_hp, or 14 s after the shift.
     //   2  in that bear: Bash (4 s stun) the melee on us at full DR when the rage allows (Frenzied Regeneration first).
+    //   4  start the bear only with physical pressure: an enemy melee within 8 yd or a hunter on us (r1: the bear vs a
+    //      Frost mage + Disc cost 15 -> 11 of 16 - armor does nothing against frost, the cat stopped its damage).
     enum : uint32
     {
-        FDF_BEAR = 1, FDF_BASH = 2
+        FDF_BEAR = 1, FDF_BASH = 2, FDF_PHYS = 4
     };
     enum : uint32
     {
@@ -383,6 +385,17 @@ namespace BrainImpl
         for (Player* e : c.enemies)
             if (!Controlled(e) && !InBreakableCc(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
                 Dist(e, bot) < (IsMeleeP(e) ? 8.0f : 36.0f))
+                return true;
+        return false;
+    }
+
+    // bit 4: physical pressure on us - an enemy melee in 8 yd or a hunter targeting us
+    bool FeralDefPhys(Ctx& c)
+    {
+        Player* bot = c.bot;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && !InBreakableCc(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
+                ((IsMeleeP(e) && Dist(e, bot) < 8.0f) || (e->getClass() == CLASS_HUNTER && Dist(e, bot) < 41.0f)))
                 return true;
         return false;
     }
@@ -414,7 +427,7 @@ namespace BrainImpl
         {
             // start: low, someone on us, the regeneration ready, not about to finish our target in Cat
             if (Hp(bot) >= Pm(c, PRM_FERAL_DEF_HP) || bot->HasSpellCooldown(fr) || Controlled(bot) || Casting(bot) ||
-                !bot->IsInCombat() || !FeralDefAttacked(c) || (t && Hp(t) < 15.0f && bot->IsWithinMeleeRange(t) && !DamageImmune(t)))
+                !bot->IsInCombat() || !FeralDefAttacked(c) || ((bits & FDF_PHYS) && !FeralDefPhys(c)) || (t && Hp(t) < 15.0f && bot->IsWithinMeleeRange(t) && !DamageImmune(t)))
                 return false;
             uint32 bf = bot->HasSpell(FCS_DIREBEAR) ? FCS_DIREBEAR : FCS_BEAR;
             if (!bot->HasSpell(bf))

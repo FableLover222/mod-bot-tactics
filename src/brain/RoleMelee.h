@@ -414,8 +414,10 @@ namespace BrainImpl
         bool sharesForbearance = k.immune == R_BUBBLE;
         // feral.def bit 1: Survival Instincts is kept for the low-HP bear while Frenzied Regeneration (22842) is ready -
         // the bear casts both (the regeneration heals in % of the raised max health)
-        bool const keepSi = k.defMajor == 61336 && (uint32(Pm(c, PRM_FERAL_DEF)) & 1u) && bot->HasSpell(22842) &&
-                            !bot->HasSpellCooldown(22842);
+        // (bit 4: only while a melee is on us - else the bear does not come and the kit casts it)
+        uint32 const fdef = uint32(Pm(c, PRM_FERAL_DEF));
+        bool const keepSi = k.defMajor == 61336 && (fdef & 1u) && bot->HasSpell(22842) && !bot->HasSpellCooldown(22842) &&
+                            (!(fdef & 4u) || MeleeOn(c, bot, 8.0f));
         if (k.defMajor && !keepSi && hp < Pm(c, PRM_MELEE_DEFMAJOR_HP) && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
             Cast(c, bot, k.defMajor, "major defensive"))
             return true;
