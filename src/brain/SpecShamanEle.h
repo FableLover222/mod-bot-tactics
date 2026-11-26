@@ -549,6 +549,9 @@ namespace BrainImpl
 
     bool EleKick(Ctx& c, Player* tgt, Player* onMe, float mana)
     {
+        // ele.r1 bit 16 (SHAMAN_DPS_R1.md, SpecShamanEnh.h ShamWolf): Ghost Wolf at the gate / as an escape to our healer
+        if (ShamWolf(c))
+            return true;
         if (CasterKick(c, E_SHEAR, "wind shear (cast)"))
             return true;
         if (EleTsPeel(c))

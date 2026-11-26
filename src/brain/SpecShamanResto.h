@@ -353,7 +353,11 @@ namespace BrainImpl
         float lh = Hp(low), hp = Hp(bot);
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         bool const fixMana = RShamBit(c, RS_MANA), fixHeal = RShamBit(c, RS_HEAL), fixTotem = RShamBit(c, RS_TOTEM);
-        if (RShamWolfRun(c, low, partner))
+        // shaman.resto4 bit 512 (SHAMAN_DPS_R1.md, SpecShamanEnh.h ShamWolf): Ghost Wolf at the gate / out of a train to the
+        // partner; its form is not the RS_WOLF kite form
+        if (ShamWolf(c))
+            return true;
+        if (WolfOf(c).mode == GWM_NONE && RShamWolfRun(c, low, partner))
             return true;
         if (InterruptReflex(c, KIT_SHAMAN_RESTO, "wind shear"))
             return true;

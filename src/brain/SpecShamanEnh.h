@@ -93,6 +93,129 @@ namespace BrainImpl
         return false;
     }
 
+    // SHAMAN_DPS_R1 Ghost Wolf, all three shaman specs (ele.r1 16, enh.r1 64, shaman.resto4 512). Narrow on purpose:
+    //   (a) arena, out of combat (preparation / gate), moving, nobody in reach: the form for the walk (mana refills in prep);
+    //   (b) escape to our healer (the healer: to the partner) when it is more than 15 yd away: a melee on us that is out of
+    //       melee range and slowed / rooted / controlled, we are neither rooted nor snared, no free enemy caster (ranged
+    //       DPS) within 40 yd to punish the run, mana >= 40%, Elemental / Restoration below 85% (Enhancement below 50%);
+    //       one straight run (out once the healer is within 8 yd, a melee is back within 6 yd, or after 6 s), 20 s apart;
+    //   (c) Enhancement: the old gap closer on a fleeing target keeps working, with the 40% mana guard in combat.
+    // No wolf-kiting inside melee range, no kite loop. Data: Spell.dbc 2645 +40% run speed (MOD_INCREASE_SPEED 40), 2 s
+    // cast that Improved Ghost Wolf 16287 (2/2 in the ele / enh / resto pvp premades) makes instant; the form is Beast
+    // (SpellShapeshiftForm.dbc 16, creatureType 1) and Sap rank 4 (51724, TargetCreatureType 0x47 = Beast, Dragonkin,
+    // Demon, Humanoid) still lands on it - no Sap protection on 3.3.5 (ranks 1-3: Humanoid only). The form does not remove
+    // snares (core RemoveAurasByShapeShift only for druid forms); the 40% applies on top of a snare.
+    enum : uint8 { GWM_NONE = 0, GWM_PREP = 1, GWM_ESCAPE = 2 };
+    struct WolfMem
+    {
+        uint32 inMs = 0;
+        uint32 outMs = 0;
+        uint8 mode = GWM_NONE;
+    };
+    std::mutex g_wolfLock;
+    std::unordered_map<uint64, WolfMem> g_wolf;
+    WolfMem& WolfOf(Ctx& c)
+    {
+        std::lock_guard<std::mutex> lock(g_wolfLock);
+        return g_wolf[c.bot->GetGUID().GetRawValue()];
+    }
+    bool ShamWolfBit(Ctx& c)
+    {
+        if (c.bot->getClass() != CLASS_SHAMAN)
+            return false;
+        switch (c.s->tab)
+        {
+            case 0: return (uint32(Pm(c, PRM_ELE_R1)) & 16u) != 0;
+            case 1: return (uint32(Pm(c, PRM_ENH_R1)) & 64u) != 0;
+            case 2: return (uint32(Pm(c, PRM_SHAMAN_RESTO4)) & 512u) != 0;
+            default: return false;
+        }
+    }
+    Player* WolfDest(Ctx& c)
+    {
+        Player* d = c.healer && c.healer != c.bot ? c.healer : c.partner;
+        return d && d != c.bot && d->IsAlive() ? d : nullptr;
+    }
+    // true = owns the tick (cast the form / runs the escape)
+    bool ShamWolf(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!ShamWolfBit(c) || bot->duel || !bot->InArena())
+            return false;
+        WolfMem& w = WolfOf(c);
+        float nearE = 999.0f;
+        for (Player* e : c.enemies)
+            nearE = std::min(nearE, Dist(bot, e));
+        float const reach = c.s->tab == 1 ? 8.0f : 30.0f;  // where the spec starts to fight
+        if (bot->HasAura(SH_GHOSTWOLF))
+        {
+            if (w.mode == GWM_NONE)
+                return false;  // another rule's form (Enhancement gap closer / enh.fable EF_WOLF)
+            if (w.mode == GWM_PREP && !bot->IsInCombat() && nearE > reach && c.now - w.inMs < 20000)
+                return false;  // the layers walk us on, faster
+            if (w.mode == GWM_ESCAPE)
+            {
+                Player* d = WolfDest(c);
+                if (d && !MeleeOn(c, bot, 6.0f) && !Rooted(bot) && Dist(bot, d) > 8.0f && c.now - w.inMs < 6000)
+                {
+                    MoveTo(c, d->GetPositionX(), d->GetPositionY(), d->GetPositionZ(), "ghost wolf (escape)");
+                    return true;
+                }
+            }
+            bot->RemoveAurasDueToSpell(SH_GHOSTWOLF);
+            w.mode = GWM_NONE;
+            w.outMs = c.now;
+            Act(c, "leave ghost wolf");
+            return false;
+        }
+        if (!bot->HasSpell(16287) || Rooted(bot) || Slowed(bot) || c.now - w.outMs < 3000)
+            return false;
+        // (a) preparation / gate
+        if (!bot->IsInCombat())
+        {
+            if (MovingNow(bot) && nearE > reach + 10.0f && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gate)"))
+            {
+                w.mode = GWM_PREP;
+                w.inMs = c.now;
+                return true;
+            }
+            return false;
+        }
+        // (b) escape
+        float const hpMax = c.s->tab == 1 ? 50.0f : 85.0f;
+        Player* d = WolfDest(c);
+        if (ManaPct(bot) < 40.0f || Hp(bot) >= hpMax || c.now - w.inMs < 20000 || !d || Dist(bot, d) <= 15.0f)
+            return false;
+        bool threat = false;
+        for (Player* e : c.enemies)
+        {
+            float de = Dist(bot, e);
+            if (!IsMeleeP(e))
+            {
+                if (!IsHealerP(e) && !Controlled(e) && de < 40.0f)
+                    return false;  // a free enemy caster punishes the run (no cast in the form)
+                continue;
+            }
+            if (de > 15.0f)
+                continue;
+            bool const onUs = e->GetVictim() == bot || e->GetTarget() == bot->GetGUID();
+            if (Controlled(e) || Rooted(e) || Slowed(e))
+            {
+                if (onUs && de >= 5.0f)
+                    threat = true;
+                continue;
+            }
+            if (de < 12.0f)
+                return false;  // a free melee in reach: the run is a wolf-kite in melee range
+        }
+        if (!threat || !Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (escape)"))
+            return false;
+        w.mode = GWM_ESCAPE;
+        w.inMs = c.now;
+        MoveTo(c, d->GetPositionX(), d->GetPositionY(), d->GetPositionZ(), "ghost wolf (escape)");
+        return true;
+    }
+
     uint32 MaelstromStacks(Player* bot)
     {
         Aura* a = bot->GetAura(SH_MAELSTROM);
@@ -104,8 +227,13 @@ namespace BrainImpl
         Player* bot = c.bot;
         uint32 const fb = uint32(Pm(c, PRM_ENH_FABLE));
         EnhMem& em = EnhOf(c);
+        // enh.r1 bit 64 (SHAMAN_DPS_R1.md): Ghost Wolf at the gate / as an escape to our healer; its own form is left by
+        // ShamWolf, not by the reach rule below
+        if (ShamWolf(c))
+            return true;
+        bool const wolfBit = ShamWolfBit(c);
         // out of Ghost Wolf once in reach (no attack / spell in the form)
-        if (bot->HasAura(SH_GHOSTWOLF) && t)
+        if (bot->HasAura(SH_GHOSTWOLF) && t && WolfOf(c).mode == GWM_NONE)
         {
             bool leave = Dist(bot, t) < 8.0f;
             // EF_WOLF: also out when the form does nothing for us (rooted, 6 s without getting there, we need a heal)
@@ -153,6 +281,7 @@ namespace BrainImpl
         }
         // Ghost Wolf to close a long gap on a runner (the form drops in reach, above)
         if (t && !bot->HasAura(SH_GHOSTWOLF) && Dist(bot, t) > 18.0f && t->isMoving() && !Rooted(bot) &&
+            (!wolfBit || !bot->IsInCombat() || ManaPct(bot) >= 40.0f) &&  // enh.r1 bit 64: mana guard
             (!(fb & EF_WOLF) || c.now - em.wolfOffMs > 4000) && Cast(c, bot, SH_GHOSTWOLF, "ghost wolf (gap)"))
         {
             em.wolfMs = c.now;
