@@ -37,7 +37,7 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
-        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32, SF_GUARD = 64
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -279,6 +279,45 @@ namespace BrainImpl
         }
         else if (attacked && hp < 95.0f && !bot->HasAura(P_WEAKSOUL) && Cast(c, bot, P_SHIELD, "pw:shield self"))
             return true;
+        // SF_GUARD (SPRIEST_R2): a teammate under a melee / low gets our PW:Shield (healer first), the melee on our healer
+        // Psychic Horror; no offensive dispel while that lasts. (3v3 Aff+SP+RSham vs warrior+UH+HPal: the Resto shaman
+        // died at 32 s on average, 12 s from the first hit, the priest shielded her 0 times and dispelled the DK twice.)
+        bool guardPress = false;
+        if (ShadowFv(c, SF_GUARD))
+        {
+            Player* best = nullptr;
+            float bestScore = -1.0f;
+            for (Player* a : c.allies)
+            {
+                if (a == bot || !a->IsAlive() || Dist(bot, a) > 40.0f || !Los(bot, a))
+                    continue;
+                Player* m = MeleeOn(c, a, 6.0f);
+                bool const press = (m && (m->GetVictim() == a || m->GetTarget() == a->GetGUID())) || AttackersOf(c, a) >= 2 ||
+                                   Hp(a) < 60.0f;
+                if (!press)
+                    continue;
+                float const score = (IsHealerP(a) ? 100.0f : 0.0f) + (100.0f - Hp(a));
+                if (score > bestScore)
+                {
+                    best = a;
+                    bestScore = score;
+                }
+            }
+            if (best)
+            {
+                guardPress = true;
+                uint32 const sh = Rank(c, P_SHIELD);
+                if (sh && mana > 15.0f && !best->HasAura(P_WEAKSOUL) && !best->HasAura(sh) &&
+                    Cast(c, best, P_SHIELD, "pw:shield (ally under attack)"))
+                    return true;
+                if (IsHealerP(best) && Hp(best) < 75.0f)
+                    if (Player* m = MeleeOn(c, best, 6.0f))
+                        if (!Controlled(m) && !InBreakableCc(m) && !PhysImmune(m) && Dist(bot, m) < 30.0f && Los(bot, m) &&
+                            BtPvp::DrAllows(m, Rank(c, S_HORROR)) && !(ShadowFv(c, SF_NOWASTE) && MageSpellWall(m)) &&
+                            Cast(c, m, S_HORROR, "psychic horror (peel our healer)"))
+                            return true;
+            }
+        }
         if (onMe && onMe->getClass() == CLASS_WARRIOR && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) &&
             Cast(c, bot, P_FEARWARD, "fear ward self"))
             return true;
@@ -302,7 +341,7 @@ namespace BrainImpl
         for (Player* a : c.allies)
             if (a != bot && DispelUseful(a, true) && Cast(c, a, P_DISPEL, "dispel teammate cc"))
                 return true;
-        if (!onMe && mana > 20.0f)
+        if (!onMe && !guardPress && mana > 20.0f)
             for (Player* e : c.enemies)
                 if (StealWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
                     return true;
