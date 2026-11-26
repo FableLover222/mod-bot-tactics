@@ -131,7 +131,8 @@ namespace BrainImpl
     //   RS5_CLAW2     the glyphed Stoneclaw shield below 90% (was 75%) once 2+ enemies are on us.
     enum : uint32
     {
-        RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4, RS5_ESTRAIN = 8, RS5_CLAW2 = 16, RS5_LUST = 32, RS5_HEXGO = 64
+        RS5_MANAPOT = 1, RS5_ESPARTNER = 2, RS5_KEYPURGE = 4, RS5_ESTRAIN = 8, RS5_CLAW2 = 16, RS5_LUST = 32, RS5_HEXGO = 64,
+        RS5_PANIC = 128, RS5_PEEL = 256
     };
     bool RSham5(Ctx& c, uint32 bit)
     {
@@ -466,6 +467,56 @@ namespace BrainImpl
             if (rt && !bot->HasAura(rt, bot->GetGUID()) && Cast(c, bot, E_RIPTIDE, "riptide (opener)"))
                 return true;
         }
+        // RS5_PANIC (RSHAM R6; guides: "Panic Button" /cast Tidal Force, /cast Nature's Swiftness, /cast Healing Wave
+        // when the partner is critically low or under heavy burst): before the trained branch, which ended the tick
+        // ahead of the old NS rule (a trained shaman never NS-healed herself; 0.55 NS per match, and only below 35%).
+        if (RSham5(c, RS5_PANIC) && !bot->HasAuraType(SPELL_AURA_MOD_SILENCE) &&
+            !bot->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE))
+        {
+            Player* pt = nullptr;
+            float worst = 101.0f;
+            for (Player* a : c.allies)
+            {
+                if (!a->IsAlive() || Dist(bot, a) > 40.0f || !Los(bot, a) || DamageImmune(a))
+                    continue;
+                float const ah = Hp(a);
+                if (ah < (AttackersOf(c, a) >= 2 ? 50.0f : 38.0f) && ah < worst)
+                {
+                    pt = a;
+                    worst = ah;
+                }
+            }
+            uint32 const ns = Rank(c, E_NS);
+            if (pt && ns && !bot->HasAura(E_NS) && Ready(c, ns))
+            {
+                Cast(c, bot, E_TIDALFORCE, "tidal force (panic)", true);
+                Cast(c, bot, E_NS, "nature's swiftness (panic)", true);
+            }
+            if (pt && bot->HasAura(E_NS) && Cast(c, pt, E_HW, "healing wave (panic, ns)"))
+                return true;
+        }
+        // RS5_PEEL (RSHAM R6; guides: keep the melee off with Frost Shock / Earthbind, Hex): the melee on our partner is
+        // slowed and, with the partner low and no DoT on it, Hexed (bot: Frost Shock 0.66, Earthbind 1.9, Hex 0.16 per
+        // match, the Frost Shock only below 45% under shaman.resto3 bit 8)
+        if (RSham5(c, RS5_PEEL) && partner && partner != bot && partner->IsAlive())
+            if (Player* m = MeleeOn(c, partner, 6.0f))
+                if ((m->GetVictim() == partner || m->GetTarget() == partner->GetGUID()) && Hp(partner) < 85.0f &&
+                    !Controlled(m) && !InBreakableCc(m) && !DamageImmune(m))
+                {
+                    if (!Slowed(m) && Dist(bot, m) < 20.0f && Los(bot, m) &&
+                        Cast(c, m, E_FROSTSHOCK, "frost shock (peel partner)"))
+                        return true;
+                    if (!Slowed(m) && Dist(bot, m) <= 9.0f && !TotemNear(c, E_EARTHBIND, 10.0f) &&
+                        Cast(c, bot, E_EARTHBIND, "earthbind totem (peel partner)"))
+                        return true;
+                    if (Hp(partner) < 55.0f && !BtPvp::HasDamageOverTime(m) && BtPvp::DrAllows(m, Rank(c, E_HEX)) &&
+                        Dist(bot, m) < 30.0f && Los(bot, m) && CastSafe(c, CastMsOf(c, E_HEX) + 200) &&
+                        Cast(c, m, E_HEX, "hex (peel partner)"))
+                    {
+                        sm.hexMs = c.now;
+                        return true;
+                    }
+                }
         // RS4_TRAINED (see the enum): our own survival first
         bool const trained = RShamTrained(c, onMe);
         if (trained)
