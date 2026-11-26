@@ -239,7 +239,9 @@ namespace BrainImpl
         if (!(ShamDpsR1(c) & ER1_NOHEALFS) || c.bot->duel)
             return true;
         Player* tp = t ? t->ToPlayer() : nullptr;
-        if (!tp || !IsHealerP(tp) || c.enemies.size() + c.hidden.size() < 2)
+        // (an arena counts as a team fight from the gate on: the rogue of rogue + Disc is in stealth and never seen yet -
+        // sh1 still put the opener Flame Shock on the Disc at 6.1 s in 8 of 8 matches)
+        if (!tp || !IsHealerP(tp) || (c.enemies.size() + c.hidden.size() < 2 && !c.bot->InArena()))
             return true;
         uint32 const hex = Rank(c, E_HEX);
         return !hex || c.bot->GetSpellCooldownDelay(hex) > 18000;
