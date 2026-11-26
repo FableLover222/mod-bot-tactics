@@ -56,6 +56,8 @@ namespace BrainImpl
     bool FeralCtl(Ctx& c, Player* t);
     bool FeralMaimHeld(Ctx& c, Player* t, bool killWindow);
     bool FeralProcKept(Ctx& c);
+    // feral.def (FeralCtl.h, low-HP bear)
+    bool FeralDef(Ctx& c, Player* t);
 
     bool HasEvasion(Unit* u) { return u->HasAura(FD_EVASION1) || u->HasAura(FD_EVASION2); }
 
@@ -329,6 +331,8 @@ namespace BrainImpl
         Player* bot = c.bot;
         if (bot->HasStealthAura())
             return FeralProwlPhase(c, t);
+        if (FeralDef(c, t))
+            return true;
         if (FeralCtl(c, t))
             return true;
         if (FeralImmuneHeal(c))

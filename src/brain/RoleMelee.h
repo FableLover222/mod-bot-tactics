@@ -394,7 +394,11 @@ namespace BrainImpl
         // a major defensive that shares Forbearance with the immunity (Divine Protection) only once the immunity is
         // on cooldown (smoke v77: Divine Protection at 40% locked Divine Shield out)
         bool sharesForbearance = k.immune == R_BUBBLE;
-        if (k.defMajor && hp < Pm(c, PRM_MELEE_DEFMAJOR_HP) && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
+        // feral.def bit 1: Survival Instincts is kept for the low-HP bear while Frenzied Regeneration (22842) is ready -
+        // the bear casts both (the regeneration heals in % of the raised max health)
+        bool const keepSi = k.defMajor == 61336 && (uint32(Pm(c, PRM_FERAL_DEF)) & 1u) && bot->HasSpell(22842) &&
+                            !bot->HasSpellCooldown(22842);
+        if (k.defMajor && !keepSi && hp < Pm(c, PRM_MELEE_DEFMAJOR_HP) && (!sharesForbearance || (OnCd(bot, Rank(c, k.immune)) && !bot->HasAura(R_FORBEARANCE) && !bot->HasAura(61987))) &&
             Cast(c, bot, k.defMajor, "major defensive"))
             return true;
         // v106: racial heals / Stoneform / healing potion (the brain had none; the old AI drinks at ~35%)
