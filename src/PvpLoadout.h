@@ -86,6 +86,7 @@ namespace PvpLoadout
         bool triggerWarband = true;  // BotTactics.PvpLoadout.Trigger.Warband
         bool triggerGate = false;    // BotTactics.PvpLoadout.Trigger.Gate: gate-duel crowd bots (GateDuels.cpp)
         bool triggerCompanion = false;  // BotTactics.PvpLoadout.Trigger.Companion: alt bots follow their real master
+        bool companionFlagged = true;   // BotTactics.PvpLoadout.Trigger.CompanionFlagged: master PvP-flagged in the world
         bool bench = true;           // BotTactics.PvpLoadout.Bench: bench lanes get the PvP premade of their tree
         uint32 worldPct = 0;         // BotTactics.PvpLoadout.WorldPvpPct
         bool altBots = false;        // BotTactics.PvpLoadout.ApplyToAltBots
@@ -119,6 +120,9 @@ namespace PvpLoadout
         c.triggerWarband = sConfigMgr->GetOption<bool>(p + "Trigger.Warband", true);
         c.triggerGate = sConfigMgr->GetOption<bool>(p + "Trigger.Gate", false);
         c.triggerCompanion = sConfigMgr->GetOption<bool>(p + "Trigger.Companion", false);
+        // owner 2026-11-26: PvP-flagged in Icecrown before Trial of the Crusader, Cyan flipped back to PvP right after
+        // a "PvE" order - 0 = being flagged alone no longer counts (duel / BG / arena / real PvP combat still do)
+        c.companionFlagged = sConfigMgr->GetOption<bool>(p + "Trigger.CompanionFlagged", true);
         c.bench = sConfigMgr->GetOption<bool>(p + "Bench", true);
         c.worldPct = std::min<uint32>(sConfigMgr->GetOption<uint32>(p + "WorldPvpPct", 0), 100);
         c.altBots = sConfigMgr->GetOption<bool>(p + "ApplyToAltBots", false);
@@ -348,7 +352,7 @@ namespace PvpLoadout
             return m->InArena() ? "companion arena" : "companion bg";
         if (bot->GetCombatManager().HasPvPCombat() || m->GetCombatManager().HasPvPCombat())
             return "companion pvp combat";
-        if (!m->GetMap()->Instanceable() && (m->IsPvP() || m->IsFFAPvP()))
+        if (Cfg().companionFlagged && !m->GetMap()->Instanceable() && (m->IsPvP() || m->IsFFAPvP()))
             return "companion flagged";
         return nullptr;
     }
