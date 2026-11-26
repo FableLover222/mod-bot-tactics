@@ -208,6 +208,7 @@ namespace BrainImpl
         bool armsVsCaster = false;   // arms.r3: our target is a non-melee (the r3 rules act only then)
         uint32 armsShieldMs = 0;     // arms.reflect: last weapon swap (1.5 s weapon-change timer)
         uint32 armsKitMs = 0;        // arms.reflect bit 2: last bag check for the one-hander + shield
+        uint32 armsDefUntil = 0;     // arms.def bit 4: Defensive Stance held until (0 = no hold)
         uint32 stanceFor = 0;        // warrior: spell the last stance swap was made for, until it goes out (StanceFor)
         uint32 stanceForUntil = 0;   // ... the stance is held for it until then
         uint32 swapBlockSpell = 0;   // ... a swap for this spell expired without the cast: no new swap for it until

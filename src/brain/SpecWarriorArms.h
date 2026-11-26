@@ -126,7 +126,7 @@ namespace BrainImpl
             two = ArmsBagGear(bot, 2);
         // (bit 2, bench: the bag cleanup between rounds destroyed the two-hander of a warrior that ended a duel with the
         // shield on - r3b lane 4 fought seven duels unarmed. Out of combat a new one of the same entry is taken.)
-        if (!two && (uint32(Pm(c, PRM_ARMS_REFLECT)) & 2u) && c.s->armsTwoHEntry && !bot->IsInCombat() && bot->AddItem(c.s->armsTwoHEntry, 1))
+        if (!two && ((uint32(Pm(c, PRM_ARMS_REFLECT)) & 2u) || (ArmsDefBits(c) & AD_KIT)) && c.s->armsTwoHEntry && !bot->IsInCombat() && bot->AddItem(c.s->armsTwoHEntry, 1))
             two = ArmsBagGear(bot, 2);
         if (!two)
         {
@@ -177,7 +177,7 @@ namespace BrainImpl
         if (twoHOn)
             s.armsTwoHEntry = mh->GetEntry();
         // the two-hander is off although we are not in a swap of ours (gear changed under us between duels): put it back
-        else if (!s.armsTwoH && s.armsTwoHEntry && free && c.now - s.armsShieldMs > 1600 && !up)
+        else if (!s.armsTwoH && s.armsTwoHEntry && free && c.now - s.armsShieldMs > 1600 && !up && !bot->HasAura(871))
         {
             ArmsEquipTwoH(c);
             return;
@@ -185,7 +185,7 @@ namespace BrainImpl
         // back to the two-hander once the reflect is used up / over (always out of combat)
         if (!twoHOn && s.armsTwoH)
         {
-            if (free && c.now - s.armsShieldMs > 1600 && (!up || !bot->IsInCombat()))
+            if (free && c.now - s.armsShieldMs > 1600 && (!up || !bot->IsInCombat()) && !bot->HasAura(871))
                 ArmsEquipTwoH(c);
             if (!shieldOn)
                 return;
@@ -223,17 +223,137 @@ namespace BrainImpl
         }
     }
 
+    // arms.def (DEF_FERAL_WARRIOR_R1.md) ------------------------------------------------------------------------------
+    // Owner 2026-11-26: "when he's on low HP he can charge back to his healer". FERAL_WARRIOR_CHECK.md: Arms never cast
+    // Shield Wall / Spell Reflection, never went Defensive Stance, popped Recklessness (+20% damage taken) on contact and
+    // died a median 18 s after first going below 60%. Retail 3.3.5: Intervene (3411, 8-25 yd to a party member, Defensive
+    // Stance - Warbringer lifts it -, takes the next attack on it) back to the healer; Defensive Stance (-10% damage taken);
+    // Shield Wall (871, -60% for 12 s, Defensive Stance + a shield: the one-hander + shield macro, like Spell Reflection).
+    // Bits (RoleMelee.h AD_*): 1 Recklessness guard (RoleMelee burst loop); 2 Intervene; 4 Defensive Stance hold; 8 Shield
+    // Wall; 16 one-hander + shield into the bags (bench kit; on live a loadout matter).
+    bool ArmsDefAttacked(Ctx& c)
+    {
+        Player* bot = c.bot;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && !InBreakableCc(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) &&
+                Dist(e, bot) < (IsMeleeP(e) ? 8.0f : 36.0f))
+                return true;
+        return false;
+    }
+
+    // true = acted (owns the tick)
+    bool ArmsDef(Ctx& c, Player* t)
+    {
+        uint32 const bits = ArmsDefBits(c);
+        if (!bits)
+            return false;
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        Item* mh = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
+        bool const twoHOn = mh && mh->GetTemplate()->InventoryType == INVTYPE_2HWEAPON;
+        bool const free = !bot->HasUnitState(UNIT_STATE_STUNNED) && !Casting(bot) && !bot->HasAura(A_BLADESTORM);
+        if (twoHOn)
+            s.armsTwoHEntry = mh->GetEntry();
+        // 16: the kit, checked every 3 s (shared timer with arms.reflect bit 2)
+        if ((bits & AD_KIT) && bot->GetLevel() >= 80 && twoHOn && c.now - s.armsKitMs > 3000)
+        {
+            s.armsKitMs = c.now;
+            if (!ArmsBagGear(bot, 1))
+                bot->AddItem(51533, 1);
+            if (!ArmsBagGear(bot, 0))
+                bot->AddItem(51521, 1);
+        }
+        // the two-hander back once Shield Wall is over (ArmsReflect does it when arms.reflect is on)
+        if (!(uint32(Pm(c, PRM_ARMS_REFLECT)) & 1u) && !twoHOn && s.armsTwoH && free && c.now - s.armsShieldMs > 1600 &&
+            !bot->HasAura(871) && !bot->HasAura(23920))
+        {
+            ArmsEquipTwoH(c);
+            return false;
+        }
+        if (!free || Controlled(bot) || !bot->IsInCombat())
+            return false;
+        float const hp = Hp(bot);
+        float const defHp = Pm(c, PRM_ARMS_DEF_HP);
+        bool const attacked = ArmsDefAttacked(c);
+        bool const kill = t && Hp(t) < 20.0f && !DamageImmune(t) && bot->IsWithinMeleeRange(t);
+        // 4: Defensive Stance while low and attacked (held up to def_hp + 15, 3 s after the last attack; not to finish)
+        if (bits & AD_DEFSTANCE)
+        {
+            bool const held = s.armsDefUntil && c.now < s.armsDefUntil;
+            if (kill)
+                s.armsDefUntil = 0;
+            else if (attacked && hp < (held ? defHp + 15.0f : defHp))
+                s.armsDefUntil = c.now + 3000;
+            if (s.armsDefUntil && c.now < s.armsDefUntil && bot->GetShapeshiftForm() != FORM_DEFENSIVESTANCE &&
+                c.now - s.lastStanceMs > 1200 && bot->HasSpell(W_DEFSTANCE) && bot->CastSpell(bot, W_DEFSTANCE, false) == SPELL_CAST_OK)
+            {
+                s.lastStanceMs = c.now;
+                s.stanceFor = 0;
+                Act(c, "adef: defensive stance (low)");
+            }
+        }
+        // 8: Shield Wall (Defensive Stance + one-hander and shield)
+        if ((bits & AD_WALL) && attacked && hp < Pm(c, PRM_ARMS_DEF_WALL_HP) && !kill)
+        {
+            uint32 const sw = Rank(c, 871);
+            bool const shieldOn = ArmsShieldOn(bot);
+            if (sw && !bot->HasSpellCooldown(sw) && !bot->HasAura(sw) &&
+                (shieldOn || (twoHOn && ArmsBagGear(bot, 0) && ArmsBagGear(bot, 1))))
+            {
+                if (!StanceFor(c, sw))
+                    return false;
+                if (!shieldOn)
+                {
+                    if (c.now - s.armsShieldMs < 1600)
+                        return false;
+                    if (!ArmsEquipShield(c))
+                        return false;
+                }
+                if (CastM(c, bot, 871, "adef: shield wall"))
+                    return true;
+                return false;
+            }
+        }
+        // 2: Intervene back to our healer (else a teammate) 8-25 yd away
+        if ((bits & AD_INTERVENE) && attacked && hp < defHp && !kill && !Rooted(bot))
+        {
+            Player* to = nullptr;
+            auto ok = [&](Player* a)
+            {
+                if (!a || a == bot || !a->IsAlive())
+                    return false;
+                float d = Dist(bot, a);
+                return d > 8.5f && d < 24.5f && Los(bot, a);
+            };
+            if (ok(c.healer))
+                to = c.healer;
+            else
+                for (Player* a : c.allies)
+                    if (ok(a) && (!to || Hp(a) > Hp(to)))
+                        to = a;
+            if (to && CastM(c, to, W_INTERVENE, to == c.healer ? "adef: intervene (to healer)" : "adef: intervene (to teammate)"))
+            {
+                if (bits & AD_DEFSTANCE)
+                    s.armsDefUntil = c.now + 3000;
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool ArmsMaintain(Ctx& c, Player* t)
     {
         Player* bot = c.bot;
         c.s->armsVsCaster = t ? !IsMeleeP(t) : (c.enemies.size() == 1 && !IsMeleeP(c.enemies[0]));
         ArmsReflect(c, t);
+        if (ArmsDef(c, t))
+            return true;
         if (Pm(c, PRM_ARMS_SHATTER_SWAP) >= 0.5f)
             ArmsShatterPrep(c);
         // a stance is always needed (prep may leave us in none / defensive): battle
         uint32 form = bot->GetShapeshiftForm();
         if (form != FORM_BATTLESTANCE && form != FORM_BERSERKERSTANCE && c.now - c.s->lastStanceMs > 1200 &&
-            !StanceHeld(c) && bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
+            !StanceHeld(c) && !ArmsDefHeld(c) && bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;
             Act(c, "battle stance");
@@ -247,7 +367,7 @@ namespace BrainImpl
             Act(c, "battle stance (back)");
         }
         // arms.stance_keep: Disarm is cast from defensive stance (-10% damage done, no Overpower) - back to battle at once
-        if (form == FORM_DEFENSIVESTANCE && Pm(c, PRM_ARMS_STANCE_KEEP) >= 0.5f && c.now - c.s->lastStanceMs > 1200 && !StanceHeld(c) &&
+        if (form == FORM_DEFENSIVESTANCE && Pm(c, PRM_ARMS_STANCE_KEEP) >= 0.5f && c.now - c.s->lastStanceMs > 1200 && !StanceHeld(c) && !ArmsDefHeld(c) &&
             bot->HasSpell(W_BATTLE) && bot->CastSpell(bot, W_BATTLE, false) == SPELL_CAST_OK)
         {
             c.s->lastStanceMs = c.now;

@@ -176,6 +176,21 @@ namespace BrainImpl
         return c.bot->getClass() == CLASS_WARRIOR && c.s->tab == 0 && c.s->armsVsCaster && (uint32(Pm(c, PRM_ARMS_R3)) & bit) != 0;
     }
 
+    // arms.def (SpecWarriorArms.h ArmsDef) bits
+    enum : uint32 { AD_RECK = 1, AD_INTERVENE = 2, AD_DEFSTANCE = 4, AD_WALL = 8, AD_KIT = 16 };
+    inline uint32 ArmsDefBits(Ctx& c)
+    {
+        if (c.bot->getClass() != CLASS_WARRIOR || c.s->tab != 0)
+            return 0;
+        return uint32(Pm(c, PRM_ARMS_DEF));
+    }
+    // arms.def bit 4: Defensive Stance is held (no swap out of it but for an interrupt; Maintain does not swap home)
+    inline bool ArmsDefHeld(Ctx& c)
+    {
+        return c.s->armsDefUntil && c.now < c.s->armsDefUntil && (ArmsDefBits(c) & AD_DEFSTANCE) &&
+               c.bot->GetShapeshiftForm() == FORM_DEFENSIVESTANCE;
+    }
+
     // AR_BURST: a damage reduction on u that outlasts most of a Bladestorm / the Recklessness charges
     bool ArmsWallUp(Unit* u)
     {
@@ -232,6 +247,9 @@ namespace BrainImpl
             if (eff->IsAffectedOnSpell(si))
                 return true;
         if (c.now - c.s->lastStanceMs < 1200)
+            return false;
+        // arms.def bit 4: no swap out of the held Defensive Stance but for an interrupt
+        if (ArmsDefHeld(c) && !si->HasEffect(SPELL_EFFECT_INTERRUPT_CAST))
             return false;
         // arms.r3 AR_SWAP: no swap for a spell that the running global cooldown still blocks. The swap came up to 1.5 s
         // before the cast could (berserker for Recklessness right after a Mortal Strike / Shattering Throw); when the
@@ -990,6 +1008,16 @@ namespace BrainImpl
                 // fury.fable bit 8: Recklessness (+20% damage taken, 3 charges) only in the kill window, not on contact
                 if (b == W_RECKLESS && (FuryBits(c) & 8u) && !killWindow)
                     continue;
+                // arms.def bit 1: Recklessness (+20% damage taken) not below 80% nor with two enemies on us
+                if (b == W_RECKLESS && (ArmsDefBits(c) & AD_RECK))
+                {
+                    int on = 0;
+                    for (Player* e : c.enemies)
+                        if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()) && Dist(e, bot) < 30.0f)
+                            ++on;
+                    if (Hp(bot) < 80.0f || on >= 2)
+                        continue;
+                }
                 // arms.ms_uptime: no berserker swap for Recklessness (rage drops to 25) with Mortal Strike coming up
                 if (b == W_RECKLESS && bot->GetShapeshiftForm() != FORM_BERSERKERSTANCE && ArmsMsReserve(c, tgt, 1000))
                     continue;
