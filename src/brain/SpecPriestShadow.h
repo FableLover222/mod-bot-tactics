@@ -37,7 +37,8 @@ namespace BrainImpl
     // ------------------------------------------------------------------------------------------------
     enum : uint32
     {
-        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32, SF_GUARD = 64, SF_PEELRUN = 128
+        SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32,
+        SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -352,6 +353,28 @@ namespace BrainImpl
         if (onMe && onMe->getClass() == CLASS_WARRIOR && Rank(c, P_FEARWARD) && !bot->HasAura(Rank(c, P_FEARWARD)) &&
             Cast(c, bot, P_FEARWARD, "fear ward self"))
             return true;
+        // SF_KILLCC (SPRIEST_R2 round 5): the kill window is ANY enemy DPS below 40%, not only our own target (the
+        // priest spreads DoTs; the old rule fired 0.03-0.06 times per 3v3 match). Psychic Horror the enemy healer, and
+        // with Horror down Silence it (5 s, it cannot cast the save). Every defensive priest rule measured worse in
+        // rounds 3-4 (guard 13-83, peel run 18-76 vs base 22-72 / 24-70): Shadowplay wins on pressure.
+        if (ShadowFv(c, SF_KILLCC) && c.enemies.size() >= 2)
+        {
+            Player* low = nullptr;
+            for (Player* e : c.enemies)
+                if (!IsHealerP(e) && Hp(e) < 40.0f && !DamageImmune(e))
+                    low = e;
+            if (low)
+                for (Player* e : c.enemies)
+                    if (e != low && IsHealerP(e) && !InBreakableCc(e) && !Controlled(e) && !DamageImmune(e) &&
+                        Dist(bot, e) < 30.0f && Los(bot, e))
+                    {
+                        if (BtPvp::DrAllows(e, Rank(c, S_HORROR)) &&
+                            Cast(c, e, S_HORROR, "psychic horror (healer, kill window)"))
+                            return true;
+                        if (!e->HasAuraType(SPELL_AURA_MOD_SILENCE) && Cast(c, e, S_SILENCE, "silence (healer, kill window)"))
+                            return true;
+                    }
+        }
         // Psychic Horror the enemy healer in the kill window
         if (c.enemies.size() >= 2 && tgt && Hp(tgt) < 40.0f)
             for (Player* e : c.enemies)
