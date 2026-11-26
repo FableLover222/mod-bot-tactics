@@ -60,6 +60,7 @@
 #include "brain/Control.h"
 #include "brain/FeralCtl.h"
 #include "brain/AntiRestealth.h"
+#include "brain/Racial.h"
 
 namespace BrainImpl
 {
@@ -877,6 +878,11 @@ namespace BrainImpl
 
         // professions (core.prof_use): glove / boot / belt use effects, bomb stun, Lifeblood (brain/Professions.h)
         if (ProfTick(c))
+            return true;
+
+        // core.racial (Racial.h): Shadowmeld / Arcane Torrent / War Stomp / caster Blood Fury, Berserking, Escape
+        // Artist / Stoneform
+        if (RacialTick(c, def->role == Role::Melee, def->role == Role::Healer))
             return true;
 
         // team.leash / team.healer_range (Cohesion.h)
