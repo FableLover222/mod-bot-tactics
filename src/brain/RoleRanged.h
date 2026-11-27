@@ -1063,8 +1063,11 @@ namespace BrainImpl
                     if (!casting && shotT && !immuneUp && sp.Rotation && sp.Rotation(c, shotT, mana, true))
                         return;
                     // mage.peel bit 8 (Core.h HealerKitePoint): drag the melee toward our healer, in her sight
-                    if (bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_PEEL)) & 8u) && c.healer && c.healer != bot &&
-                        HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z, Pm(c, PRM_MAGE_PEEL_KITE_MIN)))
+                    // core.kite_to_healer (night 2026-11-27: the trained Shadow priest / warlock died 17-21 yd from our healer,
+                    // 81% of its last 10 s kiting away): every ranged DPS kites toward our healer, in her sight
+                    bool const mageKite = bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_PEEL)) & 8u);
+                    if ((mageKite || Pm(c, PRM_CORE_KITE_TO_HEALER) > 0.5f) && c.healer && c.healer != bot &&
+                        HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z, mageKite ? Pm(c, PRM_MAGE_PEEL_KITE_MIN) : 0.0f))
                     {
                         MoveTo(c, x, y, z, "kite (to healer)");
                         return;
