@@ -62,6 +62,7 @@
 #include "brain/AntiRestealth.h"
 #include "brain/Racial.h"
 #include "brain/TeamChain.h"
+#include "brain/Calls.h"
 
 namespace BrainImpl
 {
@@ -332,6 +333,14 @@ namespace BrainImpl
         bool cancel = cmd == "follow" || cmd == "stay" || cmd == "flee" || cmd == "runaway" || cmd == "warning" ||
                       cmd == "move from group" || cmd == "grind" || cmd == "reset" || cmd == "reset botAI" ||
                       cmd.find("passive") != std::string::npos;
+        // owner team calls (Calls.h): "cc" = CC the enemy healer now, "peel" = CC the enemy on our healer now
+        if (cmd == "cc" || cmd == "peel")
+        {
+            Order& oc = OrderOf(bot);
+            (cmd == "cc" ? oc.callCc : oc.callPeel) = now | 1;
+            LOG_DEBUG("module", "[Brain] {} call '{}' from {}", bot->GetName(), cmd, from->GetName());
+            return;
+        }
         if (!attack && !attackRti && !cancel)
             return;
         Order& o = OrderOf(bot);
@@ -536,10 +545,13 @@ namespace BrainImpl
             return where == Where::Arena ? false : Off(bot);
         // the master's commands (in a group - a master's bots always are; not in a duel: one opponent, no orders)
         Player* ordered = nullptr;
+        uint32 callCc = 0, callPeel = 0;
         if (where != Where::Duel && bot->GetGroup() && g_obey.load(std::memory_order_relaxed))
         {
             uint32 t0 = getMSTime();
             Order& o = OrderOf(bot);
+            callCc = o.callCc;
+            callPeel = o.callPeel;
             // chat commands waiting: hand the bot back so the engine runs them now (chatCommandHook records them);
             // at most 1.5 s in a row (an engine that cannot take them yet must not switch the brain off)
             if (ai->HasDueChatCommands())
@@ -774,6 +786,8 @@ namespace BrainImpl
         }
         if (ordered && std::find(c.enemies.begin(), c.enemies.end(), ordered) != c.enemies.end())
             c.order = ordered;
+        c.callCc = callCc;
+        c.callPeel = callPeel;
         for (Player* p : unseen)
         {
             auto it = c.co->seen.find(p->GetGUID().GetRawValue());
@@ -895,6 +909,8 @@ namespace BrainImpl
             Kit const* kit = def->role == Role::Ranged ? def->ranged->kit
                              : def->role == Role::Healer ? def->healer->kit
                                                          : def->melee->kit;
+            if (TeamCalls(c, kit))
+                return true;
             if (TeamCcChain(c, kit))
                 return true;
         }

@@ -176,6 +176,7 @@ namespace BrainImpl
         uint32 dropMs = 0;
         float ux = 0, uy = 0;  // core.arena_unstuck: position anchor and when it was set
         uint32 uMs = 0;
+        uint32 callCcDone = 0, callPeelDone = 0;  // Calls.h: the last call this bot answered
         uint32 losPickMs = 0;
         float lx = 0, ly = 0, lz = 0;
         bool losValid = false;
@@ -276,6 +277,8 @@ namespace BrainImpl
         ObjectGuid rtiSeen;       // icon target at the last look (a change = a new command)
         uint32 freeUntil = 0;     // "follow": the brain lets playerbots move the bot until then
         uint32 pendSince = 0;     // chat commands waiting for the engine since (brain hands the bot back briefly)
+        uint32 callCc = 0;        // owner call "cc": CC the enemy healer now (ms given, 0 = none)
+        uint32 callPeel = 0;      // owner call "peel": CC the enemy beating on our healer now
     };
 
     std::mutex g_stLock;
@@ -324,6 +327,7 @@ namespace BrainImpl
         Player* healer = nullptr;      // our healer (alive) or nullptr
         Player* partner = nullptr;     // first other ally
         Player* order = nullptr;       // the master's ordered target (Order), alive and visible, or nullptr
+        uint32 callCc = 0, callPeel = 0;  // the master's team calls (Order.callCc / callPeel, Calls.h), ms given
         // BG R1 (bg.focus): the objective target of this tick (BgFocusTarget), looked up once
         bool bgFocusDone = false;
         Player* bgFocus = nullptr;
