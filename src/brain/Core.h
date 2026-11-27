@@ -418,6 +418,30 @@ namespace BrainImpl
     // brain/CcWindow.h: the unit our own CC is on that the current role tick may hit anyway (kill it low / the window ends)
     thread_local Unit* g_ccHitThrough = nullptr;
 
+    // A root and nothing more (no stun / fear / confuse / charm / silence / pacify effect on the spell).
+    bool RootOnly(SpellInfo const* si)
+    {
+        bool root = false;
+        for (SpellEffectInfo const& eff : si->GetEffects())
+            switch (eff.ApplyAuraName)
+            {
+                case SPELL_AURA_MOD_ROOT:
+                    root = true;
+                    break;
+                case SPELL_AURA_MOD_STUN:
+                case SPELL_AURA_MOD_FEAR:
+                case SPELL_AURA_MOD_CONFUSE:
+                case SPELL_AURA_MOD_CHARM:
+                case SPELL_AURA_MOD_SILENCE:
+                case SPELL_AURA_MOD_PACIFY_SILENCE:
+                case SPELL_AURA_MOD_PACIFY:
+                    return false;
+                default:
+                    break;
+            }
+        return root;
+    }
+
     // Breakable CC (fear / disorient / incapacitate that ends on damage) on u: nobody on our team damages it.
     bool InBreakableCc(Unit* u)
     {
@@ -429,6 +453,11 @@ namespace BrainImpl
                 continue;
             SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
             if (!BtPvp::BreaksOnDamage(si))
+                continue;
+            // core.root_not_cc (owner 3v3 parena_20261127_121645): a root (Frost Nova, the elemental's Freeze,
+            // Entangling Roots) is no CC to protect - Blue's own Nova on the rogue Red was killing made the team drop
+            // Red's target and hit the warlock until Red died. A rooted kill target is hit (shatter), not left alone.
+            if (RootOnly(si))
                 continue;
             if (BtPvp::IsCcSpell(si) || si->HasAura(SPELL_AURA_MOD_FEAR) || si->HasAura(SPELL_AURA_MOD_CONFUSE) ||
                 si->HasAura(SPELL_AURA_MOD_STUN))
@@ -1939,6 +1968,19 @@ namespace BrainImpl
                     {
                         lead = a;
                         break;
+                    }
+            // (owner 3v3 parena_20261127_121645: Red was Polymorphed on the rogue he was killing - the coach picked
+            // its own target meanwhile. While the human is CC'd the target he held stays the kill target.)
+            if (lead && Controlled(lead) && co.leadTgt && co.leadSince && c.now - co.leadSince >= uint32(Pm(c, PRM_TEAM_FOLLOW_MS)))
+                if (Player* held = ObjectAccessor::FindPlayer(co.leadTgt))
+                    if (std::find(c.enemies.begin(), c.enemies.end(), held) != c.enemies.end() && !DamageImmune(held))
+                    {
+                        if (co.kill != held->GetGUID())
+                        {
+                            co.kill = held->GetGUID();
+                            co.killSince = c.now;
+                        }
+                        return;
                     }
             if (lead && !Controlled(lead))
             {

@@ -1184,9 +1184,17 @@ namespace BrainImpl
         if (MageFv(c, MF_PET) && tgt && !InBreakableCc(tgt) && !DamageImmune(tgt))
             if (Creature* pet = WaterElemental(bot, true))
             {
+                // (owner 3v3 parena_20261127_121645: the elemental chain-cast Waterbolt on the warlock all match while
+                // Red and Blue were on the rogue - it starts the next cast in the same tick, so "not casting" never
+                // held. A cast on another unit is cut and the pet switches.)
+                Spell* pcs = pet->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+                bool const wrongCast = pcs && pcs->m_targets.GetUnitTarget() && pcs->m_targets.GetUnitTarget() != tgt &&
+                                       pcs->GetSpellInfo()->Id != M_PET_FREEZE;
                 if (pet->GetEntry() == 510 && pet->GetVictim() != tgt && pet->AI() && c.now - m.petMs > 1000 &&
-                    !pet->HasUnitState(UNIT_STATE_CASTING) && pet->IsWithinDistInMap(tgt, 60.0f))
+                    (!pet->HasUnitState(UNIT_STATE_CASTING) || wrongCast) && pet->IsWithinDistInMap(tgt, 60.0f))
                 {
+                    if (wrongCast)
+                        pet->InterruptNonMeleeSpells(false);
                     m.petMs = c.now;
                     pet->AI()->AttackStart(tgt);
                 }
