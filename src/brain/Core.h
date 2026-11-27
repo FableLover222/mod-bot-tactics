@@ -1418,6 +1418,24 @@ namespace BrainImpl
                 return false;
             }
         }
+        // (owner 3v3 parena_20261127_143548: Blue broke the first 10 s Polymorph at once with Every Man for Himself at
+        // full HP with nobody in danger, then sat Deep Freeze + Kidney + Cheap Shot under a train 30 s later with nothing
+        // left.) A CC that ends on damage, healthy (>= 80%), no enemy on us, every teammate above 60%: keep the break.
+        if (c.bg && c.bg->isArena() && CcOnlyBreaksOnDamage(bot) && Hp(bot) >= 80.0f)
+        {
+            bool danger = false;
+            for (Player* a : c.allies)
+                if (a != bot && a->IsAlive() && Hp(a) < 60.0f)
+                    danger = true;
+            for (Player* e : c.enemies)
+                if (e->GetVictim() == bot)
+                    danger = true;
+            if (!danger)
+            {
+                Act(c, "hold trinket (breakable cc, team safe)");
+                return false;
+            }
+        }
         uint32 const tfix = uint32(Pm(c, PRM_CORE_TRINKET_FIX));
         if ((tfix & 1u) && CcOnlyBreaksOnDamage(bot) && HostileDotOn(bot))
         {
