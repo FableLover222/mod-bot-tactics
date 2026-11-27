@@ -281,8 +281,8 @@ namespace BrainImpl
             return true;
         RacialSustain(c, attacked);
         // Dispersion: low, or out of mana with nothing else to do
-        if ((hp < 28.0f && attacked) || (mana < 8.0f && !onMe))
-            if (Cast(c, bot, S_DISPERSION, hp < 28.0f ? "dispersion (low)" : "dispersion (mana)"))
+        if ((hp < Pm(c, PRM_SHADOW_DISP_HP) && attacked) || (mana < 8.0f && !onMe))
+            if (Cast(c, bot, S_DISPERSION, hp < Pm(c, PRM_SHADOW_DISP_HP) ? "dispersion (low)" : "dispersion (mana)"))
                 return true;
         // SF_DISP: silenced under attack - nothing else can go out, Dispersion can
         if (ShadowFv(c, SF_DISP) && attacked && hp < 50.0f && bot->HasAuraType(SPELL_AURA_MOD_SILENCE) &&
