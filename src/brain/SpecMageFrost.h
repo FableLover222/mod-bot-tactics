@@ -181,6 +181,11 @@ namespace BrainImpl
         {
             if (!IsMeleeP(e) || InBreakableCc(e))
                 continue;
+            // core.cast_victim (owner 2026-11-27, SPRIEST_R2 round 6 generalised): only a melee that is on us (victim /
+            // target) holds or cancels our casts - a melee busy with a teammate did too, so casters in 3v3 cast
+            // instants only (Shadow priest: 0.9 Mind Flay per minute, almost no Vampiric Touch / Mind Blast)
+            if (Pm(c, PRM_CORE_CAST_VICTIM) > 0.5f && e->GetVictim() != bot && e->GetTarget() != bot->GetGUID())
+                continue;
             float hold = float(std::max(HardCcLeft(e), Rooted(e) ? RootLeft(e) : 0)) / 1000.0f;
             float d = std::max(0.0f, Dist(bot, e) - 5.0f);
             float sp = std::max(1.0f, 7.0f * e->GetSpeedRate(MOVE_RUN));
