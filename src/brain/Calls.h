@@ -91,6 +91,10 @@ namespace BrainImpl
         // Stealth) is not held: it walks in unseen and opens itself (Pounce) - only the visible ones wait
         if (bot->HasStealthAura())
             return false;
+        // (owner 2026-11-27: "both stuck in the sewers" - Pure and Nature held 20 s in the Dalaran Sewers start pipe, z ~15
+        // over the floor at 7) never hold up in the Dalaran pipes: come down first (the normal move / arena_unstuck)
+        if (bot->GetMapId() == 617 && bot->GetPositionZ() > 11.0f)
+            return false;
         if (!s.ohStart)
             s.ohStart = c.now | 2;
         if (c.now - s.ohStart > 60000)
