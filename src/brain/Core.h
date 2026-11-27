@@ -174,6 +174,8 @@ namespace BrainImpl
         float cax = 0, cay = 0;
         uint32 caMs = 0;
         uint32 dropMs = 0;
+        float ux = 0, uy = 0;  // core.arena_unstuck: position anchor and when it was set
+        uint32 uMs = 0;
         uint32 losPickMs = 0;
         float lx = 0, ly = 0, lz = 0;
         bool losValid = false;
@@ -851,6 +853,56 @@ namespace BrainImpl
     // its chase spline stepping forward and back; the navmesh has no link for the drop, a player just walks off).
     // After 2.5 s of chasing without moving 2 yd, out of melee range, the target >= 2.5 yd lower and <= 15 yd away
     // across, in line of sight: jump down onto the ground under the target.
+    // core.arena_unstuck (owner 2026-11-27, Dalaran Sewers 114243: the Resto shaman Kojane stood on the start ledge for
+    // the whole match - no walkable path down, only the drop; LedgeDrop above only runs for a melee chasing its target).
+    // Any bot, any arena: it has not moved 2 yd for 5 s, is not casting / channeling / controlled, and its nearest
+    // teammate (else nearest enemy) is 15+ yd away and 2.5-25 yd below it in sight: jump down next to that unit.
+    bool ArenaUnstuck(Ctx& c)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (Pm(c, PRM_CORE_ARENA_UNSTUCK) < 0.5f || !c.bg || !c.bg->isArena())
+            return false;
+        if (!s.uMs || std::hypot(bot->GetPositionX() - s.ux, bot->GetPositionY() - s.uy) > 2.0f)
+        {
+            s.ux = bot->GetPositionX();
+            s.uy = bot->GetPositionY();
+            s.uMs = c.now;
+            return false;
+        }
+        if (c.now - s.uMs < 5000 || c.now - s.dropMs < 4000 || Casting(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ||
+            Controlled(bot) || Rooted(bot) || bot->IsInWater() || bot->GetVehicle() || bot->GetTransport() ||
+            bot->HasUnitState(UNIT_STATE_JUMPING))
+            return false;
+        Unit* ref = nullptr;
+        for (Player* a : c.allies)
+            if (a != bot && a->IsAlive() && (!ref || Dist(bot, a) < Dist(bot, ref)))
+                ref = a;
+        if (!ref)
+            for (Player* e : c.enemies)
+                if (!ref || Dist(bot, e) < Dist(bot, ref))
+                    ref = e;
+        if (!ref)
+            return false;
+        float const dz = ref->GetPositionZ() - bot->GetPositionZ();
+        if (bot->GetExactDist2d(ref) < 15.0f || bot->GetExactDist2d(ref) > 45.0f || dz > -2.5f || dz < -25.0f ||
+            !bot->IsWithinLOSInMap(ref))
+            return false;
+        float const gz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), ref->GetPositionX(), ref->GetPositionY(),
+                                                  ref->GetPositionZ() + 2.0f, true, 10.0f);
+        if (gz <= INVALID_HEIGHT + 1.0f)
+            return false;
+        MotionMaster* mm = bot->GetMotionMaster();
+        mm->Clear();
+        mm->MoveJump(ref->GetPositionX(), ref->GetPositionY(), gz, 10.0f, 5.0f);
+        s.dropMs = c.now;
+        s.uMs = 0;
+        s.moving = true;
+        s.moveMs = c.now;
+        Act(c, "jump down (stuck above the team)");
+        return true;
+    }
+
     bool LedgeDrop(Ctx& c, Unit* t)
     {
         Player* bot = c.bot;

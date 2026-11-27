@@ -886,6 +886,10 @@ namespace BrainImpl
         if (RacialTick(c, def->role == Role::Melee, def->role == Role::Healer))
             return true;
 
+        // core.arena_unstuck (Core.h): stuck on a ledge above the team (Dalaran Sewers start) - jump down
+        if (ArenaUnstuck(c))
+            return true;
+
         // team.cc_chain (TeamChain.h): the next CC on an enemy that just broke ours with its trinket
         {
             Kit const* kit = def->role == Role::Ranged ? def->ranged->kit
