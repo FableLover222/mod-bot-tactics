@@ -749,6 +749,27 @@ namespace BrainImpl
         // RS5_LUST / RS5_HEXGO (RSHAM R6, owner 2026-11-27: "the plan sounds like shit" - judge the shaman against a good
         // 3.3 arena Resto): in 64 bench arenas the bot cast Heroism / Bloodlust 0 times (usable in arena: Spell.dbc
         // attr4 has no NOT_IN_ARENA) and Hex 0.16 times per match. The kill window is an enemy (not immune) below 45%.
+        // rsham.lust_open (Icy Veins 3v3 tier list, Shadowplay: "particularly during the first 40 seconds of the game,
+        // where Heroism / Bloodlust causes your damage to be truly terrifying" - the bot cast it 0.15 times per match, late):
+        // in an arena, Heroism as soon as two of our DPS are in the fight with an enemy in their reach, team not in trouble
+        if (Pm(c, PRM_RSHAM_LUST_OPEN) > 0.5f && c.bg && c.bg->isArena() && lh >= 60.0f)
+        {
+            int engaged = 0;
+            for (Player* a : c.allies)
+                if (a != bot && !IsHealerP(a) && a->IsInCombat())
+                    for (Player* e : c.enemies)
+                        if (Dist(a, e) < 36.0f)
+                        {
+                            ++engaged;
+                            break;
+                        }
+            int dps = 0;
+            for (Player* a : c.allies)
+                if (a != bot && !IsHealerP(a))
+                    ++dps;
+            if (engaged >= std::min(dps, 2) && engaged > 0 && ShamLust(c))
+                return true;
+        }
         if (RSham5(c, RS5_LUST) || RSham5(c, RS5_HEXGO))
         {
             Player* low = nullptr;

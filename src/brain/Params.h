@@ -40,6 +40,7 @@
     X(CORE_NO_TRINKET_SAP,      "core.no_trinket_sap",          1,   0, 1)     /* hotfix 2026-11-18: never trinket / native-break a Sap, wait it out */ \
     X(CORE_TRINKET_DESPERATE_HP, "core.trinket_desperate_hp",   0,   0, 100)   /* Core.h BreakCc: below this HP with an enemy (or its pet) on us, any hard CC with 0.5 s+ left is broken (0 = off) */ \
     X(CORE_KITE_TO_HEALER,      "core.kite_to_healer",          0,   0, 1)     /* RoleRanged.h: a ranged DPS kites a melee on it toward our healer, in her sight (Core.h HealerKitePoint; mage.peel bit 8 for mages) */ \
+    X(RSHAM_LUST_OPEN,          "rsham.lust_open",              0,   0, 1)     /* SpecShamanResto.h: arena Heroism / Bloodlust as soon as our DPS are in the fight (Icy Veins Shadowplay: the first 40 s) */ \
     X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
     X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
     X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \
