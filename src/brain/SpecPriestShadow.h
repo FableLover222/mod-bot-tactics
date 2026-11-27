@@ -511,14 +511,25 @@ namespace BrainImpl
                     return true;
                 if (ShadowCast(c, t, P_MINDBLAST, "mind blast"))
                     return true;
+                // shadow.spread bit 1 (guide: "apply Vampiric Touch to all enemies your allies are attacking"; bots put it
+                // on 0.9 enemies per match): Vampiric Touch on the other enemy DPS while we are free to cast
+                if ((uint32(Pm(c, PRM_SHADOW_SPREAD)) & 1u) && vt)
+                    for (Player* e : c.enemies)
+                        if (e != t && !IsHealerP(e) && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
+                            !e->HasAura(vt, bot->GetGUID()) && Dist(bot, e) < 30.0f && Los(bot, e) &&
+                            ShadowCast(c, e, S_VT, "vampiric touch (spread)"))
+                            return true;
                 // Mind Flay: its slow is the kite - a melee in it stays away while we channel
                 if (ShadowCastOk(c, 1200) && !(!g_shadowStand && MageToRange(c, t, S_FLAY)) && Cast(c, t, S_FLAY, "mind flay"))
                     return true;
             }
         }
         // the other enemies get SW:Pain on the move
+        // shadow.spread bit 2: the enemy healer is kept clean of this second SW:Pain (our warlock's Fear on it breaks on
+        // DoT damage - warlock.r3 64 keeps its own DoTs off the healer for the same reason)
+        bool const cleanHealer = (uint32(Pm(c, PRM_SHADOW_SPREAD)) & 2u) != 0;
         for (Player* e : c.enemies)
-            if (e != t && swp && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
+            if (e != t && swp && !(cleanHealer && IsHealerP(e)) && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
                 !e->HasAura(swp, bot->GetGUID()) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, P_SWP, "sw:pain (2nd)"))
                 return true;
         if (walled)
