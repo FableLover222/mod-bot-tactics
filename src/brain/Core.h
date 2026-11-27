@@ -870,7 +870,8 @@ namespace BrainImpl
             s.uMs = c.now;
             return false;
         }
-        if (c.now - s.uMs < 5000 || c.now - s.dropMs < 4000 || Casting(bot) || bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ||
+        if (c.now - s.uMs < 5000 || c.now - s.dropMs < 4000 || Casting(bot) ||
+            bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ||
             Controlled(bot) || Rooted(bot) || bot->IsInWater() || bot->GetVehicle() || bot->GetTransport() ||
             bot->HasUnitState(UNIT_STATE_JUMPING))
             return false;
