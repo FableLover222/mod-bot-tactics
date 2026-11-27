@@ -2000,7 +2000,7 @@ namespace BrainImpl
             // its own target meanwhile. While the human is CC'd the target he held stays the kill target.)
             if (lead && Controlled(lead) && co.leadTgt && co.leadSince && c.now - co.leadSince >= uint32(Pm(c, PRM_TEAM_FOLLOW_MS)))
                 if (Player* held = ObjectAccessor::FindPlayer(co.leadTgt))
-                    if (std::find(c.enemies.begin(), c.enemies.end(), held) != c.enemies.end() && !DamageImmune(held))
+                    if (held->IsAlive() && held->GetBattleground() == c.bg && !DamageImmune(held))
                     {
                         if (co.kill != held->GetGUID())
                         {
@@ -2015,7 +2015,11 @@ namespace BrainImpl
                 if (!lt)
                     lt = ObjectAccessor::GetUnit(*lead, lead->GetTarget());
                 Player* lp = (lt && lt->GetTypeId() == TYPEID_PLAYER) ? lt->ToPlayer() : nullptr;
-                if (lp && std::find(c.enemies.begin(), c.enemies.end(), lp) == c.enemies.end())
+                // (owner 3v3 parena_20261127_130339: Red killed the Shadow priest 77-111 s, Blue shot the Disc
+                // 96-106 s with the priest at 11-18%. The coach is updated by whichever teammate ticks first, and
+                // c.enemies is THAT bot's view: Pure behind a pillar did not see the priest, cleared the human's
+                // target and restarted its follow_ms hold every 400 ms. The human's target counts when HE can hit it.)
+                if (lp && (!lp->IsAlive() || lp->GetBattleground() != c.bg || !lead->IsValidAttackTarget(lp)))
                     lp = nullptr;
                 if (!lp)
                 {
@@ -2051,6 +2055,14 @@ namespace BrainImpl
         }
         Player* cur = co.kill ? ObjectAccessor::FindPlayer(co.kill) : nullptr;
         bool curOk = cur && std::find(c.enemies.begin(), c.enemies.end(), cur) != c.enemies.end();
+        // (same 130339 fix, coach side: a kill target alive in our arena that only THIS bot cannot see is no reason to
+        // switch - a teammate that sees it updates the coach. Before, one bot behind a pillar flipped the team.)
+        if (cur && !curOk && c.bg && c.bg->isArena() && cur->IsAlive() && cur->GetBattleground() == c.bg)
+        {
+            auto it = co.seen.find(cur->GetGUID().GetRawValue());
+            if (it != co.seen.end() && c.now - it->second.ms < 3000)
+                return;
+        }
         Player* best = nullptr;
         float bestScore = -1e9f;
         // teammates the brain does not drive (playerbots class logic or a human) lead the focus: follow their target
