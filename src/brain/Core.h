@@ -2139,6 +2139,12 @@ namespace BrainImpl
         if (k && std::find(c.enemies.begin(), c.enemies.end(), k) == c.enemies.end())
             k = nullptr;
         auto pending = [&](Player* e) { return c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500; };
+        // team.follow_human: the human's CURRENT target (held team.follow_ms) beats an older "attack" order (owner
+        // 2026-11-27: his attack macro helped "sometimes" - the order held its target up to 120 s with +1000, so after
+        // he switched, Blue stayed on the old one)
+        if (c.order && Pm(c, PRM_TEAM_FOLLOW_HUMAN) > 0.5f && c.co->leadTgt && c.co->leadTgt != c.order->GetGUID() &&
+            c.co->leadSince && c.now - c.co->leadSince >= uint32(Pm(c, PRM_TEAM_FOLLOW_MS)))
+            c.order = nullptr;
         // the master's order first (the coach is shared with bots that did not get it, e.g. a battleground raid);
         // our own breakable CC on it is not broken - the fallbacks below take over meanwhile
         if (c.order && !InBreakableCc(c.order) && !DamageImmune(c.order) && !pending(c.order))
