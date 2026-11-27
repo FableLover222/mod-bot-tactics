@@ -87,6 +87,10 @@ namespace BrainImpl
         }
         if (s.ohStart == 1)
             return false;
+        // (owner 2026-11-27, rogue + Feral + Disc: "the druid should open with this comp") a stealthed teammate (Prowl,
+        // Stealth) is not held: it walks in unseen and opens itself (Pounce) - only the visible ones wait
+        if (bot->HasStealthAura())
+            return false;
         if (!s.ohStart)
             s.ohStart = c.now | 2;
         if (c.now - s.ohStart > 60000)
