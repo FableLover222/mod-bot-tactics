@@ -71,6 +71,24 @@ namespace BrainImpl
     };
     uint32 RogueOwner(Ctx& c) { return uint32(Pm(c, PRM_ROGUE_OWNER)); }
     std::unordered_map<uint64, std::pair<uint32, uint32>> g_rgReach;  // bot -> (first ms in reach, last ms in reach), stealthed
+    // rogue.sap_react_ms (owner 2026-11-27: "rogue have instant reaction on sap"): a bot sapped 0.2-0.4 s after the target
+    // came into Sap range (arena 112758, Sub rogue vs Red). A target must have been seen in Sap range this long first
+    // (+0-50% per bot and target, so it is not a fixed beat); 0 = off. Symmetric: every bot rogue.
+    std::unordered_map<uint64, std::pair<uint32, uint32>> g_rgSapSeen;  // bot^target -> (first ms seen in range, last ms)
+    bool RogueSapReady(Ctx& c, Player* e)
+    {
+        uint32 const base = uint32(Pm(c, PRM_ROGUE_SAP_REACT_MS));
+        if (!base)
+            return true;
+        uint64 const key = c.bot->GetGUID().GetRawValue() * 1000003ULL ^ e->GetGUID().GetRawValue();
+        std::lock_guard<std::mutex> lock(g_rgLock);
+        std::pair<uint32, uint32>& r = g_rgSapSeen[key];
+        if (!r.first || c.now - r.second > 1500)
+            r.first = c.now;
+        r.second = c.now;
+        uint32 const wait = base + uint32(key % 1000) * base / 2000;
+        return c.now - r.first >= wait;
+    }
     std::unordered_map<uint64, uint32> g_rgWaitSince;                // bot -> ms the stealth wait for an unseen enemy began
 
     // a spell that heals (direct, percent or over time): what a healer's Kick is for
@@ -415,6 +433,7 @@ namespace BrainImpl
         if (c.enemies.size() > 1)
             for (Player* e : c.enemies)
                 if (e != t && !e->IsInCombat() && !Controlled(e) && Dist(bot, e) < 10.0f && BtPvp::DrAllows(e, RG_SAP) &&
+                    RogueSapReady(c, e) &&
                     Cast(c, e, RG_SAP, "sap (second enemy)"))
                     return true;
         // rogue.owner bit 2: an arena enemy we cannot see (a prowling druid / stealthed rogue). The owner waited in stealth
@@ -491,7 +510,7 @@ namespace BrainImpl
             return true;
         // Sap our own target when it is out of combat and we lack energy (duel opener: Sap -> pool -> Cheap Shot)
         if (!t->IsInCombat() && bot->GetPower(POWER_ENERGY) < uint32(Pm(c, PRM_ROGUE_SAP_POOL_ENERGY)) && c.enemies.size() == 1 && !sapped &&
-            BtPvp::DrAllows(t, RG_SAP) && Cast(c, t, RG_SAP, "sap (pool for opener)"))
+            BtPvp::DrAllows(t, RG_SAP) && RogueSapReady(c, t) && Cast(c, t, RG_SAP, "sap (pool for opener)"))
             return true;
         // approach: behind the target when an Ambush / Garrote opener is all we have, else straight
         bool wantBehind = !BtPvp::DrAllows(t, RG_CHEAP) || Controlled(t);
