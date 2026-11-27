@@ -1376,7 +1376,8 @@ namespace BrainImpl
                 return true;
             if (Hp(bot) < 92.0f && Cast(c, bot, P_FLASH, "flash heal self (trained)"))
                 return true;
-            if (!trainedHold && !pressHold && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
+            // (owner loss 2026-11-27 134803: Mind Blast at 33-36% under a DK + warrior train - the filler waits for a healthy priest)
+            if (!trainedHold && !pressHold && Hp(bot) >= 70.0f && !InBreakableCc(onMe) && !SpellImmune(c, onMe) && Cast(c, onMe, P_MINDBLAST, "mind blast (trained filler)"))
                 return true;
         }
         return false;
