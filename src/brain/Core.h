@@ -1392,6 +1392,27 @@ namespace BrainImpl
         int32 left = HardCcLeft(bot);
         if (left < int32(Pm(c, PRM_CORE_TRINKET_MIN_CC_MS)))
             return false;
+        // Owner 2026-11-27: "bots never use the trinket against Cheap Shot, that's pointless" (Mac 3v3 Aff + SP + RSham vs
+        // RMP: the warlock trinketed the opener Cheap Shot at 100% and died in the Kidney Shot 6 s later). When Cheap Shot
+        // is the only hard control on us, the trinket stays.
+        if (bot->HasAura(1833))
+        {
+            bool other = false;
+            for (auto const& kv : bot->GetAppliedAuras())
+            {
+                Aura const* a = kv.second->GetBase();
+                if (kv.second->IsPositive() || a->GetId() == 1833)
+                    continue;
+                SpellInfo const* si = a->GetSpellInfo();
+                if (BtPvp::IsCcSpell(si) && !RootOnly(si) && !si->HasAura(SPELL_AURA_MOD_SILENCE))
+                    other = true;
+            }
+            if (!other)
+            {
+                Act(c, "hold trinket (cheap shot)");
+                return false;
+            }
+        }
         uint32 const tfix = uint32(Pm(c, PRM_CORE_TRINKET_FIX));
         if ((tfix & 1u) && CcOnlyBreaksOnDamage(bot) && HostileDotOn(bot))
         {
