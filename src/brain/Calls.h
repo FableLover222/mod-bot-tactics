@@ -56,6 +56,86 @@ namespace BrainImpl
         return false;
     }
 
+    // team.opener_hold (owner 2026-11-27: "instead of charging, can my team stay behind the pillars so I can Sap the
+    // team?"). Retail RMP / rogue openers: the team stays out of sight until the rogue opens. While a stealthed real
+    // player of our team has not opened (stealthed, nobody of ours in combat, first 60 s of the hold): no advance -
+    // seen by an enemy = step to the nearby spot no visible enemy sees (4 / 8 / 12 yd rings), else stand still.
+    bool TeamOpenerHold(Ctx& c)
+    {
+        if (Pm(c, PRM_TEAM_OPENER_HOLD) < 0.5f || !c.bg || !c.bg->isArena() || c.bot->duel)
+            return false;
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (s.ohBg != c.bg->GetInstanceID())
+        {
+            s.ohBg = c.bg->GetInstanceID();
+            s.ohStart = 0;
+        }
+        Player* lead = nullptr;
+        for (Player* a : c.allies)
+            if (a != bot && IsRealPlayer(a))
+                lead = a;
+        bool anyCombat = false;
+        for (Player* a : c.allies)
+            if (a->IsInCombat())
+                anyCombat = true;
+        if (!lead || !lead->HasStealthAura() || anyCombat || bot->IsInCombat())
+        {
+            if (anyCombat || bot->IsInCombat())
+                s.ohStart = 1;  // opened: no hold again this match
+            return false;
+        }
+        if (s.ohStart == 1)
+            return false;
+        if (!s.ohStart)
+            s.ohStart = c.now | 2;
+        if (c.now - s.ohStart > 60000)
+            return false;
+        auto seenAt = [&](float x, float y, float z) {
+            int n = 0;
+            for (Player* e : c.enemies)
+                if (e->GetExactDist(x, y, z) < 60.0f && LosFromPoint(e, x, y, z))
+                    ++n;
+            return n;
+        };
+        int const now = seenAt(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        if (now == 0)
+        {
+            if (s.moving)
+                StopMove(c);
+            Act(c, "hold out of sight (opener)");
+            return true;
+        }
+        float bx = 0, by = 0, bz = 0, bd = 1e9f;
+        int bn = now;
+        for (float r : {4.0f, 8.0f, 12.0f})
+            for (int k = 0; k < 12; ++k)
+            {
+                float const a = float(k) * float(M_PI) / 6.0f;
+                float x = bot->GetPositionX() + std::cos(a) * r, y = bot->GetPositionY() + std::sin(a) * r, z;
+                if (!PointOk(bot, x, y, z))
+                    continue;
+                int const n = seenAt(x, y, z);
+                if (n < bn || (n == bn && n < now && r < bd))
+                {
+                    bn = n;
+                    bd = r;
+                    bx = x;
+                    by = y;
+                    bz = z;
+                }
+            }
+        if (bn < now)
+        {
+            MoveTo(c, bx, by, bz, "hide (opener hold)");
+            return true;
+        }
+        if (s.moving)
+            StopMove(c);
+        Act(c, "hold (opener, no hiding spot)");
+        return true;
+    }
+
     bool TeamCalls(Ctx& c, Kit const* k)
     {
         if (!k || !c.bg || !c.bg->isArena() || (!c.callCc && !c.callPeel))

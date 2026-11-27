@@ -909,6 +909,8 @@ namespace BrainImpl
             Kit const* kit = def->role == Role::Ranged ? def->ranged->kit
                              : def->role == Role::Healer ? def->healer->kit
                                                          : def->melee->kit;
+            if (TeamOpenerHold(c))
+                return true;
             if (TeamCalls(c, kit))
                 return true;
             if (TeamCcChain(c, kit))

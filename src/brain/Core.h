@@ -177,6 +177,7 @@ namespace BrainImpl
         float ux = 0, uy = 0;  // core.arena_unstuck: position anchor and when it was set
         uint32 uMs = 0;
         uint32 callCcDone = 0, callPeelDone = 0;  // Calls.h: the last call this bot answered
+        uint32 ohStart = 0, ohBg = 0;            // Calls.h team.opener_hold: hold start (1 = done this match), arena instance
         uint32 losPickMs = 0;
         float lx = 0, ly = 0, lz = 0;
         bool losValid = false;
