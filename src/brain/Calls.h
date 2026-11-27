@@ -123,6 +123,37 @@ namespace BrainImpl
                     ++n;
             return n;
         };
+        // (owner 2026-11-27, Ruins of Lordaeron: "they just waited in the small room, a death sentence for casters - they
+        // should still move, just not start the fight before me") More than 22 yd behind the human: move up to ~18 yd
+        // behind him, to the spot around that point the fewest visible enemies see.
+        if (Dist(bot, lead) > 22.0f)
+        {
+            float const a = lead->GetAngle(bot);
+            float const ax = lead->GetPositionX() + std::cos(a) * 18.0f, ay = lead->GetPositionY() + std::sin(a) * 18.0f;
+            float px = 0, py = 0, pz = 0;
+            int pn = 1 << 20;
+            for (float r : {0.0f, 4.0f, 8.0f})
+                for (int k = 0; k < (r > 0.0f ? 12 : 1); ++k)
+                {
+                    float const t = float(k) * float(M_PI) / 6.0f;
+                    float x = ax + std::cos(t) * r, y = ay + std::sin(t) * r, z;
+                    if (!PointOk(bot, x, y, z))
+                        continue;
+                    int const n = seenAt(x, y, z);
+                    if (n < pn)
+                    {
+                        pn = n;
+                        px = x;
+                        py = y;
+                        pz = z;
+                    }
+                }
+            if (pn < (1 << 20))
+            {
+                MoveTo(c, px, py, pz, "move up behind the rogue (opener hold)");
+                return true;
+            }
+        }
         int const now = seenAt(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
         if (now == 0)
         {
