@@ -917,6 +917,10 @@ namespace BrainImpl
                 return true;
         }
 
+        // Enhancement Shamanistic Rage (off-GCD) before any movement step (SpecShamanEnh.h EnhRage)
+        if (bot->getClass() == CLASS_SHAMAN && c.s->tab == 1)
+            EnhRage(c);
+
         // team.leash / team.healer_range (Cohesion.h)
         if (where == Where::Arena && CohesionStep(c))
             return true;

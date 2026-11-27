@@ -303,6 +303,24 @@ namespace BrainImpl
         return false;
     }
 
+    // Shamanistic Rage rule (off-GCD), also run by BrainImpl before cohesion / movement (owner 3v3 parena_20261127_135225:
+    // the Enhancement went 57% -> dead in 5 s moving "back to healer" - EnhTricks never ran, no Shamanistic Rage)
+    void EnhRage(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (!bot->HasSpell(SH_SRAGE) || bot->HasSpellCooldown(SH_SRAGE) || Controlled(bot))
+            return;
+        bool attacked = false;
+        for (Player* e : c.enemies)
+            if (!Controlled(e) && (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID()))
+                attacked = true;
+        uint32 const fb = uint32(Pm(c, PRM_ENH_FABLE));
+        uint32 const nr1 = ShamDpsR1(c);
+        float const srHp = (nr1 & NR1_SR) ? 80.0f : ((fb & EF_SURV) ? 75.0f : 60.0f);
+        if ((Hp(bot) < srHp && attacked) || ManaPct(bot) < 15.0f)
+            Cast(c, bot, SH_SRAGE, "shamanistic rage");
+    }
+
     bool EnhTricks(Ctx& c, Player* t, bool killWindow)
     {
         Player* bot = c.bot;
