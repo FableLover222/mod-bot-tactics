@@ -61,6 +61,7 @@
 #include "brain/FeralCtl.h"
 #include "brain/AntiRestealth.h"
 #include "brain/Racial.h"
+#include "brain/TeamChain.h"
 
 namespace BrainImpl
 {
@@ -884,6 +885,15 @@ namespace BrainImpl
         // Artist / Stoneform
         if (RacialTick(c, def->role == Role::Melee, def->role == Role::Healer))
             return true;
+
+        // team.cc_chain (TeamChain.h): the next CC on an enemy that just broke ours with its trinket
+        {
+            Kit const* kit = def->role == Role::Ranged ? def->ranged->kit
+                             : def->role == Role::Healer ? def->healer->kit
+                                                         : def->melee->kit;
+            if (TeamCcChain(c, kit))
+                return true;
+        }
 
         // team.leash / team.healer_range (Cohesion.h)
         if (where == Where::Arena && CohesionStep(c))

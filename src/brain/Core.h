@@ -1900,6 +1900,13 @@ namespace BrainImpl
                     co.leadTgt.Clear();
                     co.leadSince = 0;
                 }
+                else if (Controlled(lp) && co.kill && co.kill != lp->GetGUID() && ObjectAccessor::FindPlayer(co.kill) &&
+                         Pm(c, PRM_TEAM_FOLLOW_HUMAN) > 0.5f)
+                {
+                    // (owner 2026-11-27 arena 113120: the human Kidneys / Blinds the enemy mage between hits on his
+                    // kill target - his target flips mage <-> priest and the team flipped with it. A target he holds in
+                    // a stun / CC is controlled, not killed: the kill target stays.)
+                }
                 else
                 {
                     if (co.leadTgt != lp->GetGUID())
