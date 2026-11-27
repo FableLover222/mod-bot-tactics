@@ -298,6 +298,7 @@
     X(MG_FAKE_W,                "mg.fake_w",                   40,   0, 100)   /* ... of a fake cast (start, stop fake_min..max ms in while the kicker still reaches us) */ \
     X(MG_HOLD_W,                "mg.hold_w",                   25,   0, 100)   /* ... of no cast (the old rule) */ \
     X(MG_URGENT_HP,             "mg.urgent_hp",                40,   0, 100)   /* bit 1: lowest ally below this - a healer never holds */ \
+    X(MG_URGENT_REAL,           "mg.urgent_real",               0,   0, 1)     /* MindGames.h (owner 2026-11-27 night): below mg.urgent_hp a healer never fakes either - the heal is real (Resto shaman faked 18x in the last 8 s of a dying teammate) */ \
     X(MG_FAKE_MIN_MS,           "mg.fake_min_ms",             300, 100, 1500)  /* fake cast stopped this far in, at the earliest */ \
     X(MG_FAKE_MAX_MS,           "mg.fake_max_ms",             700, 100, 2000)  /* ... at the latest */ \
     X(MG_LATE_W,                "mg.late_w",                   30,   0, 100)   /* bit 4: % of the kicks that wait for the end of the cast */ \

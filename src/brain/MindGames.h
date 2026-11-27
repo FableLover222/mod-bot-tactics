@@ -199,7 +199,11 @@ namespace BrainImpl
             for (Player* a : c.allies)
                 lh = std::min(lh, Hp(a));
             if (lh < Pm(c, PRM_MG_URGENT_HP))
+            {
                 holdW = 0.0f;  // a heal is needed now: real or fake, never stand still
+                if (Pm(c, PRM_MG_URGENT_REAL) > 0.5f)
+                    fakeW = 0.0f;  // mg.urgent_real: and never a fake - the teammate dies during the bait
+            }
         }
         float const sum = realW + fakeW + holdW;
         if (sum <= 0.0f)
