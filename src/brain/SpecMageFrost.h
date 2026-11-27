@@ -1134,6 +1134,20 @@ namespace BrainImpl
                 return true;
         }
 
+        // mage.peel bit 16, Nova -> Deep Freeze (Mac 3v3 RMP vs double melee 2026-11-27: 3.0 Novas, 0.5 Deep Freezes
+        // inside 3 s of one per match - the kite went first and the Feral shifted / the rogue Cloaked out of the root).
+        // A frozen free melee within 12 yd, on us or a teammate, gets the stun at once, before the kite.
+        if ((uint32(Pm(c, PRM_MAGE_PEEL)) & 16u) && Rank(c, M_DEEPFREEZE) && !OnCd(bot, Rank(c, M_DEEPFREEZE)))
+        {
+            Player* frozen = nullptr;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && TargetFrozen(e) && !InBreakableCc(e) && !DamageImmune(e) && !e->HasAura(48792) &&
+                    !e->HasAura(A_BLADESTORM) && Dist(bot, e) <= 12.0f && Los(bot, e) && MagePeelDfNow(c, e) &&
+                    BtPvp::DrAllows(e, Rank(c, M_DEEPFREEZE)) && (!frozen || e == onMe || Dist(bot, e) < Dist(bot, frozen)))
+                    frozen = e;
+            if (frozen && Cast(c, frozen, M_DEEPFREEZE, "deep freeze (after nova)"))
+                return true;
+        }
         // Frost Nova: any free enemy within its radius - a melee for the kite, a caster for the shatter combo (not one in
         // our breakable CC: the damage breaks it)
         Player* closeMelee = nullptr;
