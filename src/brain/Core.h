@@ -892,31 +892,57 @@ namespace BrainImpl
         BotState& s = *c.s;
         if (Pm(c, PRM_CORE_ARENA_UNSTUCK) < 0.5f || !c.bg || !c.bg->isArena())
             return false;
-        if (!s.uMs || std::hypot(bot->GetPositionX() - s.ux, bot->GetPositionY() - s.uy) > 2.0f)
+        // (v2, owner 2026-11-27 Dalaran Sewers 122254: Pure and Blue hung on the start ledge 60 s, then stood 15 s in
+        // the water channel under it. v1 never fired: they shuffled inside a few yards (the 2 yd anchor reset), the
+        // nearest teammate was the other stuck bot (< 15 yd), and water was excluded. Now: within 5 yd for 4 s, no
+        // enemy fighting us at our level, and the fight (most other players) on another level -> jump to the
+        // nearest teammate there (else enemy), down or up out of the channel.)
+        if (!s.uMs || std::hypot(bot->GetPositionX() - s.ux, bot->GetPositionY() - s.uy) > 5.0f)
         {
             s.ux = bot->GetPositionX();
             s.uy = bot->GetPositionY();
             s.uMs = c.now;
             return false;
         }
-        if (c.now - s.uMs < 5000 || c.now - s.dropMs < 4000 || Casting(bot) ||
-            bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ||
-            Controlled(bot) || Rooted(bot) || bot->IsInWater() || bot->GetVehicle() || bot->GetTransport() ||
-            bot->HasUnitState(UNIT_STATE_JUMPING))
+        if (c.now - s.uMs < 4000 || c.now - s.dropMs < 4000 || Casting(bot) ||
+            bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) || Controlled(bot) || Rooted(bot) || bot->IsUnderWater() ||
+            bot->GetVehicle() || bot->GetTransport() || bot->HasUnitState(UNIT_STATE_JUMPING))
+            return false;
+        float const bz = bot->GetPositionZ();
+        int other = 0, level = 0;
+        for (Player* a : c.allies)
+            if (a != bot && a->IsAlive())
+            {
+                ++other;
+                if (std::fabs(a->GetPositionZ() - bz) > 2.5f)
+                    ++level;
+            }
+        for (Player* e : c.enemies)
+        {
+            ++other;
+            if (std::fabs(e->GetPositionZ() - bz) > 2.5f)
+                ++level;
+            else if (Dist(bot, e) < 10.0f)
+                return false;  // an enemy is fighting us up here: not stuck
+        }
+        if (!other || level * 2 < other)
             return false;
         Unit* ref = nullptr;
+        auto pick = [&](Player* u) {
+            float const d2 = bot->GetExactDist2d(u);
+            float const dz = u->GetPositionZ() - bz;
+            if (std::fabs(dz) <= 2.5f || dz < -25.0f || dz > 10.0f || d2 < 4.0f || d2 > 45.0f || !bot->IsWithinLOSInMap(u))
+                return;
+            if (!ref || Dist(bot, u) < Dist(bot, ref))
+                ref = u;
+        };
         for (Player* a : c.allies)
-            if (a != bot && a->IsAlive() && (!ref || Dist(bot, a) < Dist(bot, ref)))
-                ref = a;
+            if (a != bot && a->IsAlive())
+                pick(a);
         if (!ref)
             for (Player* e : c.enemies)
-                if (!ref || Dist(bot, e) < Dist(bot, ref))
-                    ref = e;
+                pick(e);
         if (!ref)
-            return false;
-        float const dz = ref->GetPositionZ() - bot->GetPositionZ();
-        if (bot->GetExactDist2d(ref) < 15.0f || bot->GetExactDist2d(ref) > 45.0f || dz > -2.5f || dz < -25.0f ||
-            !bot->IsWithinLOSInMap(ref))
             return false;
         float const gz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), ref->GetPositionX(), ref->GetPositionY(),
                                                   ref->GetPositionZ() + 2.0f, true, 10.0f);
@@ -924,12 +950,13 @@ namespace BrainImpl
             return false;
         MotionMaster* mm = bot->GetMotionMaster();
         mm->Clear();
-        mm->MoveJump(ref->GetPositionX(), ref->GetPositionY(), gz, 10.0f, 5.0f);
+        bool const up = gz > bz;
+        mm->MoveJump(ref->GetPositionX(), ref->GetPositionY(), gz, 10.0f, up ? 12.0f : 5.0f);
         s.dropMs = c.now;
         s.uMs = 0;
         s.moving = true;
         s.moveMs = c.now;
-        Act(c, "jump down (stuck above the team)");
+        Act(c, up ? "jump up (stuck below the fight)" : "jump down (stuck above the team)");
         return true;
     }
 
