@@ -91,6 +91,31 @@ namespace BrainImpl
             s.ohStart = c.now | 2;
         if (c.now - s.ohStart > 60000)
             return false;
+        // (owner 2026-11-27: "mages mostly use Invisibility at the beginning for a better position") A mage of the team
+        // fades (66, 3 s, then 20 s invisible) at the start of the hold and follows the stealthed human ~10 yd behind;
+        // its first action when he opens ends it. Movement does not break it.
+        bool const invis = bot->HasAura(66) || bot->HasAura(32612);
+        if (!invis && bot->getClass() == CLASS_MAGE && bot->HasSpell(66) && !bot->HasSpellCooldown(66) &&
+            c.now - s.ohStart < 15000 && Cast(c, bot, 66, "invisibility (opener position)", true))
+            return true;
+        if (invis)
+        {
+            float const d = Dist(bot, lead);
+            if (d > 12.0f)
+            {
+                float const a = lead->GetAngle(bot);
+                float x = lead->GetPositionX() + std::cos(a) * 9.0f, y = lead->GetPositionY() + std::sin(a) * 9.0f, z;
+                if (PointOk(bot, x, y, z))
+                {
+                    MoveTo(c, x, y, z, "follow the rogue (invisible)");
+                    return true;
+                }
+            }
+            if (s.moving && d <= 10.0f)
+                StopMove(c);
+            Act(c, "invisible, waiting for the opener");
+            return true;
+        }
         auto seenAt = [&](float x, float y, float z) {
             int n = 0;
             for (Player* e : c.enemies)
