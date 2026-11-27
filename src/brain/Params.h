@@ -38,6 +38,7 @@
     X(CORE_TRINKET_CHAIN,       "core.trinket_chain",           0,   0, 3)     /* Disc R3 bits: 1 healers, 2 everyone - stun chains (Core.h BreakCc): hold the trinket in an opener stun (Cheap Shot / Pounce) while its caster's finisher stun (Kidney Shot / Maim) is ready, above trinket_chain_hp with a free partner; break a Kidney Shot / Maim or a stun from a bursting enemy below 85% */ \
     X(CORE_TRINKET_CHAIN_HP,    "core.trinket_chain_hp",       40,   0, 100)   /* ... the opener stun is broken below this HP after all */ \
     X(CORE_NO_TRINKET_SAP,      "core.no_trinket_sap",          1,   0, 1)     /* hotfix 2026-11-18: never trinket / native-break a Sap, wait it out */ \
+    X(CORE_TRINKET_DESPERATE_HP, "core.trinket_desperate_hp",   0,   0, 100)   /* Core.h BreakCc: below this HP with an enemy (or its pet) on us, any hard CC with 0.5 s+ left is broken (0 = off) */ \
     X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
     X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
     X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \

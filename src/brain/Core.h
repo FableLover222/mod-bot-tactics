@@ -1395,6 +1395,25 @@ namespace BrainImpl
     {
         Player* bot = c.bot;
         int32 left = HardCcLeft(bot);
+        // core.trinket_desperate_hp (night 2026-11-27, Mac 3v3 Aff + SP + RSham vs melee: 30 of 247 warlock deaths came
+        // inside a stun with the medallion ready - Kidney Shot / Gnaw / Maim at 5-40% HP; the 2 s minimum and the
+        // "short stun, still above 50%" hold never let it go). Below this HP with an enemy on us, any hard CC with at
+        // least 0.5 s left is broken at once (Sap and the owner's Cheap Shot rule still hold).
+        float const desperateHp = Pm(c, PRM_CORE_TRINKET_DESPERATE_HP);
+        if (desperateHp > 0.0f && Hp(bot) < desperateHp && left >= 500 && !bot->HasAura(1833) &&
+            !(Pm(c, PRM_CORE_NO_TRINKET_SAP) > 0.5f && ai::pvp::IsSapped(bot)))
+        {
+            bool onUs = false;
+            for (Player* e : c.enemies)
+                if (e->GetVictim() == bot || e->GetTarget() == bot->GetGUID())
+                    onUs = true;
+            for (Player* e : c.enemies)
+                if (Pet* p = e->GetPet())
+                    if (p->IsAlive() && p->GetVictim() == bot)
+                        onUs = true;
+            if (onUs)
+                return UseMedallion(c, "desperate");
+        }
         if (left < int32(Pm(c, PRM_CORE_TRINKET_MIN_CC_MS)))
             return false;
         // Owner 2026-11-27: "bots never use the trinket against Cheap Shot, that's pointless" (Mac 3v3 Aff + SP + RSham vs
