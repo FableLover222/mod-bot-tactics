@@ -182,6 +182,7 @@ namespace FrImpl
         uint64 lastHitMs = 0;
         uintptr_t lastBrkAura = 0;
         uint64 dmgDone = 0;        // damage dealt to the other side this match (sample field "dmg")
+        uint64 healDone = 0;       // effective healing (no overheal) given to our own side this match (sample field "hl")
         uint64 dmgTaken = 0;       // damage taken from the other side (player duel summary)
         int lastDmgFrom = -1;      // unit index of the last damage source (other side)
         uint64 lastDmgMs = 0;
@@ -655,6 +656,8 @@ namespace FrImpl
         {
             frInt(o, "dmg", int64(r.dmgDone));
         }
+        if (r.healDone)
+            frInt(o, "hl", int64(r.healDone));
 
         // bot decision
         if (Player* p = u->ToPlayer())
@@ -1720,8 +1723,29 @@ class BotTacticsRecorderUnit : public UnitScript
 {
 public:
     BotTacticsRecorderUnit()
-        : UnitScript("BotTacticsRecorderUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE})
+        : UnitScript("BotTacticsRecorderUnit", true, {UNITHOOK_ON_DAMAGE, UNITHOOK_ON_HEAL, UNITHOOK_ON_AURA_APPLY, UNITHOOK_ON_AURA_REMOVE})
     {
+    }
+
+    // effective healing on our own side (sample field "hl"): the part of the heal that fills missing health
+    void OnHeal(Unit* healer, Unit* receiver, uint32& gain) override
+    {
+        using namespace FrImpl;
+        if (!frg_activeLanes.load(std::memory_order_relaxed) || !gain || !healer || !receiver)
+            return;
+        int hi = frIndexOf(healer);
+        int ri = frIndexOf(receiver);
+        if (hi < 0 || ri < 0 || hi / int(frMAXU) != ri / int(frMAXU))
+            return;
+        uint32 const missing = receiver->GetMaxHealth() > receiver->GetHealth() ? receiver->GetMaxHealth() - receiver->GetHealth() : 0;
+        uint32 const eff = std::min(gain, missing);
+        if (!eff)
+            return;
+        frLRec& L = frg_lanes[hi / frMAXU];
+        std::lock_guard<std::mutex> lk(L.mx);
+        if (!L.active || L.u[ri % frMAXU].side != L.u[hi % frMAXU].side)
+            return;
+        L.u[hi % frMAXU].healDone += eff;
     }
 
     // damage into a breakable CC that the attacker's own team applied
