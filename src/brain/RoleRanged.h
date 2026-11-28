@@ -970,6 +970,41 @@ namespace BrainImpl
             s.kiteRun = false;
         if (!onMe && (s.st == St::Kite || s.st == St::MeleeContact))
             SetState(c, tgt ? St::Ranged : St::Approach);
+        // core.pillar_kite bit 1, rule A (PILLAR_KITE_DESIGN.md 2.3: first melee contact came 13.5 yd from a pillar, 6-9%
+        // within 10 yd of one): no melee within 12 yd - take the best ring spot of the nearest pillar (sight of the kill
+        // target, hidden from the enemy healer / ranged, near our healer, not on the other DPS), instants on the way
+        if ((uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 1u) && s.st == St::Ranged && tgt && !casting && !Rooted(bot) &&
+            c.bg && c.bg->isArena() && !MeleeOn(c, bot, 12.0f))
+        {
+            struct PkMem
+            {
+                uint32 pickMs = 0;
+                float x = 0, y = 0, z = 0;
+                bool go = false;
+            };
+            thread_local std::unordered_map<uint64, PkMem> pkm;
+            PkMem& pm = pkm[bot->GetGUID().GetRawValue()];
+            bool closeMelee = false;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && Dist(e, bot) < 12.0f)
+                    closeMelee = true;
+            if (!closeMelee)
+            {
+                if (c.now - pm.pickMs > 2000)
+                {
+                    pm.pickMs = c.now;
+                    pm.go = PkAnchorPoint(c, tgt, pm.x, pm.y, pm.z);
+                }
+                if (pm.go && bot->GetDistance2d(pm.x, pm.y) > 1.5f)
+                {
+                    if (sp.Rotation && sp.Rotation(c, tgt, mana, true))
+                        return;
+                    MoveTo(c, pm.x, pm.y, pm.z, "anchor (pillar)");
+                    return;
+                }
+                pm.go = false;
+            }
+        }
         switch (s.st)
         {
             case St::MeleeContact:
@@ -1005,6 +1040,9 @@ namespace BrainImpl
                         s.kiteRun = false;
                     run = run || s.kiteRun || (immuneUp && d < 28.0f);
                 }
+                // core.pillar_kite bit 2: the pillar broke its sight and it is 8+ yd away - stop and cast
+                if (run && (uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 2u) && c.now >= s.kiteUntil && d > 8.0f && !Los(onMe, bot))
+                    run = false;
                 // core.pillar_kite bit 4, rule C (PILLAR_KITE_DESIGN.md 2.5, Fable 2026-11-29: the melee was back within
                 // 5 yd for 79% of the priest's kite time and as fast or faster for 92%; snared in 70-82% of melee uptime):
                 // a melee on us that we cannot outrun and no gap = no run; stand and cast the full rotation (the peel /
@@ -1082,6 +1120,21 @@ namespace BrainImpl
                     // mage.peel bit 8 (Core.h HealerKitePoint): drag the melee toward our healer, in her sight
                     // core.kite_to_healer (night 2026-11-27: the trained Shadow priest / warlock died 17-21 yd from our healer,
                     // 81% of its last 10 s kiting away): every ranged DPS kites toward our healer, in her sight
+                    // core.pillar_kite bit 2, rule B (PILLAR_KITE_DESIGN.md 2.4: a pillar came between us and the chaser in
+                    // ~1% of kite episodes - AwayPoint / HealerKitePoint need sight of the point, so a spot behind a pillar
+                    // was never picked): when the kite can work (we are faster / it is held, or there is a gap), orbit the
+                    // nearest pillar away from the chaser
+                    if ((uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 2u) && !Rooted(bot))
+                    {
+                        bool const canOutrun = Controlled(onMe) || Rooted(onMe) ||
+                                               bot->GetSpeedRate(MOVE_RUN) > onMe->GetSpeedRate(MOVE_RUN) + 0.02f;
+                        bool const hasGap = d >= 8.0f || !Los(onMe, bot);
+                        if ((canOutrun || hasGap) && PkOrbitPoint(c, onMe, x, y, z))
+                        {
+                            MoveTo(c, x, y, z, "kite (pillar)");
+                            return;
+                        }
+                    }
                     bool const mageKite = bot->getClass() == CLASS_MAGE && (uint32(Pm(c, PRM_MAGE_PEEL)) & 8u);
                     if ((mageKite || Pm(c, PRM_CORE_KITE_TO_HEALER) > 0.5f) && c.healer && c.healer != bot &&
                         HealerKitePoint(c, onMe, c.healer, 8.0f, x, y, z, mageKite ? Pm(c, PRM_MAGE_PEEL_KITE_MIN) : 0.0f))

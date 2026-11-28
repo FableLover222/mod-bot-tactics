@@ -2287,6 +2287,229 @@ namespace BrainImpl
     }
 
     // team.tremor_fear: an enemy Tremor Totem stands within 30 yd of u (its pulse breaks a Fear at once)
+    // core.pillar_kite (PILLAR_KITE_DESIGN.md 2.1): the arena's pillars, built once per map from line-of-sight rays on a 1 yd
+    // grid around the arena center (midpoint of the two start positions). A cell is blocked when sight across it fails on
+    // both axes at chest height; 4-connected blocked groups of 8-200 cells that do not touch the grid edge are pillars
+    // (centroid, radius = farthest cell + 0.5). Ring of Valor (618) moves its pillars: none there.
+    struct PkPillar
+    {
+        float x, y, r, z;
+    };
+    std::vector<PkPillar> const& ArenaPillars(Ctx& c)
+    {
+        static std::mutex mx;
+        static std::unordered_map<uint32, std::vector<PkPillar>> cache;
+        static std::vector<PkPillar> const none;
+        Battleground* bg = c.bg;
+        if (!bg || !bg->isArena())
+            return none;
+        uint32 const mapId = c.bot->GetMapId();
+        {
+            std::lock_guard<std::mutex> g(mx);
+            auto it = cache.find(mapId);
+            if (it != cache.end())
+                return it->second;
+        }
+        std::vector<PkPillar> out;
+        Position const* pa = bg->GetTeamStartPosition(TEAM_ALLIANCE);
+        Position const* pb = bg->GetTeamStartPosition(TEAM_HORDE);
+        if (mapId != 618 && pa && pb)
+        {
+            Map* map = c.bot->GetMap();
+            uint32 const ph = c.bot->GetPhaseMask();
+            float const cx = (pa->GetPositionX() + pb->GetPositionX()) * 0.5f, cy = (pa->GetPositionY() + pb->GetPositionY()) * 0.5f;
+            float cz = map->GetHeight(ph, cx, cy, std::max(pa->GetPositionZ(), pb->GetPositionZ()) + 4.0f, true, 40.0f);
+            if (cz <= INVALID_HEIGHT + 1.0f)
+                cz = (pa->GetPositionZ() + pb->GetPositionZ()) * 0.5f;
+            int const N = 91;  // +-45 yd
+            std::vector<uint8> blk(N * N, 0);
+            auto los = [&](float x1, float y1, float x2, float y2)
+            {
+                return map->isInLineOfSight(x1, y1, cz + 1.5f, x2, y2, cz + 1.5f, ph, LINEOFSIGHT_ALL_CHECKS, VMAP::ModelIgnoreFlags::Nothing);
+            };
+            for (int i = 0; i < N; ++i)
+                for (int j = 0; j < N; ++j)
+                {
+                    float const x = cx - 45.0f + i, y = cy - 45.0f + j;
+                    if (!los(x - 1.0f, y, x + 1.0f, y) && !los(x, y - 1.0f, x, y + 1.0f))
+                        blk[i * N + j] = 1;
+                }
+            std::vector<int> comp(N * N, -1);
+            for (int s0 = 0; s0 < N * N; ++s0)
+            {
+                if (!blk[s0] || comp[s0] >= 0)
+                    continue;
+                std::vector<int> cells{s0};
+                comp[s0] = s0;
+                bool edge = false;
+                for (size_t k = 0; k < cells.size(); ++k)
+                {
+                    int const i = cells[k] / N, j = cells[k] % N;
+                    if (i == 0 || j == 0 || i == N - 1 || j == N - 1)
+                        edge = true;
+                    int const nb[4][2] = {{i - 1, j}, {i + 1, j}, {i, j - 1}, {i, j + 1}};
+                    for (auto const& q : nb)
+                    {
+                        if (q[0] < 0 || q[1] < 0 || q[0] >= N || q[1] >= N)
+                            continue;
+                        int const id = q[0] * N + q[1];
+                        if (blk[id] && comp[id] < 0)
+                        {
+                            comp[id] = s0;
+                            cells.push_back(id);
+                        }
+                    }
+                }
+                if (edge || cells.size() < 8 || cells.size() > 200)
+                    continue;
+                float sx = 0, sy = 0;
+                for (int id : cells)
+                {
+                    sx += cx - 45.0f + id / N;
+                    sy += cy - 45.0f + id % N;
+                }
+                PkPillar p{sx / cells.size(), sy / cells.size(), 0.0f, cz};
+                for (int id : cells)
+                    p.r = std::max(p.r, std::hypot(cx - 45.0f + id / N - p.x, cy - 45.0f + id % N - p.y));
+                p.r += 0.5f;
+                out.push_back(p);
+            }
+            std::string lg;
+            for (PkPillar const& p : out)
+                lg += " (" + std::to_string(int(p.x)) + "," + std::to_string(int(p.y)) + " r" + std::to_string(int(p.r * 10) / 10.0f).substr(0, 3) + ")";
+            LOG_INFO("module", "[Brain] map {}: {} pillars{}", mapId, out.size(), lg);
+        }
+        std::lock_guard<std::mutex> g(mx);
+        return cache.emplace(mapId, std::move(out)).first->second;
+    }
+
+    // the nearest pillar whose edge is within reach yd of u (nullptr = none)
+    PkPillar const* PkNearest(Ctx& c, Unit* u, float reach)
+    {
+        PkPillar const* best = nullptr;
+        float bd = 1e9f;
+        for (PkPillar const& p : ArenaPillars(c))
+        {
+            float const d = std::hypot(u->GetPositionX() - p.x, u->GetPositionY() - p.y) - p.r;
+            if (d <= reach && d < bd)
+            {
+                bd = d;
+                best = &p;
+            }
+        }
+        return best;
+    }
+
+    // a ring point of pillar p at angle a: floor found within 3.5 yd of our height (no sight from us needed - that is the
+    // point), our healer sees it and is within pk_healer_max, no free enemy melee within 6 yd
+    bool PkRingPoint(Ctx& c, PkPillar const& p, float a, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        float const rr = p.r + Pm(c, PRM_CORE_PK_BAND);
+        float x = p.x + std::cos(a) * rr, y = p.y + std::sin(a) * rr;
+        float h = bot->GetMap()->GetHeight(bot->GetPhaseMask(), x, y, bot->GetPositionZ() + 4.0f, true, 30.0f);
+        if (h <= INVALID_HEIGHT + 1.0f || std::fabs(h - bot->GetPositionZ()) > 3.5f)
+            return false;
+        Player* hl = c.healer;
+        if (hl && hl != bot && hl->IsAlive() &&
+            (hl->GetDistance2d(x, y) > Pm(c, PRM_CORE_PK_HEALER_MAX) || !LosFromPoint(hl, x, y, h)))
+            return false;
+        for (Player* e : c.enemies)
+            if (IsMeleeP(e) && !Controlled(e) && !InBreakableCc(e) && e->GetDistance2d(x, y) < 6.0f)
+                return false;
+        float z = h;
+        ClampToArea(c, x, y, z);
+        ox = x;
+        oy = y;
+        oz = h;
+        return true;
+    }
+
+    // rule B (2.4): the orbit step around the pillar, away from the chaser m (60 degrees ahead; the other way if blocked)
+    bool PkOrbitPoint(Ctx& c, Unit* m, float& ox, float& oy, float& oz)
+    {
+        PkPillar const* p = PkNearest(c, c.bot, Pm(c, PRM_CORE_PK_REACH));
+        if (!p)
+            return false;
+        float const tb = std::atan2(c.bot->GetPositionY() - p->y, c.bot->GetPositionX() - p->x);
+        float const tm = std::atan2(m->GetPositionY() - p->y, m->GetPositionX() - p->x);
+        float diff = tb - tm;
+        while (diff > float(M_PI))
+            diff -= 2.0f * float(M_PI);
+        while (diff < -float(M_PI))
+            diff += 2.0f * float(M_PI);
+        float const sgn = diff >= 0.0f ? 1.0f : -1.0f;
+        float const step = float(M_PI) / 3.0f;
+        for (float dir : {sgn, -sgn})
+        {
+            float x, y, z;
+            if (!PkRingPoint(c, *p, tb + dir * step, x, y, z))
+                continue;
+            bool near = false;  // not into another free enemy melee
+            for (Player* e : c.enemies)
+                if (e != m && IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(x, y) < 8.0f)
+                    near = true;
+            if (near)
+                continue;
+            ox = x;
+            oy = y;
+            oz = z;
+            return true;
+        }
+        return false;
+    }
+
+    // rule A (2.3): the anchor spot on the nearest pillar's ring before contact, lowest cost; false = stay
+    bool PkAnchorPoint(Ctx& c, Unit* kill, float& ox, float& oy, float& oz)
+    {
+        Player* bot = c.bot;
+        PkPillar const* p = PkNearest(c, bot, Pm(c, PRM_CORE_PK_ANCHOR_WALK));
+        if (!p)
+            return false;
+        float const edge = std::hypot(bot->GetPositionX() - p->x, bot->GetPositionY() - p->y) - p->r;
+        Player* eh = nullptr;
+        for (Player* e : c.enemies)
+            if (IsHealerP(e))
+                eh = e;
+        Player* mate = nullptr;  // our other ranged DPS
+        for (Player* a : c.allies)
+            if (a != bot && a->IsAlive() && !IsHealerP(a) && !IsMeleeP(a))
+                mate = a;
+        auto cost = [&](float x, float y, float z, float walk)
+        {
+            float k = 0.35f * walk;
+            if (kill && !LosFromPoint(kill, x, y, z))
+                k += 12.0f;
+            if (eh && !LosFromPoint(eh, x, y, z))
+                k -= 6.0f;
+            for (Player* e : c.enemies)
+                if (!IsMeleeP(e) && !IsHealerP(e) && !LosFromPoint(e, x, y, z))
+                    k -= 5.0f;
+            if (mate && mate->GetDistance2d(x, y) < 8.0f)
+                k += 8.0f;
+            if (c.healer && c.healer != bot)
+                k += std::max(0.0f, c.healer->GetDistance2d(x, y) - 20.0f);
+            return k;
+        };
+        float const here = edge <= 6.0f ? cost(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), 0.0f) : 1e9f;
+        float best = 1e9f;
+        for (int i = 0; i < 12; ++i)
+        {
+            float x, y, z;
+            if (!PkRingPoint(c, *p, float(i) * float(M_PI) / 6.0f, x, y, z))
+                continue;
+            float const k = cost(x, y, z, bot->GetDistance2d(x, y));
+            if (k < best)
+            {
+                best = k;
+                ox = x;
+                oy = y;
+                oz = z;
+            }
+        }
+        return best < here - 4.0f && bot->GetDistance2d(ox, oy) > 1.5f;
+    }
+
     // core.pillar_kite (PILLAR_KITE_DESIGN.md 3): a teammate other than us with a free enemy melee within 8 yd of him, or below 60%
     bool PkTrainedPartner(Ctx& c)
     {
