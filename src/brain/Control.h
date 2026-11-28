@@ -223,6 +223,14 @@ namespace BrainImpl
         return it != pl.claims.end() && it->second.by != c.bot->GetGUID().GetRawValue() && c.now < it->second.until;
     }
 
+    // ctl.why_log: the source line of the last CtlTry refusal (bench diagnostics, Gemini / Fable review 2026-11-28)
+    thread_local int tlCtlNo = 0;
+    int CtlNo(int line)
+    {
+        tlCtlNo = line;
+        return 0;
+    }
+
     // One control spell on t. Returns 1 = cast, 2 = walking into its reach, 0 = not now.
     // kill: our kill target (AoE / breakable rules), walk: allowed to walk into reach.
     // fullDr (ctl.r3 bits 1 / 8): only at full duration; walkYd >= 0: this walk limit instead of ctl.walk_yd.
@@ -232,48 +240,48 @@ namespace BrainImpl
         Player* bot = c.bot;
         uint32 const r3 = CtlR3(c);
         if ((cs.f & CF_R3) && !(r3 & 16u))
-            return 0;
+            return CtlNo(__LINE__);
         uint32 id = Rank(c, cs.first);
         if (!id || !Ready(c, id))
-            return 0;
+            return CtlNo(__LINE__);
         SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
         if (!si || DamageImmune(t) || !BtPvp::DrAllows(t, id) || CtlClaimed(c, t))
-            return 0;
+            return CtlNo(__LINE__);
         if (fullDr && !CtlDrFull(t, id))
-            return 0;
+            return CtlNo(__LINE__);
         // Deep Freeze needs a frozen target; Fingers of Frost (44544 / 74396) lets it go on any target
         if (cs.first == 44572 && !bot->HasAura(44544) && !bot->HasAura(74396) && !t->HasAuraState(AURA_STATE_FROZEN, nullptr, bot))
-            return 0;
+            return CtlNo(__LINE__);
         // ctl.r3 bit 16: a fear breaks after a small amount of damage (3.3.5: Fear / Psychic Scream / Intimidating Shout
         // end on damage, warcraft.wiki.gg "Fear (mechanic)"): not onto a target with a DoT ticking (bench3 round 1, warlock
         // Fears on the enemy healer: 0 of 16 converted, the lock had it targeted and dotted 36% of the fear's time)
         if ((r3 & 16u) && (cs.f & CF_FEAR) && BtPvp::HasDamageOverTime(t))
-            return 0;
+            return CtlNo(__LINE__);
         bool const druidForm = bot->getClass() == CLASS_DRUID && bot->GetShapeshiftForm() != FORM_NONE &&
                                si->CheckShapeshift(bot->GetShapeshiftForm()) != SPELL_CAST_OK;
         ShapeshiftForm const form = bot->GetShapeshiftForm();
         bool const swift = (cs.f & CF_SWIFT) && druidForm && (form == FORM_CAT || form == FORM_BEAR || form == FORM_DIREBEAR);
         if (swift && !bot->HasAura(69369))
-            return 0;  // feral: only the instant Predator's Swiftness Cyclone
+            return CtlNo(__LINE__);  // feral: only the instant Predator's Swiftness Cyclone
         uint32 castMs = swift ? 0 : CastMsOf(c, cs.first);
         int32 lead = int32(castMs) + ((cs.f & CF_GROUND) ? 1000 : 250);
         // no overlap: the next link lands as the last one ends (a cast may start into a CC that ends before it lands);
         // nothing that deals damage onto a breakable CC
         if (HardCcLeft(t) > lead || ((cs.f & CF_DMG) && InBreakableCc(t)))
-            return 0;
+            return CtlNo(__LINE__);
         if ((cs.f & CF_NODOT) && BtPvp::HasDamageOverTime(t))
-            return 0;
+            return CtlNo(__LINE__);
         if ((cs.f & CF_FEAR) && FearImmune(t))
-            return 0;
+            return CtlNo(__LINE__);
         if ((cs.f & CF_HEALS) && Hp(t) < 40.0f)
-            return 0;
+            return CtlNo(__LINE__);
         if (cs.f & CF_SILENCE)
         {
             if (IsMeleeP(t) || t->HasAuraType(SPELL_AURA_MOD_SILENCE) || t->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE))
-                return 0;
+                return CtlNo(__LINE__);
         }
         if ((cs.f & CF_PULL) && Dist(bot, t) < 10.0f)
-            return 0;
+            return CtlNo(__LINE__);
         // caster-centred AoE (Scream, Howl, Shout, Hungering Cold): not over the kill target (unless it is the target),
         // nor over one of our breakable CCs
         if (cs.aoe > 0.0f)
@@ -282,7 +290,7 @@ namespace BrainImpl
                 if (e == t || Dist(bot, e) > cs.aoe + 1.0f)
                     continue;
                 if ((e == kill && t != kill) || InBreakableCc(e))
-                    return 0;
+                    return CtlNo(__LINE__);
             }
         // reach
         float reach = (cs.f & CF_SELFAOE) ? cs.aoe - 1.0f : si->GetMaxRange(false, bot) - 0.5f;
@@ -293,7 +301,7 @@ namespace BrainImpl
                 walkYd = Pm(c, PRM_CTL_WALK_YD);
             if (!walk || walkYd <= 0.0f || d - reach > walkYd || Rooted(bot) || (!IsMeleeP(bot) && MeleeOn(c, bot, 6.0f)) ||
                 Hp(bot) < 50.0f || (castMs && !(cs.f & CF_SHORT)))
-                return 0;
+                return CtlNo(__LINE__);
             CtlMem& m = CtlOf(c);
             m.walkMs = c.now;
             std::string w = std::string("ctl: to ") + (si->SpellName[0] ? si->SpellName[0] : "cc") + " reach (" + why + ")";
@@ -301,7 +309,7 @@ namespace BrainImpl
             return 2;
         }
         if (castMs && !CtlKickSafe(c, castMs + 200))
-            return 0;
+            return CtlNo(__LINE__);
         std::string what = std::string("ctl: ") + (si->SpellName[0] ? si->SpellName[0] : "cc") + " (" + why + ")";
         bool ok = false;
         if (swift)
@@ -318,7 +326,7 @@ namespace BrainImpl
                 ok = Cast(c, t, cs.first, what.c_str());
         }
         if (!ok)
-            return 0;
+            return CtlNo(__LINE__);
         CtlMem& m = CtlOf(c);
         m.ccMs = c.now;
         TeamPlan& pl = PlanOf(c);
@@ -405,6 +413,7 @@ namespace BrainImpl
         bool const killOk = !onKill || Hp(bestVic) < Pm(c, PRM_CTL_PEEL_KILL_HP) || healerVic || healerPeels;
         bool const walk = !healer || (uint32(Pm(c, PRM_CTL_MODE)) & 4u);
         char const* why = bestVic == bot ? "peel self" : (IsHealerP(bestVic) ? "peel healer" : "peel");
+        std::string whyOut;  // ctl.why_log
         // instants first (a peel is late by nature), then the cast-time CCs (kick-safe); the healer's early hook only
         // the instants
         for (int pass = 0; pass < 2; ++pass)
@@ -426,10 +435,27 @@ namespace BrainImpl
                     continue;
                 if ((cs.f & CF_PULL) && (bestVic == bot || !IsMeleeP(bestAtt)))
                     continue;
+                tlCtlNo = 0;
                 int r = CtlTry(c, bestAtt, cs, kill, walk && (cs.f & CF_SHORT), why);
                 if (r)
                     return true;
+                if (Pm(c, PRM_CTL_WHY_LOG) > 0.5f)
+                    whyOut += " " + std::to_string(cs.first) + ":L" + std::to_string(tlCtlNo);
             }
+        // ctl.why_log: no peel went out - per spell the CtlTry line that refused it (0 = skipped before CtlTry: pass /
+        // kill-target gate / silence / pull), once per 8 s per bot, to the server log
+        if (Pm(c, PRM_CTL_WHY_LOG) > 0.5f && bestVic && Hp(bestVic) < 60.0f)
+        {
+            thread_local std::unordered_map<uint64, uint32> wl;
+            uint32& w = wl[bot->GetGUID().GetRawValue()];
+            if (!w || c.now - w > 8000)
+            {
+                w = c.now;
+                LOG_INFO("module", "[Brain] peel why {} spec {}:{} vic {} {:.0f}% att {} kill {} killOk {} cc {} gcd {}:{}", bot->GetName(),
+                         uint32(bot->getClass()), uint32(c.s->tab), bestVic == bot ? "self" : "mate", Hp(bestVic), bestAtt->GetName(),
+                         bestAtt == kill, killOk, Controlled(bot), Casting(bot), whyOut);
+            }
+        }
         return false;
     }
 
