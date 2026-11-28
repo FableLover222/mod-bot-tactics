@@ -108,6 +108,15 @@ namespace BrainImpl
                     return true;
                 if (LockSoulLink(c, "prebuff soul link"))
                     return true;
+                // warlock.circle_gate (Fable review 2026-11-28; fair bench: 0.33 teleports per match - the circle was placed
+                // where the fight was, never 10+ yd away when a melee arrived): the Demonic Circle goes down at the gate in the
+                // arena preparation, the last seconds before the doors open
+                {
+                    Battleground* gbg = prep ? bot->GetBattleground() : nullptr;
+                    if (gbg && gbg->isArena() && msLeft <= 8000 && Pm(c, PRM_WARLOCK_CIRCLE_GATE) > 0.5f && !bot->HasAura(LA_DCIRCLE) &&
+                        Cast(c, bot, L_DCSUM, "prebuff demonic circle (gate)"))
+                        return true;
+                }
                 float mana = ManaPct(bot);
                 if (mana < 90.0f && Hp(bot) > 80.0f && Cast(c, bot, L_LIFETAP, "prebuff life tap"))
                     return true;
