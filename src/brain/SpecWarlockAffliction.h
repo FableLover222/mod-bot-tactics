@@ -1023,7 +1023,10 @@ namespace BrainImpl
         if (vcircle && onMe)
         {
             GameObject* circle = bot->GetGameObject(dcs);
-            tpNow = circle && circle->GetDistance(onMe) >= 12.0f && (tpNow || hp < 60.0f || !AffGapSoon(onMe, 4000));
+            // warlock.circle_hp (owner 2026-11-28, as a warlock: "rely a lot on Demonic Circle + Fear and Coil to buy as much
+            // time as possible" - the bot teleported 0.5x per 2 min match): a melee on us below this HP is left via the circle
+            tpNow = circle && circle->GetDistance(onMe) >= 12.0f &&
+                    (tpNow || hp < Pm(c, PRM_WARLOCK_CIRCLE_HP) || !AffGapSoon(onMe, 4000));
         }
         // never teleport to a circle we stand on (or next to): it must exist and be 10+ yd away
         GameObject* tpCircle = bot->GetGameObject(dcs);

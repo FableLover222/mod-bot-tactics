@@ -43,6 +43,7 @@
     X(RSHAM_LUST_OPEN,          "rsham.lust_open",              0,   0, 1)     /* SpecShamanResto.h: arena Heroism / Bloodlust as soon as our DPS are in the fight (Icy Veins Shadowplay: the first 40 s) */ \
     X(RSHAM_PEEL_ANY,           "rsham.peel_any",               0,   0, 1)     /* SpecShamanResto.h rsham.r5 bit 256: the peel (Frost Shock / Earthbind / Hex) goes to the teammate with a melee on it and the lowest HP, not a fixed partner */ \
     X(CORE_DEADZONE_HUNTER_ONLY, "core.deadzone_hunter_only",  0,   0, 1)     /* RoleRanged.h: the "out of dead zone" step only for hunters (3.3.5: only Auto Shot / Steady Shot have a minimum range) */ \
+    X(WARLOCK_CIRCLE_HP,        "warlock.circle_hp",           60,   0, 100)   /* SpecWarlockAffliction.h WAF_CIRCLE: Demonic Circle teleport away from a melee on us below this HP (also when it is snared / rooted / its gap closer is down) */ \
     X(CORE_STEALTH_AOE_FIX,     "core.stealth_aoe_fix",         1,   0, 1)     /* hotfix 2026-11-18: no AoE hunt at duel start, capped per stealth episode, mana >= 30% */ \
     X(CORE_STEALTH_AOE_MAX,     "core.stealth_aoe_max",          3,   1, 6)     /* ... max AoE attempts per stealth episode (mage MF_STEALTH, Vanish AoE) */ \
     X(MAGE_IB_STEALTH_MS,       "mage.iceblock_stealth_ms",   5000,   0, 10000) /* hotfix 2026-11-18: leave Ice Block after this long in a duel vs a stealth class (0 = off) */ \
