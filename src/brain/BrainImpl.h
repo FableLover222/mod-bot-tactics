@@ -917,6 +917,7 @@ namespace BrainImpl
                 return true;
             if (TeamLockdown(c))
                 return true;
+            TeamTremorKill(c);  // team.tremor_kill: the demon's order only, the tick goes on
         }
 
         // Enhancement Shamanistic Rage (off-GCD) before any movement step (SpecShamanEnh.h EnhRage)

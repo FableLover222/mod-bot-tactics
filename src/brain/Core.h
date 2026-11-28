@@ -2287,10 +2287,11 @@ namespace BrainImpl
     }
 
     // team.tremor_fear: an enemy Tremor Totem stands within 30 yd of u (its pulse breaks a Fear at once)
-    bool TremorNear(Ctx& c, Unit* u)
+    // an enemy shaman's Tremor Totem alive within r yd of u (nullptr = none)
+    Creature* EnemyTremor(Ctx& c, Unit* u, float r)
     {
-        if (!u || Pm(c, PRM_TEAM_TREMOR_FEAR) < 0.5f)
-            return false;
+        if (!u)
+            return nullptr;
         for (Player* e : c.enemies)
         {
             if (e->getClass() != CLASS_SHAMAN)
@@ -2302,11 +2303,54 @@ namespace BrainImpl
                     continue;
                 Creature* tot = e->GetMap()->GetCreature(g);
                 if (tot && tot->IsAlive() && sSpellMgr->GetFirstSpellInChain(tot->GetUInt32Value(UNIT_CREATED_BY_SPELL)) == 8143 &&
-                    Dist(tot, u) <= 30.0f)
-                    return true;
+                    Dist(tot, u) <= r)
+                    return tot;
             }
         }
-        return false;
+        return nullptr;
+    }
+
+    bool TremorNear(Ctx& c, Unit* u)
+    {
+        return Pm(c, PRM_TEAM_TREMOR_FEAR) > 0.5f && EnemyTremor(c, u, 30.0f);
+    }
+
+    // team.tremor_kill (Fable review q23: not fearing into a Tremor is half of the play, killing the totem is the other):
+    // a warlock's demon kills an enemy Tremor Totem standing within 30 yd of an enemy (its pulse covers them), then goes
+    // back to its work. The totem has a handful of HP: one or two demon hits. Arena only, every warlock spec, both sides.
+    bool TeamTremorKill(Ctx& c)
+    {
+        if (Pm(c, PRM_TEAM_TREMOR_KILL) < 0.5f || !c.bg || !c.bg->isArena() || c.bot->getClass() != CLASS_WARLOCK)
+            return false;
+        thread_local std::unordered_map<uint64, uint64> sent;  // bot -> totem the demon was sent to
+        uint64& mine = sent[c.bot->GetGUID().GetRawValue()];
+        Pet* pet = c.bot->GetPet();
+        if (!pet || !pet->IsAlive() || !pet->GetCharmInfo() || Controlled(pet))
+        {
+            mine = 0;
+            return false;
+        }
+        Creature* tot = nullptr;
+        for (Player* e : c.enemies)
+            if ((tot = EnemyTremor(c, e, 30.0f)))
+                break;
+        if (!tot || Dist(pet, tot) > 40.0f)
+        {
+            if (mine)
+            {
+                mine = 0;
+                c.s->petHoldUntil = 0;  // our hold ends with the totem: the usual pet orders take over
+            }
+            return false;
+        }
+        if (mine == tot->GetGUID().GetRawValue() && pet->GetVictim() == tot)
+            return false;  // on it; the hold below keeps the other pet orders off
+        c.s->petHoldUntil = 0;
+        PetAttack(c, tot);
+        c.s->petHoldUntil = c.now + 4000;
+        mine = tot->GetGUID().GetRawValue();
+        Act(c, "pet: kill tremor totem");
+        return false;  // the demon's order only: the warlock's own tick goes on
     }
 
     bool LockPeelFirst(Ctx& c);  // TeamChain.h
