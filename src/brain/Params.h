@@ -372,7 +372,8 @@
     X(CTL_GO_BURST_HP,          "ctl.go_burst_hp",             65,   0, 101)   /* ctl.r3: kill target below this = go with our stun on it / our burst (running, or ready with bit 2) */ \
     X(CTL_GO_SAFE_HP,           "ctl.go_safe_hp",              55,   0, 101)   /* ctl.r3 bits 2 / 4: our healer joins the go (damage / CC) only with every ally above this */ \
     X(CTL_GO_WALK_YD,           "ctl.go_walk_yd",              18,   0, 30)    /* ctl.r3 bit 4: our healer walks at most this far for a short-reach healer CC */ \
-    X(CTL_WHY_LOG,              "ctl.why_log",                  0,   0, 1)     /* diagnostics: Control.h CtlPeel logs, once per 8 s per bot, why no peel CC went out (victim below 60%; per spell the CtlTry line that refused it) */ \
+    X(CTL_PEEL_REACH_FIRST,     "ctl.peel_reach_first",         0,   0, 1)     /* Control.h CtlPeel: every peel CC castable from where we stand first (Psychic Horror, Death Coil, Fear), the walk into a short reach (Scream, Howl) only after (bench 2026-11-29: 0 Psychic Horror peels on the warlock's attackers) */ \
+    X(CTL_WHY_LOG,             "ctl.why_log",                  0,   0, 1)     /* diagnostics: Control.h CtlPeel logs, once per 8 s per bot, why no peel CC went out (victim below 60%; per spell the CtlTry line that refused it) */ \
     X(CTL_WALK_YD,             "ctl.walk_yd",                  8,   0, 20)    /* walk at most this far into the reach of a CC */
 // A second X-list (mage.peel, MAGE_PEEL_R1.md); expanded after BRAIN_PARAMS at both sites below. (The C2018 "unknown
 // character 0x5c" of gate builds mp1 / mp2 was a literal "\n" in a warlock.r3 line, not the list length.)

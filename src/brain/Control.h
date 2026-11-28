@@ -416,6 +416,11 @@ namespace BrainImpl
         std::string whyOut;  // ctl.why_log
         // instants first (a peel is late by nature), then the cast-time CCs (kick-safe); the healer's early hook only
         // the instants
+        // ctl.peel_reach_first (bench 2026-11-29: vs Feral / Rogue / Disc the Shadow priest landed 16 Psychic Screams and 0
+        // Psychic Horrors on the warlock's attackers in 146 warlock deaths, 17 yd away - "walk to Scream reach" counted as
+        // the peel and Horror, 30 yd, was never tried): every peel castable from here first, the walk into a short reach after
+        bool const reachFirst = Pm(c, PRM_CTL_PEEL_REACH_FIRST) > 0.5f;
+        for (int wpass = 0; wpass < (reachFirst ? 2 : 1); ++wpass)
         for (int pass = 0; pass < 2; ++pass)
             for (CtlSpell const& cs : tab)
             {
@@ -424,6 +429,9 @@ namespace BrainImpl
                 bool instant = InstantNow(c, cs.first) || ((cs.f & CF_SWIFT) && c.bot->HasAura(69369));
                 if ((pass == 0) != instant || (pass == 1 && healerEarly))
                     continue;
+                bool const canWalk = walk && (cs.f & CF_SHORT) && (!reachFirst || wpass == 1);
+                if (reachFirst && wpass == 1 && !canWalk)
+                    continue;  // second sweep: only the walks
                 uint32 id = Rank(c, cs.first);
                 SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
                 if (!si)
@@ -436,7 +444,7 @@ namespace BrainImpl
                 if ((cs.f & CF_PULL) && (bestVic == bot || !IsMeleeP(bestAtt)))
                     continue;
                 tlCtlNo = 0;
-                int r = CtlTry(c, bestAtt, cs, kill, walk && (cs.f & CF_SHORT), why);
+                int r = CtlTry(c, bestAtt, cs, kill, canWalk, why);
                 if (r)
                     return true;
                 if (Pm(c, PRM_CTL_WHY_LOG) > 0.5f)
