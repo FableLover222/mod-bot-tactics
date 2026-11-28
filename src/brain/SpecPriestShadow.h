@@ -38,7 +38,8 @@ namespace BrainImpl
     enum : uint32
     {
         SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32,
-        SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256, SF_CASTMORE = 512
+        SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256, SF_CASTMORE = 512,
+        SF_DISPCC = 1024  // SF_DISP also inside a fear / horror / disorient when Dispersion allows it (Astra review 2026-11-28)
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -236,16 +237,26 @@ namespace BrainImpl
     bool ShadowWhileControlled(Ctx& c)
     {
         Player* bot = c.bot;
-        if (bot->getClass() != CLASS_PRIEST || c.s->tab != 2 || !ShadowFv(c, SF_DISP) ||
-            !bot->HasAuraType(SPELL_AURA_MOD_STUN) || HardCcLeft(bot) < 1500 || Hp(bot) >= 70.0f)
+        if (bot->getClass() != CLASS_PRIEST || c.s->tab != 2 || !ShadowFv(c, SF_DISP) || HardCcLeft(bot) < 1500 ||
+            Hp(bot) >= 70.0f)
             return false;
         uint32 const id = Rank(c, S_DISPERSION);
         SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
-        if (!si || !si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED) || bot->HasAura(id))
+        if (!si || bot->HasAura(id))
+            return false;
+        // the CC we are in must allow the cast (the core's own check, Spell::CheckCasterAuras); SF_DISPCC adds fear / horror
+        // and disorient to the stun
+        bool const stun = bot->HasAuraType(SPELL_AURA_MOD_STUN);
+        bool const fear = bot->HasAuraType(SPELL_AURA_MOD_FEAR);
+        bool const conf = bot->HasAuraType(SPELL_AURA_MOD_CONFUSE);
+        bool ok = stun && si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_STUNNED);
+        if (ShadowFv(c, SF_DISPCC) && !stun)
+            ok = (fear && si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_FLEEING)) || (conf && si->HasAttribute(SPELL_ATTR5_ALLOW_WHILE_CONFUSED));
+        if (!ok)
             return false;
         if (!MeleeOn(c, bot, 8.0f) && AttackersOf(c, bot) == 0)
             return false;
-        return Cast(c, bot, S_DISPERSION, "dispersion (stunned)", true);
+        return Cast(c, bot, S_DISPERSION, stun ? "dispersion (stunned)" : "dispersion (feared / disoriented)", true);
     }
 
     bool ShadowRotation(Ctx& c, Unit* t, float mana, bool moving);
