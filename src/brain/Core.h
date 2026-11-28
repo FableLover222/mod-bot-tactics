@@ -2287,6 +2287,22 @@ namespace BrainImpl
     }
 
     // team.tremor_fear: an enemy Tremor Totem stands within 30 yd of u (its pulse breaks a Fear at once)
+    // core.pillar_kite (PILLAR_KITE_DESIGN.md 3): a teammate other than us with a free enemy melee within 8 yd of him, or below 60%
+    bool PkTrainedPartner(Ctx& c)
+    {
+        for (Player* a : c.allies)
+        {
+            if (a == c.bot || !a->IsAlive())
+                continue;
+            if (Hp(a) < 60.0f)
+                return true;
+            for (Player* e : c.enemies)
+                if (IsMeleeP(e) && !Controlled(e) && !InBreakableCc(e) && Dist(e, a) <= 8.0f)
+                    return true;
+        }
+        return false;
+    }
+
     // an enemy shaman's Tremor Totem alive within r yd of u (nullptr = none)
     Creature* EnemyTremor(Ctx& c, Unit* u, float r)
     {

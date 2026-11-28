@@ -312,7 +312,10 @@ namespace BrainImpl
             SetState(c, St::SelfSurvive);
         else if (casterOnMe && Hp(bot) < Pm(c, PRM_HEALER_CASTER_MOVE_HP))
             SetState(c, St::LosBreak);
-        else if (partner && (Dist(bot, partner) > 28.0f || !Los(bot, partner)))
+        // core.pillar_kite bit 8, H1: while a partner is trained the band is 36 yd (heals reach 40) - the shaman walked after
+        // a priest kiting past 28 yd instead of healing him
+        else if (partner && (Dist(bot, partner) > ((uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 8u) && PkTrainedPartner(c) ? 36.0f : 28.0f) ||
+                             !Los(bot, partner)))
             SetState(c, St::Reposition);
         else
             SetState(c, St::Heal);
@@ -531,6 +534,12 @@ namespace BrainImpl
                 }
                 // keep away from enemy melee that is not on us; otherwise stand still and cast
                 Player* closeMelee = MeleeOn(c, bot, 12.0f);
+                // core.pillar_kite bit 8, H2 (PILLAR_KITE_DESIGN.md 3, Fable 2026-11-29: 74% of the "keep distance" / pillar moves in
+                // a partner's death window had no melee within 8 yd of us): while a partner is trained, only a melee that has US
+                // as its victim within 8 yd moves us
+                if (closeMelee && (uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 8u) && PkTrainedPartner(c) &&
+                    (closeMelee->GetVictim() != bot || Dist(bot, closeMelee) > 8.0f))
+                    closeMelee = nullptr;
                 float x, y, z;
                 // v141: the last enemy is a healer - into its range and LOS (Holy Shock 20 yd), no pillar hiding from it
                 if (lastT && (Dist(bot, lastT) > 18.0f || !Los(bot, lastT)))

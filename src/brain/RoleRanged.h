@@ -1005,6 +1005,23 @@ namespace BrainImpl
                         s.kiteRun = false;
                     run = run || s.kiteRun || (immuneUp && d < 28.0f);
                 }
+                // core.pillar_kite bit 4, rule C (PILLAR_KITE_DESIGN.md 2.5, Fable 2026-11-29: the melee was back within
+                // 5 yd for 79% of the priest's kite time and as fast or faster for 92%; snared in 70-82% of melee uptime):
+                // a melee on us that we cannot outrun and no gap = no run; stand and cast the full rotation (the peel /
+                // escape layer above ran first). Hunters keep their own melee rules (dead zone).
+                if (run && (uint32(Pm(c, PRM_CORE_PILLAR_KITE)) & 4u) && bot->getClass() != CLASS_HUNTER && d <= 6.0f &&
+                    c.now >= s.kiteUntil && !immuneUp)
+                {
+                    bool const canOutrun = !Rooted(bot) && (Controlled(onMe) || Rooted(onMe) ||
+                                                            bot->GetSpeedRate(MOVE_RUN) > onMe->GetSpeedRate(MOVE_RUN) + 0.02f);
+                    bool const hasGap = d >= 8.0f || !Los(onMe, bot);
+                    if (!canOutrun && !hasGap)
+                    {
+                        run = false;
+                        s.kiteRun = false;
+                        Act(c, "stand (cannot outrun)");
+                    }
+                }
                 // hunter.r1 HR_DETFACE: Deterrence works from the front only. A melee next to us that is at least as fast
                 // as we are hits our back all the way - stand and face it for these 5 s (no attack possible anyway).
                 // (hunter.vs_melee HM_DETER: the same)
