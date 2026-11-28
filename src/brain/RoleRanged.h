@@ -1301,7 +1301,11 @@ namespace BrainImpl
         // shaman.no_deadzone: a shaman has no minimum range. Elemental vs Holy paladin stepped "out of dead zone" for the
         // whole duel (16 of 16 lost, 290 s average, 465 step samples and 0.9 Flame Shocks per duel: FABLE_SHAMAN_R1.md)
         bool const shamNoDz = bot->getClass() == CLASS_SHAMAN && Pm(c, PRM_SHAMAN_NO_DEADZONE) > 0.5f;
-        if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin && !shamNoDz)
+        // core.deadzone_hunter_only (night 2026-11-28: the Affliction warlock stepped "out of dead zone" 95 times inside
+        // 86 gaps of its Unstable Affliction on the kill target): only a hunter has a minimum range in 3.3.5 (Auto Shot /
+        // Steady Shot 5 yd); every caster fights next to its target
+        bool const casterNoDz = bot->getClass() != CLASS_HUNTER && Pm(c, PRM_CORE_DEADZONE_HUNTER_ONLY) > 0.5f;
+        if (dt < 6.0f && !onMe && s.st != St::MeleeContact && !mageStunWin && !shamNoDz && !casterNoDz)
         {
             // target is a non-melee too close for the ranged attack: step out
             float x, y, z;
