@@ -280,6 +280,11 @@ namespace BrainImpl
         else if (stand ? ShadowStandInFlight(c, hp) != 0 : CasterInFlight(c, 0) != 0)
             return true;
         RacialSustain(c, attacked);
+        // shadow.fade (Fable review 2026-11-28; Improved Shadowform 47569 / 47570: Fade removes snares and roots): a melee on
+        // us while we are snared or rooted -> Fade, then the kite / the cast goes on
+        if (Pm(c, PRM_SHADOW_FADE) > 0.5f && onMe && (Slowed(bot) || Rooted(bot)) &&
+            (bot->HasSpell(47569) || bot->HasSpell(47570)) && Cast(c, bot, S_FADE, "fade (snare off)"))
+            return true;
         // Dispersion: low, or out of mana with nothing else to do
         if ((hp < Pm(c, PRM_SHADOW_DISP_HP) && attacked) || (mana < 8.0f && !onMe))
             if (Cast(c, bot, S_DISPERSION, hp < Pm(c, PRM_SHADOW_DISP_HP) ? "dispersion (low)" : "dispersion (mana)"))
