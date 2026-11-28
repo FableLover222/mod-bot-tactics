@@ -1175,6 +1175,23 @@ namespace BrainImpl
     uint32 TeamBits(Ctx& c);
     float TeamCoachAdjust(Ctx& c, Player* e);  // kill-target score term (TB_FOCUS)
     bool TeamKeepClean(Ctx& c, Unit* e);  // team.lock bit 1 (below)
+    // rsham.r6 bit 1 (SpecShamanResto.h RShamHealFirstNow): set while a Resto shaman's emergency / utility layer runs with a
+    // teammate low and a heal castable - Cast refuses the non-heals there (Frost Shock, Earthbind, Purge, Earth Shield,
+    // Hex, kept-up Grounding, Mana Spring, Water Shield, Heroism / Bloodlust)
+    thread_local bool g_rshHealFirst = false;
+    bool RShamFirstBlocked(uint32 id, char const* what)
+    {
+        uint32 const f = sSpellMgr->GetFirstSpellInChain(id);
+        switch (f)
+        {
+            case 8056: case 2484: case 370: case 974: case 51514: case 5675: case 52127: case 32182: case 2825:
+                return true;
+            case 8177:
+                return what && std::strstr(what, "kept up");
+            default:
+                return false;
+        }
+    }
     // a spell that damages its target (direct or over time) and is not itself a CC (Death Coil, Shadowfury pass)
     bool LockDamages(SpellInfo const* si)
     {
@@ -1213,6 +1230,8 @@ namespace BrainImpl
     {
         uint32 id = Rank(c, first);
         if (!id || !Ready(c, id))
+            return false;
+        if (g_rshHealFirst && RShamFirstBlocked(id, what))
             return false;
         Player* bot = c.bot;
         if ((first == 2825 || first == 32182) && Pm(c, PRM_CORE_HEROISM_MIN_ENEMIES) > 0.5f && (bot->duel || (bot->GetMap() && !bot->GetMap()->Instanceable())) &&

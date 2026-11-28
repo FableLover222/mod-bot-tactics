@@ -139,6 +139,33 @@ namespace BrainImpl
         return (c.enemies.size() >= 2 || (c.bg && c.bg->isArena())) && !c.bot->duel &&
                (uint32(Pm(c, PRM_RSHAM_R5)) & bit) != 0;
     }
+    // rsham.r6 (RSHAM_MANA_DESIGN.md, Fable 2026-11-29): 1 heal first, 2 Healing Wave on Tidal Waves, 4 Cleanse only what stays off
+    bool RSham6(Ctx& c, uint32 bit)
+    {
+        return !c.bot->duel && (uint32(Pm(c, PRM_RSHAM_R6)) & bit) != 0;
+    }
+    // rsham.r6 bit 1 (design rule 1: with a teammate below 50%, 44% of her globals were not heals - Frost Shock, Cleanse,
+    // Earthbind, Grounding; every non-heal rule sits in RShamEmergency ahead of RShamHeal): someone below
+    // rsham.heal_first_hp in reach and a heal can go out now -> Core.h Cast refuses the non-heals (g_rshHealFirst)
+    bool RShamHealFirstNow(Ctx& c, Player* low)
+    {
+        Player* bot = c.bot;
+        if (!RSham6(c, 1) || !low || !low->IsAlive() || Hp(low) >= Pm(c, PRM_RSHAM_HEAL_FIRST_HP) || Dist(bot, low) > 40.0f ||
+            !Los(bot, low) || DamageImmune(low) || bot->HasAuraType(SPELL_AURA_MOD_SILENCE))
+            return false;
+        uint32 const lhw = Rank(c, E_LHW);
+        SpellInfo const* si = lhw ? sSpellMgr->GetSpellInfo(lhw) : nullptr;
+        if (!si || bot->GetPower(POWER_MANA) < int32(si->CalcPowerCost(bot, si->GetSchoolMask())))
+            return false;
+        uint32 const rip = Rank(c, E_RIPTIDE);
+        return (rip && Ready(c, rip)) || bot->HasAura(E_NS) || (!MovingNow(bot) && CastSafe(c, CastMsOf(c, E_LHW) + 200));
+    }
+    struct RShamHealFirstScope
+    {
+        bool old;
+        explicit RShamHealFirstScope(bool on) : old(g_rshHealFirst) { g_rshHealFirst = on; }
+        ~RShamHealFirstScope() { g_rshHealFirst = old; }
+    };
 
     // RS5_MANAPOT (see above). Off the GCD: the caller goes on.
     void RShamManaPotion(Ctx& c)
@@ -257,6 +284,17 @@ namespace BrainImpl
                     si->HasAura(SPELL_AURA_MOD_PACIFY_SILENCE) || si->HasAura(SPELL_AURA_TRANSFORM) ||
                     si->HasAura(SPELL_AURA_MOD_CHARM))
                     want = true;
+                // rsham.r6 bit 1: heal-first ticks cleanse only a real control (above)
+                else if (g_rshHealFirst)
+                    continue;
+                // rsham.r6 bit 4 (design rule 3): no Wound Poison (the next hit puts it back), no DK disease, no DoT
+                // cleanse with anyone below 60%
+                else if (RSham6(c, 4) && si->Dispel == DISPEL_POISON && si->HasAura(SPELL_AURA_MOD_HEALING_PCT))
+                    continue;
+                else if (RSham6(c, 4) && si->HasAura(SPELL_AURA_PERIODIC_DAMAGE) &&
+                         ((kv.second->GetBase()->GetCaster() && kv.second->GetBase()->GetCaster()->getClass() == CLASS_DEATH_KNIGHT) ||
+                          (low && Hp(low) < 60.0f)))
+                    continue;
                 else if (slowOk && (si->HasAura(SPELL_AURA_MOD_ROOT) ||
                                     (si->Dispel == DISPEL_CURSE && si->HasAura(SPELL_AURA_MOD_DECREASE_SPEED))))
                     want = true;
@@ -444,6 +482,7 @@ namespace BrainImpl
         float lh = Hp(low), hp = Hp(bot);
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         bool const fixMana = RShamBit(c, RS_MANA), fixHeal = RShamBit(c, RS_HEAL), fixTotem = RShamBit(c, RS_TOTEM);
+        RShamHealFirstScope const hfs(RShamHealFirstNow(c, low));  // rsham.r6 bit 1
         // shaman.resto4 bit 512 (SHAMAN_DPS_R1.md, SpecShamanEnh.h ShamWolf): Ghost Wolf at the gate / out of a train to the
         // partner; its form is not the RS_WOLF kite form
         if (ShamWolf(c))
@@ -848,7 +887,10 @@ namespace BrainImpl
         if (RSham2(c, RS2_ECO) && lh < 75.0f && lh >= 35.0f && wantStill && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
             Cast(c, low, E_HW, "healing wave (main heal)"))
             return true;
-        if (fixHeal && lh < 55.0f && bot->HasAura(E_TIDALWAVES) && CastSafe(c, CastMsOf(c, E_HW) + 200) &&
+        // rsham.r6 bit 2 (design rule 2: 7.4 Lesser Healing Waves vs 2.8 Healing Waves per match, 77% of the LHW on targets at
+        // 50-79%): the Tidal Waves Healing Wave up to rsham.hw_tw_hp
+        if (fixHeal && lh < (RSham6(c, 2) ? Pm(c, PRM_RSHAM_HW_TW_HP) : 55.0f) && bot->HasAura(E_TIDALWAVES) &&
+            CastSafe(c, CastMsOf(c, E_HW) + 200) &&
             Cast(c, low, E_HW, "healing wave (tidal waves)"))
             return true;
         if (lh < 50.0f && wantStill && !onMe && CastSafe(c, 2600) && Cast(c, low, E_HW, "healing wave"))
@@ -927,6 +969,7 @@ namespace BrainImpl
     bool RShamUtility(Ctx& c, Player* low, Player* partner, Player* dt)
     {
         Player* bot = c.bot;
+        RShamHealFirstScope const hfs(RShamHealFirstNow(c, low));  // rsham.r6 bit 1 (Mana Tide stays: not in the Cast filter)
         float mana = 100.0f * bot->GetPower(POWER_MANA) / std::max<uint32>(1, bot->GetMaxPower(POWER_MANA));
         if (mana < 40.0f && Cast(c, bot, E_MANATIDE, "mana tide totem"))
             return true;
