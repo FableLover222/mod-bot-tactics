@@ -100,6 +100,17 @@ namespace BrainImpl
         return false;
     }
 
+    // per-bot memory of the lockdown (thread_local: a bot ticks on its map's thread)
+    struct LockMem
+    {
+        uint32 freeSince = 0;  // when the lock target was last seen free of our hard CC (0 = it is CC'd now)
+    };
+    LockMem& LockdownOf(Ctx& c)
+    {
+        thread_local std::unordered_map<uint64, LockMem> m;
+        return m[c.bot->GetGUID().GetRawValue()];
+    }
+
     // team.lock bit 4: the cycle on the lock target - shaman Hex, then warlock Fear (full, then half), the priest's Scream only
     // when no warlock can Fear and the healer already stands in its reach. Each link lands as the last CC ends (CtlTry).
     bool TeamLockdown(Ctx& c)
@@ -122,7 +133,14 @@ namespace BrainImpl
             }
             case CLASS_WARLOCK:
             {
-                if (LockHexDue(c, h))
+                // (v2, bench q18: waiting for a Hex the busy shaman never cast halved our healer Fear - 8.1 -> 4.0 s per
+                // match): the Fear waits for the shaman's Hex only the first 1.5 s the healer is free of our CC
+                LockMem& lm2 = LockdownOf(c);
+                if (HardCcLeft(h) > 0)
+                    lm2.freeSince = 0;
+                else if (!lm2.freeSince)
+                    lm2.freeSince = c.now;
+                if (LockHexDue(c, h) && lm2.freeSince && c.now - lm2.freeSince < 1500)
                     return false;
                 CtlSpell const fear = {5782, CF_OFF | CF_FEAR | CF_NODOT, 0.0f};
                 return CtlTry(c, h, fear, kill, false, "lock: healer") == 1;
