@@ -68,6 +68,50 @@ namespace BrainImpl
         return false;
     }
 
+    // team.pet_peel (bench 2026-11-29, 317 matches vs Ret/DK/RSham and BM/DK/Disc: our Resto shaman died first in 84-90%,
+    // at ~40 s; the DK ghoul's Gnaw stunned it in 205 of 232 death windows and none of our peels looked at pets - CtlPeel
+    // and PressCount only take enemy players). An enemy pet (DK ghoul, hunter pet, felguard) in melee on our healer below
+    // team.pet_peel_hp: the warlock Fears it (a pet has no trinket; its own DR), Death Coil when Fear cannot go; one bot per
+    // pet (coach ccPending). Symmetric: every warlock, both teams.
+    bool TeamPetPeel(Ctx& c)
+    {
+        float const line = Pm(c, PRM_TEAM_PET_PEEL_HP);
+        if (line <= 0.0f || !c.bg || !c.bg->isArena() || c.bot->getClass() != CLASS_WARLOCK)
+            return false;
+        Player* bot = c.bot;
+        Player* h = c.healer;
+        if (!h || h == bot || !h->IsAlive() || Hp(h) >= line || Controlled(bot) || bot->HasAuraType(SPELL_AURA_MOD_SILENCE) ||
+            Casting(bot))
+            return false;
+        for (Player* e : c.enemies)
+        {
+            Pet* p = e->GetPet();
+            if (!p || !p->IsAlive() || p->GetVictim() != h || Dist(p, h) > 5.0f)
+                continue;
+            if (Controlled(p) || InBreakableCc(p) || DamageImmune(p) || FearImmune(p) || !Los(bot, p))
+                continue;
+            if (c.co->ccPending == p->GetGUID() && c.now - c.co->ccPendingMs < 2500)
+                continue;
+            uint32 const fear = Rank(c, 5782);
+            if (fear && Ready(c, fear) && BtPvp::DrAllows(p, fear) && Dist(bot, p) < 29.0f && !p->IsImmunedToSpell(sSpellMgr->GetSpellInfo(fear)) &&
+                (!KickThreat(c, CastMsOf(c, 5782) + 200)) && Cast(c, p, 5782, "pet peel: fear (on our healer)"))
+            {
+                c.co->ccPending = p->GetGUID();
+                c.co->ccPendingMs = c.now;
+                return true;
+            }
+            uint32 const coil = Rank(c, 6789);
+            if (coil && Ready(c, coil) && Hp(h) < line - 25.0f && BtPvp::DrAllows(p, coil) && Dist(bot, p) < 29.0f &&
+                Cast(c, p, 6789, "pet peel: death coil (on our healer)"))
+            {
+                c.co->ccPending = p->GetGUID();
+                c.co->ccPendingMs = c.now;
+                return true;
+            }
+        }
+        return false;
+    }
+
     // team.lock (HEALER_LOCKDOWN_DESIGN.md, Fable 2026-11-28): peel first - a teammate below team.lock_peel_hp, two enemies on
     // one of ours, or our healer hard-CC'd
     bool LockPeelFirst(Ctx& c)
