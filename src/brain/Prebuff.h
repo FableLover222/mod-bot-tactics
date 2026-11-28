@@ -111,6 +111,28 @@ namespace BrainImpl
                 // warlock.circle_gate (Fable review 2026-11-28; fair bench: 0.33 teleports per match - the circle was placed
                 // where the fight was, never 10+ yd away when a melee arrived): the Demonic Circle goes down at the gate in the
                 // arena preparation, the last seconds before the doors open
+                // team.soulwell (owner 2026-11-28 "give it automatically for everyone in warlocks team"): the Soulwell of the
+                // arena preparation without its ritual - every teammate (humans too) without a Fel Healthstone gets the one this
+                // warlock's Soulwell makes (Improved Healthstone 0 / 1 / 2: 36892 / 36893 / 36894). Bench before: the priest and
+                // the shaman had none (potions only), the warlock 0.77 stones per match.
+                if (prep && Pm(c, PRM_TEAM_SOULWELL) > 0.5f)
+                    if (Battleground* sbg = bot->GetBattleground())
+                        if (sbg->isArena())
+                            if (Group* g = bot->GetGroup())
+                            {
+                                uint32 const stone = bot->HasTalent(18693, bot->GetActiveSpec()) ? 36894u
+                                                     : bot->HasTalent(18692, bot->GetActiveSpec()) ? 36893u : 36892u;
+                                for (GroupReference* r = g->GetFirstMember(); r; r = r->next())
+                                {
+                                    Player* m = r->GetSource();
+                                    if (!m || !m->IsInWorld() || m->GetBattleground() != sbg || m->GetBgTeamId() != bot->GetBgTeamId())
+                                        continue;
+                                    if (m->HasItemCount(36892, 1) || m->HasItemCount(36893, 1) || m->HasItemCount(36894, 1))
+                                        continue;
+                                    if (m->AddItem(stone, 1))
+                                        LOG_DEBUG("module", "[Brain] soulwell: {} gave {} a healthstone", bot->GetName(), m->GetName());
+                                }
+                            }
                 {
                     Battleground* gbg = prep ? bot->GetBattleground() : nullptr;
                     if (gbg && gbg->isArena() && msLeft <= 8000 && Pm(c, PRM_WARLOCK_CIRCLE_GATE) > 0.5f && !bot->HasAura(LA_DCIRCLE) &&
