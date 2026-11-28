@@ -2445,11 +2445,11 @@ namespace BrainImpl
             float x, y, z;
             if (!PkRingPoint(c, *p, tb + dir * step, x, y, z))
                 continue;
-            bool near = false;  // not into another free enemy melee
+            bool crowd = false;  // not into another free enemy melee
             for (Player* e : c.enemies)
                 if (e != m && IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(x, y) < 8.0f)
-                    near = true;
-            if (near)
+                    crowd = true;
+            if (crowd)
                 continue;
             ox = x;
             oy = y;
