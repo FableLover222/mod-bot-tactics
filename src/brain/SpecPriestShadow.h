@@ -488,7 +488,7 @@ namespace BrainImpl
     bool ShadowRotation(Ctx& c, Unit* t, float mana, bool moving)
     {
         Player* bot = c.bot;
-        if (!t || InBreakableCc(t) || DamageImmune(t))
+        if (!t || InBreakableCc(t) || DamageImmune(t) || TeamKeepClean(c, t))
             return false;
         // SF_NOWASTE: nothing into Cloak of Shadows / Anti-Magic Shell / Spell Reflection (other enemies still get SW:Pain)
         bool const noWaste = ShadowFv(c, SF_NOWASTE);
@@ -529,7 +529,7 @@ namespace BrainImpl
         // DoT damage - warlock.r3 64 keeps its own DoTs off the healer for the same reason)
         bool const cleanHealer = (uint32(Pm(c, PRM_SHADOW_SPREAD)) & 2u) != 0;
         for (Player* e : c.enemies)
-            if (e != t && swp && !(cleanHealer && IsHealerP(e)) && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
+            if (e != t && swp && !TeamKeepClean(c, e) && !(cleanHealer && IsHealerP(e)) && !InBreakableCc(e) && !DamageImmune(e) && !(noWaste && MageSpellWall(e)) &&
                 !e->HasAura(swp, bot->GetGUID()) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, P_SWP, "sw:pain (2nd)"))
                 return true;
         if (walled)

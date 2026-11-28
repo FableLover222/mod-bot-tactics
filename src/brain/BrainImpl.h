@@ -915,6 +915,8 @@ namespace BrainImpl
                 return true;
             if (TeamCcChain(c, kit))
                 return true;
+            if (TeamLockdown(c))
+                return true;
         }
 
         // Enhancement Shamanistic Rage (off-GCD) before any movement step (SpecShamanEnh.h EnhRage)

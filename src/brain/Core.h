@@ -252,6 +252,9 @@ namespace BrainImpl
         // team.follow_human: the human leader's current target and since when it holds
         ObjectGuid leadTgt;
         uint32 leadSince = 0;
+        // team.lock (HEALER_LOCKDOWN_DESIGN.md, Fable 2026-11-28): the enemy healer we keep in CC and free of DoTs
+        ObjectGuid lockTgt;
+        uint32 lockSince = 0;
         uint32 updMs = 0;
         uint32 lastSeen = 0;
         // CC announced by a teammate (e.g. Psychic Scream in ~0.5 s): damage dealers stop hitting it now
@@ -1834,8 +1837,12 @@ namespace BrainImpl
             Face(bot, t);
     }
 
+    bool TeamKeepClean(Ctx& c, Unit* e);  // team.lock bit 1 (below)
+
     void PetAttack(Ctx& c, Unit* t)
     {
+        if (t && TeamKeepClean(c, t))
+            t = nullptr;  // team.lock bit 1: no pet on the lock target
         Pet* pet = c.bot->GetPet();
         if (!pet || !pet->IsAlive() || !pet->GetCharmInfo())
             return;
@@ -2037,6 +2044,31 @@ namespace BrainImpl
         if (c.now - co.updMs < 400 && co.updMs)
             return;
         co.updMs = c.now;
+        // team.lock: exactly one enemy healer alive, not our kill target -> it is the lock target (kept CC'd and clean)
+        if (Pm(c, PRM_TEAM_LOCK) > 0.5f && c.bg && c.bg->isArena() && !c.bot->duel)
+        {
+            Player* lh = nullptr;
+            int healers = 0;
+            for (Player* e : c.enemies)
+                if (IsHealerP(e) && e->IsAlive())
+                {
+                    ++healers;
+                    lh = e;
+                }
+            if (healers == 1 && lh->GetGUID() != co.kill)
+            {
+                if (co.lockTgt != lh->GetGUID())
+                {
+                    co.lockTgt = lh->GetGUID();
+                    co.lockSince = c.now;
+                }
+            }
+            else if (healers != 0 || !co.lockTgt || !ObjectAccessor::FindPlayer(co.lockTgt) ||
+                     !ObjectAccessor::FindPlayer(co.lockTgt)->IsAlive())
+                co.lockTgt.Clear();
+        }
+        else
+            co.lockTgt.Clear();
         // team.follow_human (TEAM3V3_PURE_BLUE_R1.md). Owner 3v3 parena_20261126_125121: Red (human) sat on the MM hunter,
         // Blue's Frostbolts went to the Ret (13-46 s) and the Disc (46-68 s) - the score below (100 - HP, sticky, focus_sync)
         // let Blue's own damage pull the kill target off the human's. With the key the human's target IS the kill target
@@ -2160,6 +2192,14 @@ namespace BrainImpl
                 sc += meleeTeam ? 35.0f : 20.0f;
             if (DamageImmune(e) || PhysImmune(e))
                 sc -= 200.0f;
+            // team.lock bit 2: the enemy healer is not our kill target while an enemy DPS lives (unless it is low)
+            if ((uint32(Pm(c, PRM_TEAM_LOCK)) & 2u) && IsHealerP(e) && Hp(e) >= 35.0f)
+                for (Player* o : c.enemies)
+                    if (o != e && !IsHealerP(o) && o->IsAlive())
+                    {
+                        sc -= 500.0f;
+                        break;
+                    }
             if (InBreakableCc(e))
                 sc -= 100.0f;
             sc += TeamCoachAdjust(c, e);
@@ -2195,6 +2235,19 @@ namespace BrainImpl
         }
     }
 
+    // team.lock bit 1: e is the lock target (the enemy healer kept free of our damage so its Fear / Hex hold)
+    bool TeamKeepClean(Ctx& c, Unit* e)
+    {
+        return e && c.co && c.co->lockTgt && (uint32(Pm(c, PRM_TEAM_LOCK)) & 1u) && e->GetGUID() == c.co->lockTgt;
+    }
+
+    // team.lock bit 4: the Hex -> Fear cycle on the lock target runs (TeamChain.h TeamLockdown); the older healer Fear /
+    // Hex rules yield to it
+    bool TeamLockActive(Ctx& c)
+    {
+        return c.co && c.co->lockTgt && (uint32(Pm(c, PRM_TEAM_LOCK)) & 4u);
+    }
+
     // The unit our damage dealers hit now: the kill target unless it is in our breakable CC / immune.
     Player* DamageTarget(Ctx& c)
     {
@@ -2220,7 +2273,7 @@ namespace BrainImpl
             return k;
         Player* alt = nullptr;
         for (Player* e : c.enemies)
-            if (e != k && !InBreakableCc(e) && !DamageImmune(e) && !pending(e))
+            if (e != k && !InBreakableCc(e) && !DamageImmune(e) && !pending(e) && !TeamKeepClean(c, e))
                 if (!alt || Dist(c.bot, e) < Dist(c.bot, alt))
                     alt = e;
         return alt;

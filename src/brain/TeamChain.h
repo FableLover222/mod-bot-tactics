@@ -67,4 +67,76 @@ namespace BrainImpl
         }
         return false;
     }
+
+    // team.lock (HEALER_LOCKDOWN_DESIGN.md, Fable 2026-11-28): peel first - a teammate below team.lock_peel_hp, two enemies on
+    // one of ours, or our healer hard-CC'd
+    bool LockPeelFirst(Ctx& c)
+    {
+        float const peel = Pm(c, PRM_TEAM_LOCK_PEEL_HP);
+        for (Player* a : c.allies)
+        {
+            if (!a->IsAlive())
+                continue;
+            if (Hp(a) < peel || PressCount(c, a) >= 2 || (IsHealerP(a) && Controlled(a)))
+                return true;
+        }
+        return false;
+    }
+
+    // a free shaman of ours can Hex h now (the warlock's Fear waits for it: Hex first in the cycle)
+    bool LockHexDue(Ctx& c, Player* h)
+    {
+        if (h->getClass() == CLASS_DRUID && h->GetShapeshiftForm() != FORM_NONE)
+            return false;  // a shapeshifted druid is immune to Hex (polymorph mechanic)
+        for (Player* a : c.allies)
+        {
+            if (a->getClass() != CLASS_SHAMAN || !a->IsAlive() || Controlled(a) || a->HasAuraType(SPELL_AURA_MOD_SILENCE))
+                continue;
+            for (uint32 id : {51514u})
+                if (a->HasSpell(id) && !a->HasSpellCooldown(id) && Dist(a, h) < 30.0f && a->IsWithinLOSInMap(h) &&
+                    BtPvp::DrAllows(h, id) && !BtPvp::HasDamageOverTime(h))
+                    return true;
+        }
+        return false;
+    }
+
+    // team.lock bit 4: the cycle on the lock target - shaman Hex, then warlock Fear (full, then half), the priest's Scream only
+    // when no warlock can Fear and the healer already stands in its reach. Each link lands as the last CC ends (CtlTry).
+    bool TeamLockdown(Ctx& c)
+    {
+        if (!TeamLockActive(c) || !c.bg || !c.bg->isArena() || c.bot->duel)
+            return false;
+        Player* bot = c.bot;
+        if (Controlled(bot) || bot->HasAuraType(SPELL_AURA_MOD_SILENCE) || LockPeelFirst(c))
+            return false;
+        Player* h = ObjectAccessor::FindPlayer(c.co->lockTgt);
+        if (!h || !h->IsAlive() || std::find(c.enemies.begin(), c.enemies.end(), h) == c.enemies.end())
+            return false;
+        Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;
+        switch (bot->getClass())
+        {
+            case CLASS_SHAMAN:
+            {
+                CtlSpell const hex = {51514, CF_OFF | CF_NODOT, 0.0f};
+                return CtlTry(c, h, hex, kill, false, "lock: healer") == 1;
+            }
+            case CLASS_WARLOCK:
+            {
+                if (LockHexDue(c, h))
+                    return false;
+                CtlSpell const fear = {5782, CF_OFF | CF_FEAR | CF_NODOT, 0.0f};
+                return CtlTry(c, h, fear, kill, false, "lock: healer") == 1;
+            }
+            case CLASS_PRIEST:
+            {
+                for (Player* a : c.allies)
+                    if (a->getClass() == CLASS_WARLOCK && a->IsAlive() && !Controlled(a) && !a->HasAuraType(SPELL_AURA_MOD_SILENCE))
+                        return false;
+                CtlSpell const scream = {8122, CF_OFF | CF_FEAR | CF_SELFAOE | CF_SHORT | CF_NODOT, 8.0f};
+                return CtlTry(c, h, scream, kill, false, "lock: healer") == 1;
+            }
+            default:
+                return false;
+        }
+    }
 }  // namespace BrainImpl

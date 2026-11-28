@@ -261,6 +261,8 @@ namespace BrainImpl
     // LR3_CLEAN: e is the enemy healer we keep clean for the Fear
     inline bool LockR3Clean(Ctx& c, Unit* e)
     {
+        if (TeamKeepClean(c, e))
+            return true;  // team.lock bit 1
         Player* p = e->ToPlayer();
         return p && LockR3(c, LR3_CLEAN) && !c.bot->duel && c.enemies.size() >= 2 && IsHealerP(p) && c.co &&
                c.co->kill != p->GetGUID() && Rank(c, L_FEAR);
@@ -1252,7 +1254,7 @@ namespace BrainImpl
                     lm.winCastMs = c.now;
                     return true;
                 }
-                if (fearNow && Cast(c, e, L_FEAR, "fear healer"))
+                if (fearNow && !TeamLockActive(c) && Cast(c, e, L_FEAR, "fear healer"))
                 {
                     lm.fearMs = c.now;
                     lm.winTgt = e->GetGUID().GetRawValue();
