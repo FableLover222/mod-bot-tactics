@@ -499,20 +499,32 @@ namespace BrainImpl
         // RS5_PEEL (RSHAM R6; guides: keep the melee off with Frost Shock / Earthbind, Hex): the melee on our partner is
         // slowed and, with the partner low and no DoT on it, Hexed (bot: Frost Shock 0.66, Earthbind 1.9, Hex 0.16 per
         // match, the Frost Shock only below 45% under shaman.resto3 bit 8)
-        if (RSham5(c, RS5_PEEL) && partner && partner != bot && partner->IsAlive())
-            if (Player* m = MeleeOn(c, partner, 6.0f))
-                if ((m->GetVictim() == partner || m->GetTarget() == partner->GetGUID()) && Hp(partner) < 85.0f &&
+        // rsham.peel_any (night 2026-11-28): the teammate with a melee on it and the lowest HP, not a fixed partner (in 3v3
+        // the "partner" was simply the first teammate in the list while the Shadow priest died under the train)
+        Player* pward = partner;
+        if (Pm(c, PRM_RSHAM_PEEL_ANY) > 0.5f)
+        {
+            Player* best = nullptr;
+            for (Player* a : c.allies)
+                if (a != bot && a->IsAlive() && MeleeOn(c, a, 6.0f) && (!best || Hp(a) < Hp(best)))
+                    best = a;
+            if (best)
+                pward = best;
+        }
+        if (RSham5(c, RS5_PEEL) && pward && pward != bot && pward->IsAlive())
+            if (Player* m = MeleeOn(c, pward, 6.0f))
+                if ((m->GetVictim() == pward || m->GetTarget() == pward->GetGUID()) && Hp(pward) < 85.0f &&
                     !Controlled(m) && !InBreakableCc(m) && !DamageImmune(m))
                 {
-                    if (!Slowed(m) && Hp(partner) < 65.0f && mana > 30.0f && Dist(bot, m) < 20.0f && Los(bot, m) &&
-                        Cast(c, m, E_FROSTSHOCK, "frost shock (peel partner)"))
+                    if (!Slowed(m) && Hp(pward) < 65.0f && mana > 30.0f && Dist(bot, m) < 20.0f && Los(bot, m) &&
+                        Cast(c, m, E_FROSTSHOCK, "frost shock (peel pward)"))
                         return true;
                     if (!Slowed(m) && Dist(bot, m) <= 9.0f && !TotemNear(c, E_EARTHBIND, 10.0f) &&
-                        Cast(c, bot, E_EARTHBIND, "earthbind totem (peel partner)"))
+                        Cast(c, bot, E_EARTHBIND, "earthbind totem (peel pward)"))
                         return true;
-                    if (Hp(partner) < 55.0f && !BtPvp::HasDamageOverTime(m) && BtPvp::DrAllows(m, Rank(c, E_HEX)) &&
+                    if (Hp(pward) < 55.0f && !BtPvp::HasDamageOverTime(m) && BtPvp::DrAllows(m, Rank(c, E_HEX)) &&
                         Dist(bot, m) < 30.0f && Los(bot, m) && CastSafe(c, CastMsOf(c, E_HEX) + 200) &&
-                        Cast(c, m, E_HEX, "hex (peel partner)"))
+                        Cast(c, m, E_HEX, "hex (peel pward)"))
                     {
                         sm.hexMs = c.now;
                         return true;

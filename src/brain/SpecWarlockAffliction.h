@@ -239,7 +239,8 @@ namespace BrainImpl
     enum : uint32
     {
         LR3_KITEDOT = 1, LR3_FEAR = 2, LR3_PEEL = 4, LR3_LOCK = 8,
-        LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64, LR3_DECURSE = 128, LR3_LOCKKITE = 256
+        LR3_STONE = 16, LR3_TAP = 32, LR3_CLEAN = 64, LR3_DECURSE = 128, LR3_LOCKKITE = 256,
+        LR3_PEELANY = 512  // the Fear / Death Coil peels (bits 2 / 4) also for a teammate that is not our healer
     };
 
     inline bool LockR3(Ctx& c, uint32 bit)
@@ -1119,8 +1120,23 @@ namespace BrainImpl
         bool const r3fear = LockR3(c, LR3_FEAR), r3peel = LockR3(c, LR3_PEEL);
         if ((r3fear || r3peel) && c.enemies.size() >= 2)
         {
-            Player* const heal = c.healer && c.healer != bot ? c.healer : nullptr;
-            Player* const onHeal = heal ? MeleeOn(c, heal, 6.0f) : nullptr;
+            Player* heal = c.healer && c.healer != bot ? c.healer : nullptr;
+            Player* onHeal = heal ? MeleeOn(c, heal, 6.0f) : nullptr;
+            // warlock.r3 LR3_PEELANY (night 2026-11-28: the Shadow priest died in 2 of 3 matches under a melee train and no
+            // peel ever came - every peel here looked at the healer only): no melee on our healer -> the teammate with a
+            // melee on it and the lowest HP is the one we peel
+            if (!onHeal && LockR3(c, LR3_PEELANY))
+                for (Player* a : c.allies)
+                {
+                    if (a == bot || a == heal || !a->IsAlive())
+                        continue;
+                    Player* m = MeleeOn(c, a, 6.0f);
+                    if (m && (!onHeal || Hp(a) < Hp(heal)))
+                    {
+                        heal = a;
+                        onHeal = m;
+                    }
+                }
             uint32 const coil = Rank(c, L_COIL), fear = Rank(c, L_FEAR);
             if (onHeal && onHeal != onMe && !Controlled(onHeal) && !InBreakableCc(onHeal) && !DamageImmune(onHeal) &&
                 !AffNoTarget(onHeal) && !onHeal->HasAura(A_CLOAK) && Los(bot, onHeal))
