@@ -282,9 +282,23 @@ namespace BrainImpl
         RacialSustain(c, attacked);
         // shadow.fade (Fable review 2026-11-28; Improved Shadowform 47569 / 47570: Fade removes snares and roots): a melee on
         // us while we are snared or rooted -> Fade, then the kite / the cast goes on
-        if (Pm(c, PRM_SHADOW_FADE) > 0.5f && onMe && (Slowed(bot) || Rooted(bot)) &&
-            (bot->HasSpell(47569) || bot->HasSpell(47570)) && Cast(c, bot, S_FADE, "fade (snare off)"))
-            return true;
+        // (q19: 0 casts in 64 matches; suspect: the cast in flight blocked it, Cast() without allowInterruptOwn - it now cuts
+        // the Mind Flay. Once per 10 s the reason it still fails goes to the server log, for the bench)
+        if (Pm(c, PRM_SHADOW_FADE) > 0.5f && onMe && (Slowed(bot) || Rooted(bot)))
+        {
+            bool const tal = bot->HasSpell(47569) || bot->HasSpell(47570);
+            if (tal && Cast(c, bot, S_FADE, "fade (snare off)", true))
+                return true;
+            thread_local std::unordered_map<uint64, uint32> fadeLog;
+            uint32& fl = fadeLog[bot->GetGUID().GetRawValue()];
+            if (!fl || c.now - fl > 10000)
+            {
+                fl = c.now;
+                uint32 const r = Rank(c, S_FADE);
+                LOG_INFO("module", "[Brain] fade fail {}: talent {} rank {} ready {} casting {} gcd {}", bot->GetName(), tal, r,
+                         r && Ready(c, r), Casting(bot), r ? bot->GetGlobalCooldownMgr().HasGlobalCooldown(sSpellMgr->GetSpellInfo(r)) : false);
+            }
+        }
         // Dispersion: low, or out of mana with nothing else to do
         if ((hp < Pm(c, PRM_SHADOW_DISP_HP) && attacked) || (mana < 8.0f && !onMe))
             if (Cast(c, bot, S_DISPERSION, hp < Pm(c, PRM_SHADOW_DISP_HP) ? "dispersion (low)" : "dispersion (mana)"))

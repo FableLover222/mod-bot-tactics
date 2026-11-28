@@ -73,11 +73,13 @@ namespace BrainImpl
     bool LockPeelFirst(Ctx& c)
     {
         float const peel = Pm(c, PRM_TEAM_LOCK_PEEL_HP);
+        // (v3, team.lock bit 32: two enemies on a teammate above 70% blocked the cycle ~22% of the warlock's time - q20)
+        bool const v3 = uint32(Pm(c, PRM_TEAM_LOCK)) & 32u;
         for (Player* a : c.allies)
         {
             if (!a->IsAlive())
                 continue;
-            if (Hp(a) < peel || PressCount(c, a) >= 2 || (IsHealerP(a) && Controlled(a)))
+            if (Hp(a) < peel || (PressCount(c, a) >= 2 && (!v3 || Hp(a) < 70.0f)) || (IsHealerP(a) && Controlled(a)))
                 return true;
         }
         return false;
@@ -142,6 +144,8 @@ namespace BrainImpl
                     lm2.freeSince = c.now;
                 if (LockHexDue(c, h) && lm2.freeSince && c.now - lm2.freeSince < 1500)
                     return false;
+                if (TremorNear(c, h))
+                    return false;  // team.tremor_fear: the totem breaks it at once
                 CtlSpell const fear = {5782, CF_OFF | CF_FEAR | CF_NODOT, 0.0f};
                 return CtlTry(c, h, fear, kill, false, "lock: healer") == 1;
             }
@@ -150,6 +154,8 @@ namespace BrainImpl
                 for (Player* a : c.allies)
                     if (a->getClass() == CLASS_WARLOCK && a->IsAlive() && !Controlled(a) && !a->HasAuraType(SPELL_AURA_MOD_SILENCE))
                         return false;
+                if (TremorNear(c, h))
+                    return false;
                 CtlSpell const scream = {8122, CF_OFF | CF_FEAR | CF_SELFAOE | CF_SHORT | CF_NODOT, 8.0f};
                 return CtlTry(c, h, scream, kill, false, "lock: healer") == 1;
             }

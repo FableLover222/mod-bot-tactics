@@ -792,7 +792,7 @@ namespace BrainImpl
             if (low && RSham5(c, RS5_LUST) && lh >= 35.0f && ShamLust(c))
                 return true;
             // Hex the enemy healer so the kill goes through (no DoT on it, DR, no kick in reach of the cast)
-            if (low && RSham5(c, RS5_HEXGO) && !TeamLockActive(c) && lh >= 40.0f && c.now - sm.hexMs > 2000)
+            if (low && RSham5(c, RS5_HEXGO) && !TeamLockOwns(c) && lh >= 40.0f && c.now - sm.hexMs > 2000)
                 for (Player* e : c.enemies)
                     if (IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) && !DamageImmune(e) &&
                         !BtPvp::HasDamageOverTime(e) && BtPvp::DrAllows(e, Rank(c, E_HEX)) && Dist(bot, e) < 30.0f &&
@@ -803,7 +803,7 @@ namespace BrainImpl
                         return true;
                     }
         }
-        if (RSham2(c, RS2_HEX) && !TeamLockActive(c) && !trained && lh >= 60.0f && c.now - sm.hexMs > 2000)
+        if (RSham2(c, RS2_HEX) && !TeamLockOwns(c) && !trained && lh >= 60.0f && c.now - sm.hexMs > 2000)
         {
             Player* pv = partner && partner != bot && partner->GetVictim() ? partner->GetVictim()->ToPlayer() : nullptr;
             Player* kill = c.co->kill ? ObjectAccessor::FindPlayer(c.co->kill) : nullptr;

@@ -1174,6 +1174,40 @@ namespace BrainImpl
 
     uint32 TeamBits(Ctx& c);
     float TeamCoachAdjust(Ctx& c, Player* e);  // kill-target score term (TB_FOCUS)
+    bool TeamKeepClean(Ctx& c, Unit* e);  // team.lock bit 1 (below)
+    // a spell that damages its target (direct or over time) and is not itself a CC (Death Coil, Shadowfury pass)
+    bool LockDamages(SpellInfo const* si)
+    {
+        if (!si)
+            return false;
+        bool dmg = false;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            SpellEffectInfo const& ef = si->Effects[i];
+            if (ef.Effect == SPELL_EFFECT_SCHOOL_DAMAGE || ef.Effect == SPELL_EFFECT_HEALTH_LEECH ||
+                ef.Effect == SPELL_EFFECT_WEAPON_DAMAGE || ef.Effect == SPELL_EFFECT_NORMALIZED_WEAPON_DMG ||
+                ef.Effect == SPELL_EFFECT_WEAPON_PERCENT_DAMAGE || ef.Effect == SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL)
+                dmg = true;
+            if (ef.Effect == SPELL_EFFECT_APPLY_AURA)
+                switch (ef.ApplyAuraName)
+                {
+                    case SPELL_AURA_PERIODIC_DAMAGE:
+                    case SPELL_AURA_PERIODIC_LEECH:
+                    case SPELL_AURA_PERIODIC_DAMAGE_PERCENT:
+                        dmg = true;
+                        break;
+                    case SPELL_AURA_MOD_FEAR:
+                    case SPELL_AURA_MOD_STUN:
+                    case SPELL_AURA_MOD_CONFUSE:
+                    case SPELL_AURA_MOD_SILENCE:
+                    case SPELL_AURA_MOD_PACIFY_SILENCE:
+                        return false;  // a CC: allowed (its own damage is part of it)
+                    default:
+                        break;
+                }
+        }
+        return dmg;
+    }
     // Face-then-cast in the same tick. Stops movement first when the spell has a cast time or needs facing.
     bool Cast(Ctx& c, Unit* tgt, uint32 first, char const* what, bool allowInterruptOwn = false)
     {
@@ -1193,6 +1227,10 @@ namespace BrainImpl
             return false;
         bool hostile = tgt != bot && bot->IsHostileTo(tgt);
         if (hostile && CloakBlocks(c, tgt, si))
+            return false;
+        // team.lock bit 32 (v3, Fable review q20): nothing that damages the kept-clean healer, from any rule (Corruption,
+        // Flame Shock, Devouring Plague still landed on it 0.5-0.8 times per match) - its CC breaks / it is not CC'd at all
+        if (hostile && (uint32(Pm(c, PRM_TEAM_LOCK)) & 32u) && TeamKeepClean(c, tgt) && LockDamages(si))
             return false;
         if (!hostile && AoeAllResist(c, si))  // core.cloak_aoe: our AoE would only hit a Cloak of Shadows
             return false;
@@ -2246,6 +2284,40 @@ namespace BrainImpl
     bool TeamLockActive(Ctx& c)
     {
         return c.co && c.co->lockTgt && (uint32(Pm(c, PRM_TEAM_LOCK)) & 4u);
+    }
+
+    // team.tremor_fear: an enemy Tremor Totem stands within 30 yd of u (its pulse breaks a Fear at once)
+    bool TremorNear(Ctx& c, Unit* u)
+    {
+        if (!u || Pm(c, PRM_TEAM_TREMOR_FEAR) < 0.5f)
+            return false;
+        for (Player* e : c.enemies)
+        {
+            if (e->getClass() != CLASS_SHAMAN)
+                continue;
+            for (uint8 i = SUMMON_SLOT_TOTEM_FIRE; i < MAX_TOTEM_SLOT; ++i)
+            {
+                ObjectGuid g = e->m_SummonSlot[i];
+                if (!g)
+                    continue;
+                Creature* tot = e->GetMap()->GetCreature(g);
+                if (tot && tot->IsAlive() && sSpellMgr->GetFirstSpellInChain(tot->GetUInt32Value(UNIT_CREATED_BY_SPELL)) == 8143 &&
+                    Dist(tot, u) <= 30.0f)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    bool LockPeelFirst(Ctx& c);  // TeamChain.h
+    // the older healer Fear / Hex rules yield to the lockdown: always (v2), or only while the cycle can act (team.lock bit 32)
+    bool TeamLockOwns(Ctx& c)
+    {
+        if (!TeamLockActive(c))
+            return false;
+        if (!(uint32(Pm(c, PRM_TEAM_LOCK)) & 32u))
+            return true;
+        return !LockPeelFirst(c);
     }
 
     // The unit our damage dealers hit now: the kill target unless it is in our breakable CC / immune.

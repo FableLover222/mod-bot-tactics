@@ -1254,7 +1254,7 @@ namespace BrainImpl
                     lm.winCastMs = c.now;
                     return true;
                 }
-                if (fearNow && !TeamLockActive(c) && Cast(c, e, L_FEAR, "fear healer"))
+                if (fearNow && !TeamLockOwns(c) && !TremorNear(c, e) && Cast(c, e, L_FEAR, "fear healer"))
                 {
                     lm.fearMs = c.now;
                     lm.winTgt = e->GetGUID().GetRawValue();
