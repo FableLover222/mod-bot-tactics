@@ -286,7 +286,8 @@ namespace BrainImpl
         // the Mind Flay. Once per 10 s the reason it still fails goes to the server log, for the bench)
         if (Pm(c, PRM_SHADOW_FADE) > 0.5f && onMe && (Slowed(bot) || Rooted(bot)))
         {
-            bool const tal = bot->HasSpell(47569) || bot->HasSpell(47570);
+            bool const tal = bot->HasAura(47569) || bot->HasAura(47570) || bot->HasTalent(47569, bot->GetActiveSpec()) ||
+                             bot->HasTalent(47570, bot->GetActiveSpec());  // (HasSpell is false for this talent on the bench: 337 fails)
             if (tal && Cast(c, bot, S_FADE, "fade (snare off)", true))
                 return true;
             thread_local std::unordered_map<uint64, uint32> fadeLog;
