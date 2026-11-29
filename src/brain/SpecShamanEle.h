@@ -165,7 +165,7 @@ namespace BrainImpl
         // Purge enemy buffs (freedom / protection / heals / mana)
         if (!noPurge && mana > 20.0f && !onMe && c.now - sm.purgeMs > 6000)
             for (Player* e : c.enemies)
-                if (StealWorth(e) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, E_PURGE, "purge"))
+                if (StealWorth(e, false, DispMust(c)) && Dist(bot, e) < 30.0f && Los(bot, e) && Cast(c, e, E_PURGE, "purge"))
                     {
                         sm.purgeMs = c.now;
                         return true;

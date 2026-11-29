@@ -66,12 +66,13 @@ namespace BrainImpl
     bool ShadowDispelOk(Ctx& c, Unit* e)
     {
         if (!(Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f))
-            return StealWorth(e);
-        if (!StealWorth(e, true))
+            return StealWorth(e, false, DispMust(c));
+        if (!StealWorth(e, true, DispMust(c)))
             return false;
         if (c.now - ShadowOf(c).offDispelMs >= 8000)
             return true;
-        for (uint32 f : {31884u, 1022u, 2825u, 32182u})  // Avenging Wrath, Hand of Protection, Bloodlust, Heroism
+        // (team.dispel_must: Pain Suppression / PW:Shield are not held by the 8 s limit either)
+        for (uint32 f : {31884u, 1022u, 2825u, 32182u, DispMust(c) ? 33206u : 31884u, DispMust(c) ? 17u : 31884u})  // Avenging Wrath, Hand of Protection, Bloodlust, Heroism
             for (auto const& kv : e->GetAppliedAuras())
                 if (sSpellMgr->GetFirstSpellInChain(kv.first) == f)
                     return true;

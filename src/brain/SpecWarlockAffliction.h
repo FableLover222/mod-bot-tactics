@@ -865,7 +865,7 @@ namespace BrainImpl
             return false;
         };
         for (Player* e : c.enemies)
-            if ((StealWorth(e, Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f) || absorbUp(e)) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
+            if ((StealWorth(e, Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f, DispMust(c)) || absorbUp(e)) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
                 BtPetCast(c, pet, e, dev, false) == SPELL_CAST_OK)
             {
                 lm.petMs = c.now;
@@ -1640,6 +1640,15 @@ namespace BrainImpl
     LockFlavor const FLAVOR_AFF = {SPELL_SCHOOL_MASK_SHADOW, L_IMMO};
 
     // WAF_STAND cast gate: the old one (melee arrives after the cast, no kick in reach), or under the melee with AffKickOk
+    // warlock.ua_first: an enemy that can dispel magic off its teammates (priest, paladin) is alive
+    bool AffEnemyDispeller(Ctx& c)
+    {
+        for (Player* e : c.enemies)
+            if (e->IsAlive() && (e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_PALADIN))
+                return true;
+        return false;
+    }
+
     bool AffCast(Ctx& c, Unit* t, uint32 first, char const* what, bool kickable)
     {
         if (!AffV(c, WAF_STAND))
@@ -1755,6 +1764,14 @@ namespace BrainImpl
             return false;
         }
 
+        // warlock.ua_first bit 1: vs a magic dispeller Unstable Affliction goes on before the instant DoTs (a dispel of
+        // Corruption / the curse / our Fear then costs him the 5 s silence)
+        if (mayCast && (uint32(Pm(c, PRM_WARLOCK_UA_FIRST)) & 1) && AffEnemyDispeller(c))
+        {
+            uint32 const ua0 = Rank(c, L_UA);
+            if (ua0 && !t->HasAura(ua0, me) && AffCast(c, t, L_UA, "unstable affliction (dispeller up)", false))
+                return true;
+        }
         // instants ---------------------------------------------------------------------------------
         if (bot->HasAura(LA_NIGHTFALL) && InstantNow(c, L_SB) && Cast(c, t, L_SB, "shadow bolt (nightfall)"))
             return true;
@@ -1783,7 +1800,10 @@ namespace BrainImpl
                 return true;
             for (Player* e : c.enemies)
                 if (e != t && !InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 35.0f && Los(bot, e) &&
-                    !(c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500) && LockDots(c, e, true, L_COA, "curse of agony (2nd)"))
+                    !(c.co->ccPending == e->GetGUID() && c.now - c.co->ccPendingMs < 1500) &&
+                    (((uint32(Pm(c, PRM_WARLOCK_UA_FIRST)) & 2) && ua && !e->HasAura(ua, me) && AffEnemyDispeller(c) &&
+                      AffCast(c, e, L_UA, "unstable affliction (2nd, dispeller up)", false)) ||
+                     LockDots(c, e, true, L_COA, "curse of agony (2nd)")))
                     return true;
             bool const corrOn = !Rank(c, L_CORR) || t->HasAura(Rank(c, L_CORR), me);
             bool const tMana = tp && tp->getPowerType() == POWER_MANA && tp->GetMaxPower(POWER_MANA) > 0;

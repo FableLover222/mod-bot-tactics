@@ -356,6 +356,9 @@ namespace BrainImpl
         return l > 0.0f ? std::min(line, l) : line;
     }
 
+    // team.dispel_must (StealWorth in SpecMageFrost.h)
+    inline bool DispMust(Ctx const& c) { return Pm(c, PRM_TEAM_DISPEL_MUST) > 0.5f; }
+
     // Pet casts from the brain (core.pet_cd, Fable 2026-11-29). Spell::SendSpellCooldown leaves the creature cooldown to
     // its callers (PetHandler.cpp, PetAI.cpp: AddSpellCooldown after a good cast); a bare pet->CastSpell never starts it,
     // so Spell::CheckCast's creature HasSpellCooldown check never fired (Gnaw every ~4 s instead of 60 s).

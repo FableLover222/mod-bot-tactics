@@ -454,9 +454,41 @@ namespace BrainImpl
     // Spellsteal / Purge / Devour Magic take a random stealable buff: worth it only when the valuable ones are at least
     // half of the target's stealable buffs (v6: 5 steals per mirror duel, each took Arcane Intellect / armor / ward
     // while Icy Veins stayed up)
-    bool StealWorth(Unit* e, bool lean = false)
+    bool StealWorth(Unit* e, bool lean = false, bool must = false)
     {
         int worth = 0, all = 0;
+        // team.dispel_must: these are worth the GCD whatever else is on the target
+        // (the dispel picks at random among the magic buffs: worth it when 2 picks take one of them at least 1 time in 4)
+        if (must)
+        {
+            uint32 mt = 0, mm = 0;
+            for (auto const& kv : e->GetAppliedAuras())
+            {
+                if (!kv.second->IsPositive() || kv.second->GetBase()->IsPassive())
+                    continue;
+                SpellInfo const* si = kv.second->GetBase()->GetSpellInfo();
+                if (si->Dispel != DISPEL_MAGIC || (si->AttributesEx4 & SPELL_ATTR4_CANNOT_BE_STOLEN))
+                    continue;
+                ++mt;
+                int32 const d = kv.second->GetBase()->GetDuration();
+                if (d >= 0 && d < 1500)
+                    continue;
+                switch (sSpellMgr->GetFirstSpellInChain(si->Id))
+                {
+                    case 33206: case 1022: case 31884: case 2825: case 32182: case 10060: case 1044: case 29166: case 6940:
+                        ++mm;
+                        break;
+                    case 17:
+                        if (e->GetHealthPct() < 70.0f)
+                            ++mm;
+                        break;
+                    default:
+                        break;
+                }
+            }
+            if (mm && (mt <= 2 || 1.0f - float((mt - mm) * (mt - mm - 1)) / float(mt * (mt - 1)) >= 0.25f))
+                return true;
+        }
         for (auto const& kv : e->GetAppliedAuras())
         {
             if (!kv.second->IsPositive())
@@ -1465,7 +1497,7 @@ namespace BrainImpl
         // (casters16: Fire vs Frost stole 6x per duel - 120% of its mana - and ended on the wand: 50% mana, 8 s apart)
         if (mana > 50.0f && !onMe && c.now - m.stealMs > 8000)
             for (Player* e : c.enemies)
-                if (Dist(bot, e) < 30.0f && Los(bot, e) && !InBreakableCc(e) && StealWorth(e) && Cast(c, e, M_STEAL, "spellsteal"))
+                if (Dist(bot, e) < 30.0f && Los(bot, e) && !InBreakableCc(e) && StealWorth(e, false, DispMust(c)) && Cast(c, e, M_STEAL, "spellsteal"))
                 {
                     m.stealMs = c.now;
                     return true;
