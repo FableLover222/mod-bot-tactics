@@ -349,6 +349,33 @@ namespace BrainImpl
 
     inline float Pm(Ctx const& c, Prm p) { return c.pv[p].load(std::memory_order_relaxed); }
 
+    // Pet casts from the brain (core.pet_cd, Fable 2026-11-29). Spell::SendSpellCooldown leaves the creature cooldown to
+    // its callers (PetHandler.cpp, PetAI.cpp: AddSpellCooldown after a good cast); a bare pet->CastSpell never starts it,
+    // so Spell::CheckCast's creature HasSpellCooldown check never fired (Gnaw every ~4 s instead of 60 s).
+    inline void BtPetCd(Ctx const& c, Unit* pet, uint32 id)
+    {
+        if (!(Pm(c, PRM_CORE_PET_CD) > 0.5f) || !pet)
+            return;
+        Creature* cr = pet->ToCreature();
+        SpellInfo const* si = sSpellMgr->GetSpellInfo(id);
+        if (cr && si && !si->IsCooldownStartedOnEvent())
+            cr->AddSpellCooldown(id, 0, 0);
+    }
+    inline SpellCastResult BtPetCast(Ctx const& c, Unit* pet, Unit* t, uint32 id, bool trig)
+    {
+        SpellCastResult r = pet->CastSpell(t, id, trig);
+        if (r == SPELL_CAST_OK)
+            BtPetCd(c, pet, id);
+        return r;
+    }
+    inline SpellCastResult BtPetCast(Ctx const& c, Unit* pet, float x, float y, float z, uint32 id, bool trig)
+    {
+        SpellCastResult r = pet->CastSpell(x, y, z, id, trig);
+        if (r == SPELL_CAST_OK)
+            BtPetCd(c, pet, id);
+        return r;
+    }
+
     float Hp(Unit* u) { return u ? u->GetHealthPct() : 100.0f; }
 
     // Role cache (spec lookups walk the talent tree): bit 1 = known, 2 = healer, 4 = melee. Refreshed every 60 s.

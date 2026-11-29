@@ -740,7 +740,7 @@ namespace BrainImpl
                         return;
                     }
                     pet->StopMoving();
-                    if (pet->CastSpell(e, sed, false) == SPELL_CAST_OK)
+                    if (BtPetCast(c, pet, e, sed, false) == SPELL_CAST_OK)
                     {
                         pet->AttackStop();
                         if (pet->GetCharmInfo())
@@ -758,7 +758,7 @@ namespace BrainImpl
                     BtPvp::HasDamageOverTime(e) || !BtPvp::DrAllows(e, sed) || pet->GetDistance(e) > 28.0f ||
                     !pet->IsWithinLOSInMap(e) || (succ && AffNoTarget(e)))
                     continue;
-                if (pet->CastSpell(e, sed, false) == SPELL_CAST_OK)
+                if (BtPetCast(c, pet, e, sed, false) == SPELL_CAST_OK)
                 {
                     if (succ)
                     {
@@ -807,7 +807,7 @@ namespace BrainImpl
                 }
                 if (!MgKickGate(c, e, sp))  // mg.mode bit 4 (MindGames.h): early / late / save / skip
                     continue;
-                if (pet->CastSpell(e, lockId, false) == SPELL_CAST_OK)
+                if (BtPetCast(c, pet, e, lockId, false) == SPELL_CAST_OK)
                 {
                     lm.petMs = c.now;
                     lm.spellLockMs = c.now ? c.now : 1;
@@ -825,7 +825,7 @@ namespace BrainImpl
         if (!dev || pet->HasSpellCooldown(dev))
             return;
         for (Player* a : c.allies)
-            if (a != bot && DispelUseful(a, true) && pet->GetDistance(a) < 29.0f && pet->CastSpell(a, dev, false) == SPELL_CAST_OK)
+            if (a != bot && DispelUseful(a, true) && pet->GetDistance(a) < 29.0f && BtPetCast(c, pet, a, dev, false) == SPELL_CAST_OK)
             {
                 lm.petMs = c.now;
                 Act(c, "devour magic (teammate cc)");
@@ -843,8 +843,8 @@ namespace BrainImpl
             return false;
         };
         for (Player* e : c.enemies)
-            if ((StealWorth(e) || absorbUp(e)) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
-                pet->CastSpell(e, dev, false) == SPELL_CAST_OK)
+            if ((StealWorth(e, Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f) || absorbUp(e)) && pet->GetDistance(e) < 29.0f && pet->IsWithinLOSInMap(e) &&
+                BtPetCast(c, pet, e, dev, false) == SPELL_CAST_OK)
             {
                 lm.petMs = c.now;
                 Act(c, "devour magic (enemy buff)");

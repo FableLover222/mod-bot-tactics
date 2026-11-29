@@ -790,7 +790,7 @@ namespace BrainImpl
                 if (!InBreakableCc(e) && !DamageImmune(e) && Dist(bot, e) < 30.0f && Los(bot, e) &&
                     (!RSham4(c, RS4_PURGEECO) || ((e == pv || e == kill || IsHealerP(e)) && ElePurgeShield(e)) ||
                      ((e == pv || e == kill) && c.now - sm.purgeMs > 6000 && RShamPurgeWorth(e))) &&
-                    (RShamOffOk(c, e) ? (RShamPurgeWorth(e) || StealWorth(e)) : ((e == pv || e == kill) && ElePurgeShield(e))) &&
+                    (RShamOffOk(c, e) ? (RShamPurgeWorth(e) || StealWorth(e, Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f)) : ((e == pv || e == kill) && ElePurgeShield(e))) &&
                     Cast(c, e, E_PURGE, "purge (buff)"))
                 {
                     sm.purgeMs = c.now;

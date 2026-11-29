@@ -369,7 +369,7 @@ namespace BrainImpl
         for (uint32 id : PET_CC)
             if (pet->HasSpell(id) && !pet->HasSpellCooldown(id))
             {
-                if (pet->CastSpell(m, id, false) == SPELL_CAST_OK)
+                if (BtPetCast(c, pet, m, id, false) == SPELL_CAST_OK)
                 {
                     Act(c, "pet cc (melee on us)");
                     return;

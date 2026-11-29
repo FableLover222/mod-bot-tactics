@@ -182,7 +182,7 @@ namespace BrainImpl
                 // our own interrupt is in reach and ready: the role layer takes it
                 if (bot->IsWithinMeleeRange(e) && !OnCd(bot, Rank(c, D_FREEZE)))
                     continue;
-                if (BtPvp::DrAllows(e, D_GNAW) && pet->CastSpell(e, D_GNAW, false) == SPELL_CAST_OK)
+                if (BtPvp::DrAllows(e, D_GNAW) && BtPetCast(c, pet, e, D_GNAW, false) == SPELL_CAST_OK)
                 {
                     Act(c, "ghoul gnaw (cast)");
                     return;
@@ -191,7 +191,7 @@ namespace BrainImpl
         float pd = pet->GetDistance(t);
         if (pd > 8.0f && pd < 28.0f && pet->GetVictim() == t && !Rooted(pet) && !InBreakableCc(t) && !DamageImmune(t) &&
             pet->HasSpell(D_LEAP) && !pet->HasSpellCooldown(D_LEAP) && pet->IsWithinLOSInMap(t) &&
-            pet->CastSpell(t, D_LEAP, false) == SPELL_CAST_OK)
+            BtPetCast(c, pet, t, D_LEAP, false) == SPELL_CAST_OK)
             Act(c, "ghoul leap");
     }
 
@@ -235,7 +235,7 @@ namespace BrainImpl
                 if ((casting && IsHealerP(e)) || (killWindow && (e == t || IsHealerP(e))) || (free1v1 && e == t && !DamageImmune(e)))
                     best = e;
             }
-            if (best && BtPvp::DrAllows(best, D_GNAW) && pet->CastSpell(best, D_GNAW, false) == SPELL_CAST_OK)
+            if (best && BtPvp::DrAllows(best, D_GNAW) && BtPetCast(c, pet, best, D_GNAW, false) == SPELL_CAST_OK)
             {
                 Act(c, free1v1 && !killWindow ? "ghoul gnaw (ready)" : "ghoul gnaw");
                 return;
@@ -245,7 +245,7 @@ namespace BrainImpl
         if (Unit* v = pet->GetVictim())
             if (pet->HasSpell(D_CLAW) && !pet->HasSpellCooldown(D_CLAW) && pet->IsWithinMeleeRange(v) && !InBreakableCc(v) &&
                 pet->GetPower(POWER_ENERGY) >= uint32(free1v1 && gnawUp ? 70 : 40))
-                pet->CastSpell(v, D_CLAW, false);
+                BtPetCast(c, pet, v, D_CLAW, false);
     }
 
     bool FableTricks(Ctx& c, Player* t, bool killWindow, uint32 fv)
@@ -445,7 +445,7 @@ namespace BrainImpl
             if ((casting && IsHealerP(e)) || (killWindow && (e == t || IsHealerP(e))))
                 best = e;
         }
-        if (best && BtPvp::DrAllows(best, D_GNAW) && pet->CastSpell(best, D_GNAW, false) == SPELL_CAST_OK)
+        if (best && BtPvp::DrAllows(best, D_GNAW) && BtPetCast(c, pet, best, D_GNAW, false) == SPELL_CAST_OK)
         {
             Act(c, "ghoul gnaw");
             return false;  // pet ability: not our GCD
@@ -454,7 +454,7 @@ namespace BrainImpl
         if (Unit* v = pet->GetVictim())
             if (pet->HasSpell(47468) && !pet->HasSpellCooldown(47468) && pet->IsWithinMeleeRange(v) && !InBreakableCc(v) &&
                 pet->GetPower(POWER_ENERGY) >= 40)
-                pet->CastSpell(v, 47468, false);
+                BtPetCast(c, pet, v, 47468, false);
         return false;
     }
 

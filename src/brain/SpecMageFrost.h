@@ -454,7 +454,7 @@ namespace BrainImpl
     // Spellsteal / Purge / Devour Magic take a random stealable buff: worth it only when the valuable ones are at least
     // half of the target's stealable buffs (v6: 5 steals per mirror duel, each took Arcane Intellect / armor / ward
     // while Icy Veins stayed up)
-    bool StealWorth(Unit* e)
+    bool StealWorth(Unit* e, bool lean = false)
     {
         int worth = 0, all = 0;
         for (auto const& kv : e->GetAppliedAuras())
@@ -468,6 +468,13 @@ namespace BrainImpl
             if (kv.second->GetBase()->GetDuration() < 3000 && kv.second->GetBase()->GetDuration() >= 0)
                 continue;
             uint32 f = sSpellMgr->GetFirstSpellInChain(si->Id);
+            if (lean && (f == 974 || f == 53601 || f == 16188 || f == 17116))
+                continue;  // team.dispel_lean: one charge / cheap recast, not worth the GCD
+            if (lean && (f == 2825 || f == 32182))
+            {
+                ++worth;  // team.dispel_lean: Bloodlust / Heroism
+                continue;
+            }
             switch (f)
             {
                 case 1044:   // Hand of Freedom
@@ -814,7 +821,7 @@ namespace BrainImpl
                     m.freezeMs = c.now;
                     if (pet->HasUnitState(UNIT_STATE_CASTING))
                         pet->InterruptNonMeleeSpells(false);
-                    if (pet->CastSpell(mel->GetPositionX(), mel->GetPositionY(), mel->GetPositionZ(), M_PET_FREEZE, false) ==
+                    if (BtPetCast(c, pet, mel->GetPositionX(), mel->GetPositionY(), mel->GetPositionZ(), M_PET_FREEZE, false) ==
                         SPELL_CAST_OK)
                     {
                         Act(c, vic == c.healer ? "elemental freeze (peel healer)" : "elemental freeze (peel)");
@@ -940,7 +947,7 @@ namespace BrainImpl
                     m.freezeMs = c.now;
                     if (pet->HasUnitState(UNIT_STATE_CASTING))
                         pet->InterruptNonMeleeSpells(false);
-                    if (pet->CastSpell(e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), M_PET_FREEZE, false) == SPELL_CAST_OK)
+                    if (BtPetCast(c, pet, e->GetPositionX(), e->GetPositionY(), e->GetPositionZ(), M_PET_FREEZE, false) == SPELL_CAST_OK)
                     {
                         Act(c, burst ? "team: elemental freeze (peel burst)" : "team: elemental freeze (peel healer train)");
                         return true;
@@ -1187,7 +1194,7 @@ namespace BrainImpl
                         m.freezeMs = c.now;
                         if (pet->HasUnitState(UNIT_STATE_CASTING))
                             pet->InterruptNonMeleeSpells(false);  // (a Waterbolt in progress)
-                        if (pet->CastSpell(ccHealer->GetPositionX(), ccHealer->GetPositionY(), ccHealer->GetPositionZ(),
+                        if (BtPetCast(c, pet, ccHealer->GetPositionX(), ccHealer->GetPositionY(), ccHealer->GetPositionZ(),
                                            M_PET_FREEZE, false) == SPELL_CAST_OK)
                             Act(c, "elemental freeze (enemy healer)");
                     }
@@ -1219,7 +1226,7 @@ namespace BrainImpl
                     pet->IsWithinLOSInMap(tgt))
                 {
                     m.freezeMs = c.now;
-                    if (pet->CastSpell(tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), M_PET_FREEZE, false) ==
+                    if (BtPetCast(c, pet, tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), M_PET_FREEZE, false) ==
                         SPELL_CAST_OK)
                         Act(c, "elemental freeze (target)");
                 }
@@ -1232,7 +1239,7 @@ namespace BrainImpl
                     BtPvp::DrAllows(closeMelee, nova))
                 {
                     m.freezeMs = c.now;
-                    if (pet->CastSpell(closeMelee->GetPositionX(), closeMelee->GetPositionY(), closeMelee->GetPositionZ(),
+                    if (BtPetCast(c, pet, closeMelee->GetPositionX(), closeMelee->GetPositionY(), closeMelee->GetPositionZ(),
                                        M_PET_FREEZE, false) == SPELL_CAST_OK)
                     {
                         Act(c, "elemental freeze");

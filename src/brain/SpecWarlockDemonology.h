@@ -24,7 +24,7 @@ namespace BrainImpl
                 if (pet->HasSpellCooldown(id) || pet->GetDistance(t) > 25.0f || pet->GetDistance(t) < 8.0f ||
                     !BtPvp::DrAllows(t, id))
                     return false;
-                if (pet->CastSpell(t, id, false) == SPELL_CAST_OK)
+                if (BtPetCast(c, pet, t, id, false) == SPELL_CAST_OK)
                 {
                     Act(c, "felguard intercept");
                     return true;

@@ -47,6 +47,7 @@ namespace BrainImpl
     struct ShadowMem
     {
         bool standing = false;  // SF_STAND: for the one "stand" line in the replay
+        uint32 offDispelMs = 0; // team.dispel_lean: last offensive Dispel Magic
         uint32 baitMs = 0;      // SF_BAIT: start of the last fake cast (0 = none / a real Mass Dispel)
         uint32 baitStopMs = 0;  // ... it is stopped this long after its start
         uint32 freeUntil = 0;   // ... un-kicked fake: casts under the melee go through until then
@@ -58,6 +59,23 @@ namespace BrainImpl
     {
         std::lock_guard<std::mutex> lock(g_shadowLock);
         return g_shadowMem[c.bot->GetGUID().GetRawValue()];
+    }
+
+    // Offensive Dispel Magic worth the GCD. team.dispel_lean: the lean buff list (no Earth Shield / Sacred Shield /
+    // Nature's Swiftness, plus Bloodlust / Heroism) and at most one per 8 s unless a burst / protection buff is up.
+    bool ShadowDispelOk(Ctx& c, Unit* e)
+    {
+        if (!(Pm(c, PRM_TEAM_DISPEL_LEAN) > 0.5f))
+            return StealWorth(e);
+        if (!StealWorth(e, true))
+            return false;
+        if (c.now - ShadowOf(c).offDispelMs >= 8000)
+            return true;
+        for (uint32 f : {31884u, 1022u, 2825u, 32182u})  // Avenging Wrath, Hand of Protection, Bloodlust, Heroism
+            for (auto const& kv : e->GetAppliedAuras())
+                if (sSpellMgr->GetFirstSpellInChain(kv.first) == f)
+                    return true;
+        return false;
     }
 
     // set while the rotation runs for a priest that stands under a melee on purpose (SF_STAND)
@@ -475,8 +493,11 @@ namespace BrainImpl
                 return true;
         if (!onMe && !guardPress && mana > 20.0f)
             for (Player* e : c.enemies)
-                if (StealWorth(e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
+                if (ShadowDispelOk(c, e) && Dist(bot, e) < 30.0f && Cast(c, e, P_DISPEL, "dispel enemy buff"))
+                {
+                    ShadowOf(c).offDispelMs = c.now;
                     return true;
+                }
         if (mana < 50.0f && tgt && !InBreakableCc(tgt) && Cast(c, tgt, P_FIEND, "shadowfiend"))
             return true;
         // forms / buffs
