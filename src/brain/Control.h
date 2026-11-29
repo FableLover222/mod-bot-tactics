@@ -436,6 +436,13 @@ namespace BrainImpl
                 SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
                 if (!si)
                     continue;
+                // ctl.peel_long_hp (Fable S8 review 2026-11-29: Horror at a median 17 s and Coil at 19 s with the team
+                // above 80%, then on cooldown in 97% of our first-death windows): a CC with a cooldown of 90 s or more is a
+                // peel only below the line, or 20 points above it while the attacker bursts
+                if (float const longHp = Pm(c, PRM_CTL_PEEL_LONG_HP); longHp > 0.0f &&
+                    std::max(si->RecoveryTime, si->CategoryRecoveryTime) >= 90000 &&
+                    !(Hp(bestVic) < longHp || (CtlBursting(bestAtt) && Hp(bestVic) < longHp + 20.0f)))
+                    continue;
                 bool breakable = BtPvp::BreaksOnDamage(si) || (cs.f & CF_IMMUNE);
                 if (onKill && breakable && !killOk)
                     continue;

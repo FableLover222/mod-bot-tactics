@@ -812,6 +812,9 @@ namespace BrainImpl
             // a stunned mage with an enemy on it Blinks out (Blink removes stuns) before spending the trinket
             if (MageIceBlockControlled(c))
                 return true;
+            // warlock.pet_r 1 (Fable S8): the felhunter keeps working while its warlock is in CC (Spell Lock, Devour)
+            if (bot->getClass() == CLASS_WARLOCK && (uint32(Pm(c, PRM_WARLOCK_PET_R)) & 1u))
+                LockPet(c);
             if (CasterWhileControlled(c))
                 return true;
             // shadow.fable SF_DISP (SpecPriestShadow.h): a stunned Shadow priest under attack uses Dispersion before the trinket

@@ -348,7 +348,7 @@ namespace BrainImpl
         if (screamN && (hp < 85.0f || screamN >= 2) && Cast(c, bot, P_SCREAM, "psychic scream"))
             return true;
         // Psychic Horror on the melee on us (Scream down / it is fear-immune)
-        if (onMe && !Controlled(onMe) && !InBreakableCc(onMe) && hp < 75.0f && BtPvp::DrAllows(onMe, Rank(c, S_HORROR)) &&
+        if (onMe && !Controlled(onMe) && !InBreakableCc(onMe) && hp < LongPeelLine(c, 75.0f) && BtPvp::DrAllows(onMe, Rank(c, S_HORROR)) &&
             !(ShadowFv(c, SF_NOWASTE) && MageSpellWall(onMe)) && Cast(c, onMe, S_HORROR, "psychic horror (self-peel)"))
             return true;
         // PW:Shield while attacked

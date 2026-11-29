@@ -349,6 +349,13 @@ namespace BrainImpl
 
     inline float Pm(Ctx const& c, Prm p) { return c.pv[p].load(std::memory_order_relaxed); }
 
+    // ctl.peel_long_hp: a self-peel line for a 2-minute CC (Psychic Horror, Death Coil) capped at the long-CC line
+    inline float LongPeelLine(Ctx const& c, float line)
+    {
+        float const l = Pm(c, PRM_CTL_PEEL_LONG_HP);
+        return l > 0.0f ? std::min(line, l) : line;
+    }
+
     // Pet casts from the brain (core.pet_cd, Fable 2026-11-29). Spell::SendSpellCooldown leaves the creature cooldown to
     // its callers (PetHandler.cpp, PetAI.cpp: AddSpellCooldown after a good cast); a bare pet->CastSpell never starts it,
     // so Spell::CheckCast's creature HasSpellCooldown check never fired (Gnaw every ~4 s instead of 60 s).

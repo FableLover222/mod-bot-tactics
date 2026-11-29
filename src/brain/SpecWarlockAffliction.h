@@ -815,6 +815,27 @@ namespace BrainImpl
                     return;
                 }
             }
+        // warlock.pet_r 4: Spell Lock without a cast is a 3 s silence - on the free enemy healer while another enemy is
+        // below 35% (Fable S8: the healer was free in 81% of our kill windows, Spell Lock ready in 48% of the escapes)
+        if ((uint32(Pm(c, PRM_WARLOCK_PET_R)) & 4u) && lockId && !pet->HasSpellCooldown(lockId) &&
+            (!lm.spellLockMs || c.now - lm.spellLockMs >= 24000) && c.enemies.size() >= 2)
+        {
+            Player* low = nullptr;
+            for (Player* e : c.enemies)
+                if (Hp(e) < 35.0f && !DamageImmune(e) && !IsHealerP(e))
+                    low = e;
+            if (low)
+                for (Player* e : c.enemies)
+                    if (e != low && IsHealerP(e) && !Controlled(e) && !InBreakableCc(e) &&
+                        !e->HasAuraType(SPELL_AURA_MOD_SILENCE) && pet->GetDistance(e) <= 29.0f && pet->IsWithinLOSInMap(e) &&
+                        BtPetCast(c, pet, e, lockId, false) == SPELL_CAST_OK)
+                    {
+                        lm.petMs = c.now;
+                        lm.spellLockMs = c.now ? c.now : 1;
+                        Act(c, "spell lock (healer, kill window)");
+                        return;
+                    }
+        }
         uint32 dev = 0;
         for (uint32 id : {48011u, 27277u, 27276u, 19736u, 19731u, 19505u})
             if (pet->HasSpell(id))
@@ -825,7 +846,8 @@ namespace BrainImpl
         if (!dev || pet->HasSpellCooldown(dev))
             return;
         for (Player* a : c.allies)
-            if (a != bot && DispelUseful(a, true) && pet->GetDistance(a) < 29.0f && BtPetCast(c, pet, a, dev, false) == SPELL_CAST_OK)
+            if ((a != bot || (uint32(Pm(c, PRM_WARLOCK_PET_R)) & 2u)) && DispelUseful(a, true) && pet->GetDistance(a) < 29.0f &&
+                BtPetCast(c, pet, a, dev, false) == SPELL_CAST_OK)
             {
                 lm.petMs = c.now;
                 Act(c, "devour magic (teammate cc)");
@@ -1077,7 +1099,7 @@ namespace BrainImpl
             Cast(c, c.enemies[0], L_COIL, "death coil (caster)"))
             return true;
         // Death Coil: melee on us and we are hurt (horror + heal), or our healer's melee
-        if (onMe && hp < (AffV(c, WAF_SUSTAIN) ? 80.0f : 70.0f) && !Controlled(onMe) && !InBreakableCc(onMe) &&
+        if (onMe && hp < LongPeelLine(c, AffV(c, WAF_SUSTAIN) ? 80.0f : 70.0f) && !Controlled(onMe) && !InBreakableCc(onMe) &&
             !(vrefl && AffNoTarget(onMe)) && !(vdots && onMe->HasAura(A_CLOAK)) && BtPvp::DrAllows(onMe, Rank(c, L_COIL)) &&
             Cast(c, onMe, L_COIL, "death coil (self-peel)"))
             return true;
