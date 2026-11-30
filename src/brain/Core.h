@@ -595,7 +595,8 @@ namespace BrainImpl
     bool FearImmune(Unit* u)
     {
         return u->HasAura(A_BERSERKER_RAGE) || u->HasAura(P_FEARWARD) || u->HasAura(A_LICHBORNE) ||
-               u->HasAura(A_BLADESTORM) || u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK);
+               u->HasAura(A_BLADESTORM) || u->HasAura(A_DIVINE_SHIELD) || u->HasAura(A_ICE_BLOCK) ||
+               u->HasAura(WOTF); // Will of the Forsaken: 5 s fear / charm / sleep immunity (spell 7744)
     }
 
     bool Los(Unit* a, Unit* b) { return a->IsWithinLOSInMap(b); }

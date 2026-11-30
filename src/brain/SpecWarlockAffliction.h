@@ -292,8 +292,10 @@ namespace BrainImpl
     }
 
     // the melee's free fear break (Berserker Rage, Lichborne) is ready: a cast Fear would be wasted
-    inline bool LockFreeBreak(Player* m)
+    inline bool LockFreeBreak(Player* m, bool wotf = false)
     {
+        if (wotf && m->HasSpell(WOTF) && m->GetSpellCooldownDelay(WOTF) == 0)
+            return true;
         for (uint32 id : {uint32(A_BERSERKER_RAGE), uint32(A_LICHBORNE)})
             if (m->HasSpell(id) && m->GetSpellCooldownDelay(id) == 0)
                 return true;
@@ -1142,9 +1144,9 @@ namespace BrainImpl
             BtPvp::DrAllows(onMe, Rank(c, L_FEAR)) &&
             // (warlock.r2 LR2_HEALFEAR: no cast Fear into a ready Berserker Rage / Lichborne - 2.3 Fears on the warrior per
             // match met 2.3 Berserker Rages; Howl of Terror baits it)
-            !(LockR2(c, LR2_HEALFEAR) && LockFreeBreak(onMe)) &&
+            !(LockR2(c, LR2_HEALFEAR) && LockFreeBreak(onMe, Pm(c, PRM_WARLOCK_WOTF) > 0.5f)) &&
             (!InterruptThreat(c, CastMsOf(c, L_FEAR) + 200) ||
-             (LockKickFree(c) && !LockFreeBreak(onMe) && !AffNoTarget(onMe) && !onMe->HasAura(A_CLOAK))) &&
+             (LockKickFree(c) && !LockFreeBreak(onMe, Pm(c, PRM_WARLOCK_WOTF) > 0.5f) && !AffNoTarget(onMe) && !onMe->HasAura(A_CLOAK))) &&
             (Rooted(onMe) || Hp(onMe) > 20.0f) && Cast(c, onMe, L_FEAR, "fear (melee on us)"))
         {
             lm.fearMs = c.now;
@@ -1182,7 +1184,7 @@ namespace BrainImpl
                 // Fear: a peel, a dotted melee too (the second it buys is the point); not into a free break
                 SpellInfo const* fsi = fear ? sSpellMgr->GetSpellInfo(fear) : nullptr;
                 if (r3fear && fsi && Hp(heal) < 60.0f && Ready(c, fear) && c.now - lm.fearMs > 2000 && !FearImmune(onHeal) &&
-                    !LockFreeBreak(onHeal) && BtPvp::DrAllows(onHeal, fear) && Dist(bot, onHeal) < fsi->GetMaxRange(false, bot) - 1.0f &&
+                    !LockFreeBreak(onHeal, Pm(c, PRM_WARLOCK_WOTF) > 0.5f) && BtPvp::DrAllows(onHeal, fear) && Dist(bot, onHeal) < fsi->GetMaxRange(false, bot) - 1.0f &&
                     (MageCastOk(c, CastMsOf(c, L_FEAR)) || !KickThreat(c, CastMsOf(c, L_FEAR) + 200)))
                 {
                     if (MovingNow(bot) && c.s->moving)
@@ -1213,7 +1215,7 @@ namespace BrainImpl
             {
                 int n = 0;
                 for (Player* e : c.enemies)
-                    if (Dist(bot, e) <= 9.5f && !Controlled(e) && !InBreakableCc(e) && !FearImmune(e) && !LockFreeBreak(e) &&
+                    if (Dist(bot, e) <= 9.5f && !Controlled(e) && !InBreakableCc(e) && !FearImmune(e) && !LockFreeBreak(e, Pm(c, PRM_WARLOCK_WOTF) > 0.5f) &&
                         BtPvp::DrAllows(e, Rank(c, L_HOWL)) && !e->HasAura(A_AMS) && !e->HasAura(A_CLOAK))
                         ++n;
                 if (n >= 2 && Cast(c, bot, L_HOWL, "howl of terror (two in reach)"))
@@ -1518,7 +1520,7 @@ namespace BrainImpl
         // one global cooldown + the Fear cast; in a Howl of Terror the first DoT goes on, then the Fear starts once no
         // further global cooldown fits before the expected end. Not into a ready Berserker Rage / Lichborne, not with the
         // fear DR used up (DrAllows: full or half duration only).
-        if (LockR1(c, LR_CHAIN) && Rank(c, L_FEAR) && Ready(c, Rank(c, L_FEAR)) && !FearImmune(t) && !LockFreeBreak(t) &&
+        if (LockR1(c, LR_CHAIN) && Rank(c, L_FEAR) && Ready(c, Rank(c, L_FEAR)) && !FearImmune(t) && !LockFreeBreak(t, Pm(c, PRM_WARLOCK_WOTF) > 0.5f) &&
             !AffNoTarget(t) && !t->HasAura(A_CLOAK) && Hp(t) > 20.0f && BtPvp::DrAllows(t, Rank(c, L_FEAR)) &&
             c.now - lm.fearMs > 2000)
         {
