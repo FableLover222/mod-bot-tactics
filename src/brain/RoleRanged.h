@@ -1361,6 +1361,39 @@ namespace BrainImpl
         bool losT = Los(bot, tgt);
         if (s.st != St::Kite && (dt > farR || !losT))
         {
+            // warlock.circle_r bit 4 (Fable 2026-11-30, won vs lost: 5 s after contact the warlock was over 40 yd from his
+            // circle in 534 of 701 Disc-team matches - teleport within 30 s 31% vs 64% at 25-40 yd, and an early
+            // teleport won 43% vs 23%): vs a priest healer and a live melee, "to range" does not carry us past 34 yd of
+            // our circle (Teleport reaches 40 yd) while Teleport is ready - another enemy in range is cast at instead,
+            // or we step back toward the circle
+            if (bot->getClass() == CLASS_WARLOCK && c.bg && c.bg->isArena() && (uint32(Pm(c, PRM_WARLOCK_CIRCLE_R)) & 4u) &&
+                bot->HasAura(62388) && !bot->HasSpellCooldown(48020))
+                if (GameObject* gc = bot->GetGameObject(48018))
+                {
+                    bool priestHeal = false, melee = false;
+                    for (Player* e : c.enemies)
+                    {
+                        if (!e->IsAlive())
+                            continue;
+                        priestHeal |= IsHealerP(e) && e->getClass() == CLASS_PRIEST;
+                        melee |= IsMeleeP(e);
+                    }
+                    float const dc = bot->GetDistance(gc);
+                    if (priestHeal && melee && dc >= 30.0f && tgt->GetDistance(gc) > dc)
+                    {
+                        for (Player* e : c.enemies)
+                            if (e != tgt && e->IsAlive() && Dist(bot, e) <= farR && Los(bot, e) && !InBreakableCc(e) &&
+                                !DamageImmune(e) && sp.Rotation && sp.Rotation(c, e, mana, false))
+                                return;
+                        if (dc > 34.0f)
+                        {
+                            MoveTo(c, gc->GetPositionX(), gc->GetPositionY(), gc->GetPositionZ(), "leash to circle");
+                            return;
+                        }
+                        Act(c, "hold (circle leash)");
+                        return;
+                    }
+                }
             MoveTo(c, tgt->GetPositionX(), tgt->GetPositionY(), tgt->GetPositionZ(), "to range/los");
             return;
         }
