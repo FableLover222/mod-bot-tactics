@@ -93,6 +93,7 @@ namespace BrainImpl
         uint8 roll = MGR_NONE;
         bool rollHealer = false;
         uint32 rollUntil = 0;
+        uint32 jukeMs = 0;     // mg.urgent_juke: last forced fake in urgent mode
         uint32 bSpell = 0;     // our cast bound to a REAL / FAKE roll
         uint32 bStart = 0;
         uint32 bCancelAt = 0;
@@ -203,6 +204,19 @@ namespace BrainImpl
                 holdW = 0.0f;  // a heal is needed now: real or fake, never stand still
                 if (Pm(c, PRM_MG_URGENT_REAL) > 0.5f)
                     fakeW = 0.0f;  // mg.urgent_real: and never a fake - the teammate dies during the bait
+                // mg.urgent_juke (Fable 2026-11-30: vs DK teams 79% of urgent real heals into a ready kick were kicked,
+                // a fake drew the kick 49-73%): the first roll per ready kick is one fake, at most one per 3 s, then real
+                if (Pm(c, PRM_MG_URGENT_JUKE) > 0.5f && c.now - m.jukeMs >= 3000)
+                {
+                    m.jukeMs = c.now ? c.now : 1;
+                    m.roll = MGR_FAKE;
+                    m.rollHealer = healer;
+                    m.rollUntil = c.now + 400u;
+                    ++m.nFake;
+                    return true;
+                }
+                if (Pm(c, PRM_MG_URGENT_JUKE) > 0.5f)
+                    fakeW = 0.0f, holdW = 0.0f;
             }
         }
         float const sum = realW + fakeW + holdW;

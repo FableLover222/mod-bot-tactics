@@ -1043,6 +1043,13 @@ namespace BrainImpl
                      : (!onMe && MeleeEta(c) > 3.0f)) &&
             Cast(c, bot, L_DCSUM, "demonic circle: summon"))
             return true;
+        // warlock.circle_r bit 2 (Fable 2026-11-30: low with a melee on him, the circle was over 40 yd away - out of Teleport
+        // range - for 12.5 of 15.5 free s per match): a circle over 34 yd away is placed again while no melee is near
+        if (dcs && !dotsFirst && (uint32(Pm(c, PRM_WARLOCK_CIRCLE_R)) & 2) && bot->HasAura(LA_DCIRCLE) && !MeleeOn(c, bot, 8.0f) &&
+            MeleeEta(c) > 2.0f)
+            if (GameObject* oc = bot->GetGameObject(dcs))
+                if (bot->GetDistance(oc) > 34.0f && Cast(c, bot, L_DCSUM, "demonic circle: summon (re-place)"))
+                    return true;
         bool tpNow = Rooted(bot) || Slowed(bot) || hp < 50.0f;
         if (vcircle && onMe)
         {

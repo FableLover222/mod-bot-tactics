@@ -1584,6 +1584,7 @@ namespace BrainImpl
         // an enemy whose finisher stun is ready: hold above core.trinket_chain_hp while the partner is free and the
         // attacker has no burst cooldown up; a Kidney Shot / Maim or a stun from a bursting enemy is broken below 85%.
         char const* chainWhy = nullptr;
+        bool chainBurst = false;
         uint32 const chainBits = uint32(Pm(c, PRM_CORE_TRINKET_CHAIN));
         if ((chainBits & 2u) || ((chainBits & 1u) && IsHealerP(bot)))
         {
@@ -1614,6 +1615,7 @@ namespace BrainImpl
             }
             if (on >= 1 && Hp(bot) < 85.0f)
                 chainWhy = burstStun ? "stun chain: burst stun" : (finisher ? "stun chain: finisher stun" : nullptr);
+            chainBurst = on >= 1 && Hp(bot) < 85.0f && burstStun;
         }
         // core.trinket_train_hold (SPRIEST_R2): a healthy healer keeps the medallion for the stun that kills - a short
         // stun (<= 3 s) above 80% is sat out even with 2+ enemies on us (3v3 vs warrior + UH + HPal: the Resto shaman
@@ -1624,8 +1626,14 @@ namespace BrainImpl
             Act(c, "hold trinket (short stun, healthy)");
             return false;
         }
-        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow || chainWhy ||
-                       left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) || on >= 2;
+        // core.trinket_cleave_hp (Fable 2026-11-30: the warlock trinketed the first Kidney at 60%+ with our healer free in
+        // 48-60 of 64 matches, median 13 s, and died 51-60 s later inside the cooldown): two enemies on us, a finisher stun
+        // or a long CC break it only below the line, with our healer CC'd / dead, a partner low or a bursting stunner.
+        float const tch = Pm(c, PRM_CORE_TRINKET_CLEAVE_HP);
+        bool const healerOut = c.healer && c.healer != bot && (!c.healer->IsAlive() || Controlled(c.healer));
+        bool const cleaveOk = !(tch > 0.0f) || Hp(bot) < tch || partnerLow || healerOut || chainBurst || guardBreak;
+        bool matters = Hp(bot) < Pm(c, PRM_CORE_TRINKET_HP) || partnerLow || (chainWhy && cleaveOk) ||
+                       (left > int32(Pm(c, PRM_CORE_TRINKET_LONG_CC_MS)) && cleaveOk) || (on >= 2 && cleaveOk);
         if (!matters || (left < int32(Pm(c, PRM_CORE_TRINKET_SHORT_CC_MS)) && Hp(bot) >= Pm(c, PRM_CORE_TRINKET_SHORT_HP) && on < 2 && !guardBreak))
             return false;
         // v113 (Stage 3a): save ours while the enemy still has its own (seen-cast tracker) and we are not in danger - its
