@@ -392,7 +392,7 @@ namespace BrainImpl
                     continue;
                 Player* m = MeleeOn(c, a, 6.0f);
                 bool const hit = (m && (m->GetVictim() == a || m->GetTarget() == a->GetGUID())) || AttackersOf(c, a) >= 1;
-                if (!hit || !(Hp(a) < 70.0f || (IsHealerP(a) && m)))
+                if (!hit || !(Hp(a) < Pm(c, PRM_SHADOW_ALLYSHIELD_HP) || (IsHealerP(a) && m)))
                     continue;
                 if (!best || Hp(a) < Hp(best))
                     best = a;
