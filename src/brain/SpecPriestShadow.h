@@ -39,7 +39,7 @@ namespace BrainImpl
     {
         SF_STAND = 1, SF_NOWASTE = 2, SF_SHIELD = 4, SF_DISP = 8, SF_BAIT = 16, SF_MASSDISPEL = 32,
         SF_GUARD = 64, SF_PEELRUN = 128, SF_KILLCC = 256, SF_CASTMORE = 512,
-        SF_DISPCC = 1024  // SF_DISP also inside a fear / horror / disorient when Dispersion allows it (Astra review 2026-11-28)
+        SF_DISPCC = 1024, SF_ALLYSHIELD = 2048  // SF_DISP also inside a fear / horror / disorient when Dispersion allows it (Astra review 2026-11-28)
     };
 
     inline bool ShadowFv(Ctx& c, uint32 bit) { return (uint32(Pm(c, PRM_SHADOW_FABLE)) & bit) != 0; }
@@ -380,6 +380,26 @@ namespace BrainImpl
         // SF_GUARD (SPRIEST_R2): a teammate under a melee / low gets our PW:Shield (healer first), the melee on our healer
         // Psychic Horror; no offensive dispel while that lasts. (3v3 Aff+SP+RSham vs warrior+UH+HPal: the Resto shaman
         // died at 32 s on average, 12 s from the first hit, the priest shielded her 0 times and dispelled the DK twice.)
+        // SF_ALLYSHIELD (Fable 2026-11-30: 0.0-0.5 PW:Shields per match on a teammate below 50% for 9-18 s): the shield
+        // part of SF_GUARD alone - a teammate under attack below 70% (our healer under a melee at any HP) gets PW:Shield
+        if (ShadowFv(c, SF_ALLYSHIELD) && !ShadowFv(c, SF_GUARD) && mana > 15.0f)
+        {
+            uint32 const sh = Rank(c, P_SHIELD);
+            Player* best = nullptr;
+            for (Player* a : c.allies)
+            {
+                if (!sh || a == bot || !a->IsAlive() || Dist(bot, a) > 40.0f || !Los(bot, a) || a->HasAura(P_WEAKSOUL) || a->HasAura(sh))
+                    continue;
+                Player* m = MeleeOn(c, a, 6.0f);
+                bool const hit = (m && (m->GetVictim() == a || m->GetTarget() == a->GetGUID())) || AttackersOf(c, a) >= 1;
+                if (!hit || !(Hp(a) < 70.0f || (IsHealerP(a) && m)))
+                    continue;
+                if (!best || Hp(a) < Hp(best))
+                    best = a;
+            }
+            if (best && Cast(c, best, P_SHIELD, "pw:shield (teammate under attack)"))
+                return true;
+        }
         bool guardPress = false;
         if (ShadowFv(c, SF_GUARD))
         {

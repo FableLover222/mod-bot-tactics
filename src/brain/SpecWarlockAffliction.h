@@ -1651,8 +1651,8 @@ namespace BrainImpl
     bool AffEnemyDispeller(Ctx& c)
     {
         for (Player* e : c.enemies)
-            if (e->IsAlive() && (e->getClass() == CLASS_PRIEST || e->getClass() == CLASS_PALADIN))
-                return true;
+            if (e->IsAlive() && (e->getClass() == CLASS_PALADIN || (e->getClass() == CLASS_PRIEST && !(uint32(Pm(c, PRM_WARLOCK_UA_FIRST)) & 4))))
+                return true;  // (bit 4: a paladin only - q41+q44: +17 of 55 vs Ret/DK/RSham, -3.8 pts vs the Disc teams)
         return false;
     }
 
