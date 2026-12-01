@@ -942,6 +942,68 @@ namespace
         return true;
     }
 
+    // .btgemall <name> <meta> <red> <yellow> <blue> [prismatic]: every socket of the worn gear gets the guide's gem for the
+    // socket's colour (extra prismatic socket: [prismatic], default the red one). Replaces what is there.
+    bool HandleBtGemAll(ChatHandler* h, std::string name, uint32 meta, uint32 red, uint32 yellow, uint32 blue,
+                        Optional<uint32> prismatic)
+    {
+        Player* p = ObjectAccessor::FindPlayerByName(name);
+        if (!p)
+        {
+            h->SendSysMessage("character not online");
+            return true;
+        }
+        uint32 const eMeta = ItemEnchantId(meta), eRed = ItemEnchantId(red), eYellow = ItemEnchantId(yellow),
+                     eBlue = ItemEnchantId(blue), ePris = ItemEnchantId(prismatic ? *prismatic : red);
+        if (!eMeta || !eRed || !eYellow || !eBlue || !ePris)
+        {
+            h->SendSysMessage("one of the gem ids is not a gem");
+            return true;
+        }
+        uint32 placed = 0;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+        {
+            Item* item = p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item)
+                continue;
+            for (uint8 i = 0; i < MAX_GEM_SOCKETS; ++i)
+            {
+                uint32 const col = item->GetTemplate()->Socket[i].Color;
+                uint32 ench = 0;
+                if (col & kSocketColorMeta)
+                    ench = eMeta;
+                else if (col & kSocketColorRed)
+                    ench = eRed;
+                else if (col & kSocketColorYellow)
+                    ench = eYellow;
+                else if (col & kSocketColorBlue)
+                    ench = eBlue;
+                else if (!col && item->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT))
+                {
+                    // the extra socket is the first colourless index; only one
+                    bool first = true;
+                    for (uint8 k = 0; k < i; ++k)
+                        if (!item->GetTemplate()->Socket[k].Color)
+                            first = false;
+                    if (first)
+                        ench = ePris;
+                }
+                if (!ench)
+                    continue;
+                SetGem(p, item, i, ench);
+                ++placed;
+            }
+        }
+        std::vector<std::string> metaLines;
+        MetaReport(p, metaLines);
+        std::string m;
+        for (std::string const& l : metaLines)
+            m += " " + l;
+        h->SendSysMessage(Acore::StringFormat("{}: {} gems placed.{}", p->GetName(), placed, m));
+        LOG_INFO("module", "[GearGuide] {} gemall {} {} {} {} -> {} placed;{}", p->GetName(), meta, red, yellow, blue, placed, m);
+        return true;
+    }
+
     class SelfEnchantCommands : public CommandScript
     {
     public:
@@ -954,6 +1016,7 @@ namespace
                 {"btenchant", HandleBtEnchant, SEC_ADMINISTRATOR, Console::Yes},
                 {"btgem", HandleBtGem, SEC_ADMINISTRATOR, Console::Yes},
                 {"btglyphs", HandleBtGlyphs, SEC_ADMINISTRATOR, Console::Yes},
+                {"btgemall", HandleBtGemAll, SEC_ADMINISTRATOR, Console::Yes},
             };
             return root;
         }
