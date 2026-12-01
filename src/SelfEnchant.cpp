@@ -9,7 +9,7 @@
  *
  * ROGUE: table driven from four retail guides (refs in E:\WoW\build\refs\rogue): Warcraft Tavern "PvE Assassination Rogue Gems,
  * Enchants & Consumables", Icy Veins "Assassination Rogue Enchants and Consumables", Warcraft Tavern "PVP Mutilate Rogue Guide",
- * Icy Veins "Subtlety Rogue PvP Gear Guide". Every entry is an enchant SPELL id (resolved to the enchant through the spell's
+ * Icy Veins "Subtlety Rogue PvP Gear Guide". Every entry is an enchant SPELL id (PvP order: the owner's PvP Mutilate guide 2026-12-02 = tag OG: Swordguard / Powerful Stats / Hyperspeed / Earthen Leg Armor / Nitro first; Mystic King's Amber yellow, Nightmare Tear blue) (resolved to the enchant through the spell's
  * ENCHANT_ITEM effect); profession-only enchants / extra sockets are used only when the character really has the profession.
  * Other classes: PlayerbotFactory::ApplyEnchantAndGemsNew (the stat-weight picker the companions use), keepExisting = !force.
  *
@@ -62,7 +62,7 @@ namespace
 
     // Profession ids (SkillLine): only used for the "has the profession" test of profession-only choices.
     constexpr uint32 SK_ENCHANTING = 333, SK_LEATHERWORKING = 165, SK_ENGINEERING = 202, SK_BLACKSMITHING = 164,
-                     SK_INSCRIPTION = 773;
+                     SK_INSCRIPTION = 773, SK_TAILORING = 197;
 
     // ------------------------------------------------------------------------------------------------------------------
     // The rogue tables. A choice = an enchant spell (the guide cites the spell or the scroll/item that casts it; the item's
@@ -97,9 +97,9 @@ namespace
              {{61117, SK_INSCRIPTION, 450, "TP,IP"}, {59934, 0, 0, "TP,IP"}, {59771, 0, 0, "TP fallback"}},
              {{59771, 0, 0, "TV,IV"}, {59934, 0, 0, "TV"}}},
             // Back: Major Agility (IP best open choice, TP alternative; TV first choice); PvE alt Greater Speed (TP); PvP alt Shadow Armor (TV, IV).
-            {EQUIPMENT_SLOT_BACK, {{60663, 0, 0, "IP,TP,TV"}, {47898, 0, 0, "TP"}}, {{60663, 0, 0, "TV"}, {44631, 0, 0, "TV,IV"}}},
+            {EQUIPMENT_SLOT_BACK, {{60663, 0, 0, "IP,TP,TV"}, {47898, 0, 0, "TP"}}, {{55777, SK_TAILORING, 400, "OG"}, {60663, 0, 0, "TV"}, {44631, 0, 0, "TV,IV"}}},
             // Chest: Powerful Stats (TP, IP, TV); PvP Exceptional Resilience (IV, TV option).
-            {EQUIPMENT_SLOT_CHEST, {{60692, 0, 0, "TP,IP,TV"}}, {{44588, 0, 0, "IV,TV"}, {60692, 0, 0, "TV"}}},
+            {EQUIPMENT_SLOT_CHEST, {{60692, 0, 0, "TP,IP,TV"}}, {{60692, 0, 0, "OG,TV"}, {44588, 0, 0, "IV,TV"}}},
             // Wrists: Fur Lining - Attack Power (Leatherworking) / Greater Assault (all four guides).
             {EQUIPMENT_SLOT_WRISTS,
              {{57683, SK_LEATHERWORKING, 400, "TP,IP"}, {44575, 0, 0, "TP,IP,TV,IV"}},
@@ -107,13 +107,13 @@ namespace
             // Hands: Hyperspeed Accelerators (Engineering) / Crusher (TP, IP, TV, IV).
             {EQUIPMENT_SLOT_HANDS,
              {{54999, SK_ENGINEERING, 400, "TP,IP"}, {60668, 0, 0, "TP,IP"}},
-             {{60668, 0, 0, "TV,IV"}}},
+             {{54999, SK_ENGINEERING, 400, "OG"}, {60668, 0, 0, "TV,IV"}}},
             // Legs: Icescale Leg Armor (TP, IP, TV), cheaper Nerubian Leg Armor.
-            {EQUIPMENT_SLOT_LEGS, {{60582, 0, 0, "TP,IP"}, {50902, 0, 0, "TP,IP cheap"}}, {{60582, 0, 0, "TV"}, {50902, 0, 0, "cheap"}}},
+            {EQUIPMENT_SLOT_LEGS, {{60582, 0, 0, "TP,IP"}, {50902, 0, 0, "TP,IP cheap"}}, {{62447, 0, 0, "OG"}, {60582, 0, 0, "TV"}, {50902, 0, 0, "cheap"}}},
             // Feet: Nitro Boosts (Engineering) / Greater Assault (TP, TV); PvP Tuskarr's Vitality (TV, IV).
             {EQUIPMENT_SLOT_FEET,
              {{55016, SK_ENGINEERING, 400, "TP,IP"}, {60763, 0, 0, "TP"}, {60623, 0, 0, "IP"}},
-             {{47901, 0, 0, "TV,IV"}, {60763, 0, 0, "TV"}}},
+             {{55016, SK_ENGINEERING, 405, "OG"}, {47901, 0, 0, "TV,IV"}, {60763, 0, 0, "TV"}}},
             // Rings: Enchant Ring - Assault (Enchanting only, all guides).
             {EQUIPMENT_SLOT_FINGER1, {{44645, SK_ENCHANTING, 360, "TP,IP,IV"}}, {{44645, SK_ENCHANTING, 360, "TV,IV"}}},
             {EQUIPMENT_SLOT_FINGER2, {{44645, SK_ENCHANTING, 360, "TP,IP,IV"}}, {{44645, SK_ENCHANTING, 360, "TV,IV"}}},
@@ -153,6 +153,7 @@ namespace
     constexpr uint32 GEM_YELLOW_HIT = 40157, GEM_YELLOW_HIT_RARE = 40053;  // Pristine Ametrine / Monarch Topaz (AP + hit)
     constexpr uint32 GEM_PVP_RIGID = 40125, GEM_PVP_MYSTIC = 40127;        // Rigid (hit) / Mystic (resilience) King's Amber
     constexpr uint32 GEM_BLUE_FIX = 40136;                                 // Balanced Dreadstone (blue/purple, only used to fix a meta requirement)
+    constexpr uint32 GEM_NIGHTMARE = 49110;   // Nightmare Tear (counts as every colour): owner PvP guide 2026-12-02, blue sockets in PvP
 
     // ------------------------------------------------------------------------------------------------------------------
     uint32 ItemEnchantId(uint32 gemItem, uint32* colorOut = nullptr)
@@ -591,11 +592,15 @@ namespace
                 gem = FirstExisting({GEM_RED, GEM_RED_RARE}), why = " [meta gem requirement]";
             else if (sk.color == kSocketColorYellow)
             {
-                if (hitPercent() < hitCap)
-                    gem = pvp ? FirstExisting({GEM_PVP_RIGID}) : FirstExisting({GEM_YELLOW_HIT, GEM_YELLOW_HIT_RARE});
+                if (pvp)
+                    gem = FirstExisting({GEM_PVP_MYSTIC});   // owner PvP guide 2026-12-02: Mystic King's Amber in yellow
+                else if (hitPercent() < hitCap)
+                    gem = FirstExisting({GEM_YELLOW_HIT, GEM_YELLOW_HIT_RARE});
                 else
-                    gem = pvp ? FirstExisting({GEM_PVP_MYSTIC}) : FirstExisting({GEM_RED, GEM_RED_RARE});
+                    gem = FirstExisting({GEM_RED, GEM_RED_RARE});
             }
+            else if (pvp && sk.color == kSocketColorBlue)
+                gem = FirstExisting({GEM_NIGHTMARE, GEM_TEAR});   // owner PvP guide: Nightmare Tear in blue
             else   // red / blue (ignored colour, TP: "socket red gems into blue sockets") / extra prismatic
             {
                 if (!pvp && p->GetUInt32Value(PLAYER_EXPERTISE) < 26)
