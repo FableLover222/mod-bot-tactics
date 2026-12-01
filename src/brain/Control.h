@@ -450,8 +450,28 @@ namespace BrainImpl
                     continue;
                 if ((cs.f & CF_PULL) && (bestVic == bot || !IsMeleeP(bestAtt)))
                     continue;
+                // ctl.horror_disarm (FERAL_REVIEW.md test 2: 27 of 64 Horrors went on the Feral vs Feral / Rogue / Disc, 17 of 25
+                // vs MM / Feral / Disc where the other attacker is a hunter that cannot shoot disarmed): the horror + disarm on
+                // another attacker of the same victim when the chosen one is a shapeshifted druid
+                Player* att = bestAtt;
+                if (cs.first == 64044 && Pm(c, PRM_CTL_HORROR_DISARM) > 0.5f && att->getClass() == CLASS_DRUID &&
+                    (att->GetShapeshiftForm() == FORM_CAT || att->GetShapeshiftForm() == FORM_BEAR ||
+                     att->GetShapeshiftForm() == FORM_DIREBEAR))
+                    for (Player* e : c.enemies)
+                    {
+                        if (e == att || Controlled(e) || InBreakableCc(e) || (IsHealerP(e) && !IsMeleeP(e)))
+                            continue;
+                        if (e->GetVictim() != bestVic && e->GetTarget() != bestVic->GetGUID())
+                            continue;
+                        if (IsMeleeP(e) ? Dist(e, bestVic) > 6.0f : (Dist(e, bestVic) > 40.0f || !Los(e, bestVic)))
+                            continue;
+                        if (e->getClass() == CLASS_DRUID && e->GetShapeshiftForm() != FORM_NONE)
+                            continue;
+                        att = e;
+                        break;
+                    }
                 tlCtlNo = 0;
-                int r = CtlTry(c, bestAtt, cs, kill, canWalk, why);
+                int r = CtlTry(c, att, cs, kill, canWalk, why);
                 if (r)
                     return true;
                 if (Pm(c, PRM_CTL_WHY_LOG) > 0.5f)
