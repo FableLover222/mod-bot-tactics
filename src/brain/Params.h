@@ -460,7 +460,9 @@
     X(RSHAM_POT_MANA,           "rsham.pot_mana",              45,   0, 100)   /* rsham.r5 bit 1: the mana potion below this own mana % */ \
     X(RSHAM_ES_SELF_HP,         "rsham.es_self_hp",            35,   0, 101)   /* rsham.r5 bit 2: Earth Shield on ourselves only below this own HP % with the partner above 70% */ \
     X(DISC_ARENA_POT,           "disc.arena_pot",               0,   0, 1)     /* RSHAM_R5.md (SpecPriestDisc.h DiscRegen): the disc.regen mana potion also in an arena, below disc.arena_pot_mana, own HP above 50%, in combat; needs disc.regen != 0 (any bit) and works only below disc.regen_mana */ \
-    X(DISC_ARENA_POT_MANA,      "disc.arena_pot_mana",         45,   0, 100)   /* disc.arena_pot: below this own mana % */
+    X(DISC_ARENA_POT_MANA,      "disc.arena_pot_mana",         45,   0, 100)   /* disc.arena_pot: below this own mana % */ \
+    X(TEAM_HEALER_REACH,        "team.healer_reach",            0,   0, 3)     /* LSD_REVIEW.md section 2 (Fable 2026-12-01; LSD vs Shadowplay: 20 of 22 timeouts, both ranged DPS at their spawn point all match, the enemy Resto shaman a median 64 yd away - 0 Hex, 0 Fear, 0 Shadowfury, 0 kicks on him in 22 matches). Arena bits, every ranged DPS (RoleRanged.h HealerReachStep): 1 team safe (everybody above team.healer_reach_hp, no melee on us or free within 15 yd, our healer free) and the lone enemy healer is in sight, is not the kill target and stands beyond the reach of our ready healer CC (kit ccHealer, else the interrupt): step to a spot inside that reach that keeps the kill target in range and our healer within 38 yd and in sight (team.leash and "to healer los" allow those 38 yd meanwhile); 2 (Cohesion.h) our healer follows a teammate on that step to 24 yd while nobody is below team.healer_reach_hp */ \
+    X(TEAM_HEALER_REACH_HP,     "team.healer_reach_hp",        70,   0, 101)   /* team.healer_reach: every teammate at or above this HP */
 // clang-format on
 
 namespace BrainImpl

@@ -722,6 +722,131 @@ namespace BrainImpl
             Cast(c, m, k.meleeStrike, why);
     }
 
+    // team.healer_reach bit 1 (LSD_REVIEW.md section 2, Fable 2026-12-01). LSD vs Shadowplay, 22 replays: warlock and
+    // Elemental stood at their spawn point all match, the enemy Resto shaman a median 64 yd away (within 30 yd in 4% of
+    // the samples) - 0 Hex, 0 Fear, 0 Shadowfury and 0 kicks on him, 20 timeouts. Modelled on disc.burn_step
+    // (RoleHealer.h): while the team is safe a ranged DPS walks to a spot inside the reach of its ready healer CC (kit
+    // ccHealer in order, else its interrupt), nearest walk first, that
+    //   - is in sight of that healer (which we must see now: no walk at a healer behind a pillar),
+    //   - keeps our kill target in range and sight (the damage goes on from there),
+    //   - is within 38 yd and in sight of our own healer (heals reach 40 yd; Cohesion.h and "to healer los" give us those
+    //     38 yd while s.reachUntil runs),
+    //   - has no free enemy melee within 10 yd.
+    // The CC itself stays with the spec / team rules (Hex: shaman.team_hex, Fear: warlock.r2 bit 4 / team.kill_window,
+    // kicks: the kick layer). Any ranged spec, both teams. true = a walk order is out.
+    bool HealerReachStep(Ctx& c, Kit const& k, Player* tgt, Player* onMe, bool casting, float farR)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (!(uint32(Pm(c, PRM_TEAM_HEALER_REACH)) & 1u) || !c.bg || !c.bg->isArena() || !tgt || onMe || casting ||
+            s.st == St::Kite || s.st == St::MeleeContact || Rooted(bot) || c.enemies.size() < 2 ||
+            int32(s.reachBlockUntil - c.now) > 0)
+        {
+            s.reachStart = 0;
+            return false;
+        }
+        float const safe = Pm(c, PRM_TEAM_HEALER_REACH_HP);
+        bool ok = true;
+        for (Player* a : c.allies)
+            if (Hp(a) < safe || (a != bot && IsHealerP(a) && Controlled(a)))
+                ok = false;
+        Player* eh = nullptr;
+        uint32 healers = 0;
+        for (Player* e : c.enemies)
+        {
+            if (!e->IsAlive())
+                continue;
+            if (IsMeleeP(e) && !Controlled(e) && Dist(bot, e) < 15.0f)
+                ok = false;
+            if (IsHealerP(e))
+            {
+                eh = e;
+                ++healers;
+            }
+        }
+        if (!ok || healers != 1 || eh == tgt || InBreakableCc(eh) || Controlled(eh) || DamageImmune(eh) || !Los(bot, eh))
+        {
+            s.reachStart = 0;
+            return false;
+        }
+        // the first healer CC that is ready and that the healer's DR / immunities allow; else our interrupt
+        float reach = 0.0f;
+        for (uint32 first : {k.ccHealer[0], k.ccHealer[1], k.ccHealer[2], k.interrupt[0]})
+        {
+            if (!first)
+                continue;
+            uint32 const id = Rank(c, first);
+            SpellInfo const* si = id ? sSpellMgr->GetSpellInfo(id) : nullptr;
+            if (!si || !bot->HasSpell(id) || OnCd(bot, id))
+                continue;
+            if (first != k.interrupt[0] && (eh->IsImmunedToSpell(si, bot) || !BtPvp::DrAllows(eh, id)))
+                continue;
+            reach = si->GetMaxRange(false, bot);
+            break;
+        }
+        if (reach < 8.0f)  // nothing ready (or a melee-range tool: not a walk for a ranged bot)
+        {
+            s.reachStart = 0;
+            return false;
+        }
+        if (Dist(bot, eh) <= reach - 1.0f)
+        {
+            // in reach: hold here (the leash stays wide), the rotation and the CC rules run
+            s.reachUntil = c.now + 4000;
+            s.reachStart = 0;
+            return false;
+        }
+        if (bot->GetDistance2d(eh) > 80.0f)
+        {
+            s.reachStart = 0;
+            return false;
+        }
+        // a walk that does not arrive (the healer backs off, the spot keeps moving): give up for a while
+        if (s.reachStart && c.now - s.reachStart > 7000)
+        {
+            s.reachStart = 0;
+            s.reachBlockUntil = c.now + 8000;
+            return false;
+        }
+        Player* h = c.healer && c.healer != bot ? c.healer : nullptr;
+        float const ring = std::max(reach - 4.0f, 6.0f);
+        float const base = std::atan2(bot->GetPositionY() - eh->GetPositionY(), bot->GetPositionX() - eh->GetPositionX());
+        float bx = 0.0f, by = 0.0f, bz = 0.0f, bestWalk = 60.0f;
+        for (float off : {0.0f, 0.3f, -0.3f, 0.6f, -0.6f, 0.9f, -0.9f, 1.2f, -1.2f, 1.5f, -1.5f})
+        {
+            float px = eh->GetPositionX() + ring * std::cos(base + off);
+            float py = eh->GetPositionY() + ring * std::sin(base + off);
+            float pz = bot->GetPositionZ();
+            float const walk = bot->GetDistance2d(px, py);
+            if (walk >= bestWalk || !PointOk(bot, px, py, pz) || !LosFromPoint(eh, px, py, pz))
+                continue;
+            if (tgt->GetDistance2d(px, py) > farR - 1.0f || !LosFromPoint(tgt, px, py, pz))
+                continue;
+            if (h && (h->GetDistance2d(px, py) > 38.0f || !LosFromPoint(h, px, py, pz)))
+                continue;
+            bool clear = true;
+            for (Player* e : c.enemies)
+                if (e->IsAlive() && IsMeleeP(e) && !Controlled(e) && e->GetDistance2d(px, py) < 10.0f)
+                    clear = false;
+            if (!clear)
+                continue;
+            bestWalk = walk;
+            bx = px;
+            by = py;
+            bz = pz;
+        }
+        if (bestWalk >= 60.0f)
+        {
+            s.reachStart = 0;
+            return false;
+        }
+        if (!s.reachStart)
+            s.reachStart = c.now | 1;
+        s.reachUntil = c.now + 4000;
+        MoveTo(c, bx, by, bz, "step to healer reach");
+        return true;
+    }
+
     void RangedTick(Ctx& c, RangedSpec const& sp)
     {
         Kit const& k = *sp.kit;
@@ -1418,7 +1543,11 @@ namespace BrainImpl
                 return;
             }
         }
-        if (c.healer && c.healer != bot && (Dist(bot, c.healer) > 35.0f || !Los(bot, c.healer)) && !onMe)
+        // team.healer_reach bit 1: step into reach of the free enemy healer (above)
+        if (HealerReachStep(c, k, tgt, onMe, casting, farR))
+            return;
+        if (c.healer && c.healer != bot &&
+            (Dist(bot, c.healer) > (int32(s.reachUntil - c.now) > 0 ? 39.0f : 35.0f) || !Los(bot, c.healer)) && !onMe)
         {
             MoveTo(c, c.healer->GetPositionX(), c.healer->GetPositionY(), c.healer->GetPositionZ(), "to healer los");
             return;

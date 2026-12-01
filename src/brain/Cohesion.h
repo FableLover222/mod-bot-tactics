@@ -62,6 +62,18 @@ namespace BrainImpl
             farYd = Pm(c, PRM_TEAM_HEALER_YD);
             stop = std::min(28.0f, farYd - 6.0f);
             noLosFrom = 18.0f;
+            // team.healer_reach bit 2: nobody hurt and a teammate steps into reach of the enemy healer (it stays within
+            // 38 yd of us) - follow to 24 yd so the next heal and our own short tools are in reach
+            if ((uint32(Pm(c, PRM_TEAM_HEALER_REACH)) & 2u) && worst && worstHp >= Pm(c, PRM_TEAM_HEALER_REACH_HP) &&
+                Hp(bot) >= Pm(c, PRM_TEAM_HEALER_REACH_HP))
+                for (Player* a : c.allies)
+                    if (a != bot && !IsHealerP(a) && int32(StateOf(a).reachUntil - c.now) > 0)
+                    {
+                        goal = a;
+                        farYd = 30.0f;
+                        stop = 24.0f;
+                        break;
+                    }
             // a melee player on us: the role layer's kite wins
             for (Unit* at : bot->getAttackers())
                 if (at->GetTypeId() == TYPEID_PLAYER && Dist(bot, at) < 8.0f)
@@ -89,6 +101,13 @@ namespace BrainImpl
             if (!h)
             {
                 s.cohHealerCcSince = 0;
+                s.cohWalk = false;
+                return false;
+            }
+            // team.healer_reach: on the step into reach of the enemy healer the leash is 38 yd + sight (HealerReachStep
+            // picks its spot inside that; the flag lapses 4 s after the rule stops holding)
+            if (int32(s.reachUntil - c.now) > 0 && Dist(bot, h) < 40.0f && bot->IsWithinLOSInMap(h))
+            {
                 s.cohWalk = false;
                 return false;
             }

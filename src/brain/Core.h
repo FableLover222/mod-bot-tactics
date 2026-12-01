@@ -234,6 +234,10 @@ namespace BrainImpl
         uint32 cohHealerCcSince = 0;   // our healer has been in hard CC since (0 = free)
         uint32 cohAccum = 0;           // old-AI path: ms since the last check
         uint32 cohInst = 0;            // arena instance the fields above belong to
+        // team.healer_reach (RoleRanged.h HealerReachStep)
+        uint32 reachUntil = 0;         // walking into / standing in reach of the enemy healer until (leash widened to 38 yd)
+        uint32 reachStart = 0;         // the current walk began (0 = not walking)
+        uint32 reachBlockUntil = 0;    // a walk that did not arrive within 7 s: no new one before
         uint32 lastAntiFearMs = 0;
         uint32 lastPotionTryMs = 0;
         uint32 lastBreakMs = 0;      // Disc R3: last PvP trinket / Every Man for Himself use
