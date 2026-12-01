@@ -326,13 +326,18 @@ namespace BrainImpl
             if (Controlled(e) || Dist(bot, e) > 36.0f || !Los(bot, e))
                 continue;
             uint8 const cl = e->getClass();
+            // rsham.r6 bit 8 (FERAL_REVIEW.md, Fable 2026-12-01: vs Feral/Rogue/Disc a Feral lands 4.3 Cyclones per
+            // match, almost all instant off Predator's Swiftness, 1.52 more eaten by 2.28 Groundings; the kill lands
+            // in a Cyclone on our healer in 33 of 58 first deaths): a Feral within 30 yd counts too, whoever it targets
+            bool const feral = cl == CLASS_DRUID && IsMeleeP(e) && RSham6(c, 8) && Dist(bot, e) <= 30.0f;
             bool const spellCc = cl == CLASS_PRIEST || cl == CLASS_WARLOCK || cl == CLASS_MAGE || cl == CLASS_PALADIN ||
-                                 cl == CLASS_SHAMAN || (cl == CLASS_DRUID && !IsMeleeP(e)) || cl == CLASS_DEATH_KNIGHT;
+                                 cl == CLASS_SHAMAN || (cl == CLASS_DRUID && !IsMeleeP(e)) || cl == CLASS_DEATH_KNIGHT ||
+                                 feral;
             if (!spellCc)
                 continue;
             Unit* t = ObjectAccessor::GetUnit(*e, e->GetTarget());
             Player* tp = t ? t->ToPlayer() : nullptr;
-            if (!tp || tp->IsHostileTo(bot) || Dist(bot, tp) > 20.0f)
+            if (!feral && (!tp || tp->IsHostileTo(bot) || Dist(bot, tp) > 20.0f))
                 continue;
             if (Cast(c, bot, E_GROUNDING, "grounding totem (kept up)"))
             {
