@@ -375,8 +375,12 @@ namespace
         if (cur == item)
             return true;
         uint16 dest = 0;
-        if (bot->CanEquipItem(slot, dest, item, true) != EQUIP_ERR_OK)
+        if (InventoryResult r = bot->CanEquipItem(slot, dest, item, true); r != EQUIP_ERR_OK)
+        {
+            LOG_INFO("module", "[PvpMirror] {}: cannot equip {} in {} (InventoryResult {}{})", bot->GetName(),
+                     item->GetTemplate()->Name1, kSlotNames[slot], uint32(r), bot->IsInCombat() ? ", in combat" : "");
             return false;
+        }
         bot->SwapItem(item->GetPos(), dest);
         return bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == item;
     }
@@ -480,6 +484,8 @@ namespace
                 uint32 const want = s.pve[slot];
                 if (!want || (!cur && want == kEmpty))
                     continue;
+                if (cur && Low(cur) == want)
+                    continue;   // the same piece in both sets (setgear)
                 if (want == kEmpty)
                 {
                     if (UnequipToBag(bot, slot))
@@ -851,8 +857,8 @@ namespace
                         SaveSlot(botLow, s, sl);
                     }
                 }
-                if (mirror && s.pve[sl])
-                    need = true;   // a mirror piece is worn outside PvP
+                if (mirror && s.pve[sl] && s.pve[sl] != Low(cur))
+                    need = true;   // a mirror piece is worn outside PvP (not one the GM set for both modes)
             }
             else
             {
@@ -1071,7 +1077,7 @@ namespace
     // .bt pvpmirror setpvp <bot> <slot name | 0-18> <itemId>: puts that item (adopted from the bags, else created) into the
     // bot's PvP set slot and wears it when the bot is in PvP mode (owner 2026-12-02: hand-picked BiS sets; the whisper
     // "e <item>" still runs the bot's own score and refused). No item level cap: the GM picks the item.
-    bool HandleSetPvp(ChatHandler* h, std::string name, std::string slotArg, uint32 itemId)
+    bool SetGear(ChatHandler* h, std::string const& name, std::string const& slotArg, uint32 itemId, bool both)
     {
         Player* bot = ObjectAccessor::FindPlayerByName(name);
         ItemTemplate const* p = sObjectMgr->GetItemTemplate(itemId);
@@ -1110,12 +1116,38 @@ namespace
             h->SendSysMessage(mailed ? "bags full: item mailed, not set" : "item could not be created");
             return true;
         }
-        SetOverlay(bot, s, slot, it, itemId, "gm setpvp");
+        SetOverlay(bot, s, slot, it, itemId, both ? "gm setgear" : "gm setpvp");
+        if (both)
+        {
+            // the same piece is the PvE set's too: worn in both modes (the PvE piece it replaces stays in the bags)
+            s.pve[slot] = Low(it);
+            SaveSlot(bot->GetGUID().GetCounter(), s, slot);
+            if (PvpLoadout::Current(bot) != PvpLoadout::Mode::PvP)
+            {
+                if (slot == EQUIPMENT_SLOT_MAINHAND)
+                    ClearOffhandForTwoHand(bot, it);
+                Equip(bot, it, slot);
+            }
+        }
         Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
-        h->SendSysMessage(Acore::StringFormat("{}: {} = {} in the PvP set ({}; mode {})", bot->GetName(), kSlotNames[slot],
-                                              ItemName(itemId), worn == it ? "worn" : "not worn yet",
+        h->SendSysMessage(Acore::StringFormat("{}: {} = {} in the {} ({}; mode {})", bot->GetName(), kSlotNames[slot],
+                                              ItemName(itemId), both ? "PvP and PvE sets" : "PvP set",
+                                              worn == it ? "worn" : "not worn yet",
                                               PvpLoadout::ModeName(PvpLoadout::Current(bot))));
+        LOG_INFO("module", "[PvpMirror] {} {} {} = {} ({})", bot->GetName(), both ? "setgear" : "setpvp", kSlotNames[slot],
+                 ItemName(itemId), worn == it ? "worn" : "not worn yet");
         return true;
+    }
+
+    bool HandleSetPvp(ChatHandler* h, std::string name, std::string slotArg, uint32 itemId)
+    {
+        return SetGear(h, name, slotArg, itemId, false);
+    }
+
+    // .bt pvpmirror setgear <bot> <slot> <itemId>: like setpvp, and the piece is also the PvE set's (worn in both modes)
+    bool HandleSetGear(ChatHandler* h, std::string name, std::string slotArg, uint32 itemId)
+    {
+        return SetGear(h, name, slotArg, itemId, true);
     }
 
     bool HandleSwap(ChatHandler* h, std::string name, std::string mode)
@@ -1172,6 +1204,7 @@ ChatCommandTable BotTacticsPvpMirrorTable()
         {"test", HandleTest, SEC_ADMINISTRATOR, Console::Yes},
         {"give", HandleGive, SEC_ADMINISTRATOR, Console::Yes},
         {"setpvp", HandleSetPvp, SEC_ADMINISTRATOR, Console::Yes},
+        {"setgear", HandleSetGear, SEC_ADMINISTRATOR, Console::Yes},
         {"swap", HandleSwap, SEC_ADMINISTRATOR, Console::Yes},
         {"reset", HandleReset, SEC_ADMINISTRATOR, Console::Yes},
         {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
