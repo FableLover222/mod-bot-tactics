@@ -19,7 +19,9 @@
  *
  * Switch: BotTactics.CompanionPvpMirror.Enable (0). Keys: MinItemLevel (130), MaxItemLevel (213), SweepMs (3000),
  * MaxPerSweep (6), MailWhenFull (1), Log (1). Whisper: `pvpgear sync | status`.
- * GM: .bt pvpmirror test <owner> <bot> | give <name> <itemId> | swap <bot> pvp|pve | reset <bot> | status [bot]
+ * GM: .bt pvpmirror test <owner> <bot> | give <name> <itemId> | setpvp <bot> <slot> <itemId> | swap <bot> pvp|pve |
+ *     reset <bot> | status [bot]. Companions of a race without a CC-break racial always get the medallion in the
+ *     PvP set (EnsureMedallion).
  * Log: "[PvpMirror] <bot> got <item> (mirrors <owner item>)", "[PvpMirror] <bot> set swap PvE->PvP".
  */
 #include "BotTactics.h"
@@ -747,6 +749,74 @@ namespace
         return given;
     }
 
+    // Puts `it` into PvP overlay slot `slot` as a mirror piece (persisted, so it stays locked against the auto-equip logic and
+    // the set swap wears it after a restart) and wears it at once when the bot is in PvP mode.
+    void SetOverlay(Player* bot, BotSet& s, uint8 slot, Item* it, uint32 entry, char const* why)
+    {
+        uint32 const botLow = bot->GetGUID().GetCounter();
+        s.mirrored.insert(Low(it));
+        CharacterDatabase.Execute("REPLACE INTO bt_pvpmirror (bot, owner_entry, bot_entry, item_guid, at) VALUES ({}, {}, {}, {}, NOW())",
+                                  botLow, 4000000000u + uint32(slot) * 1000000u + entry, entry, Low(it));
+        s.pvp[slot] = Low(it);
+        SaveSlot(botLow, s, slot);
+        if (PvpLoadout::Current(bot) == PvpLoadout::Mode::PvP)
+            ApplySet(bot, s, PvpLoadout::Mode::PvP, why);
+    }
+
+    // Owner 2026-12-02 (Nature, night elf, and Mia, draenei, fought arenas without any CC break: the mirror copies the
+    // owner's trinkets and Red, a human, has none): a companion whose race has no CC-break racial (Every Man for Himself =
+    // human, Will of the Forsaken = undead) always carries the best medallion of its faction (item level <= MaxItemLevel)
+    // in its PvP set. A lower medallion in the set is replaced; otherwise it takes the first trinket slot and the piece
+    // there moves to the second slot when that one is empty or lower. Retail 3.3.5: the PvP medallion and EMFH / WotF
+    // are the CC breaks (warcraft.wiki.gg Medallion_of_the_Alliance, Every_Man_for_Himself).
+    void EnsureMedallion(Player* bot, BotSet& s)
+    {
+        uint8 const race = bot->getRace();
+        if (race == RACE_HUMAN || race == RACE_UNDEAD_PLAYER || !HasOverlay(s) || bot->GetLevel() < 70)
+            return;
+        uint32 best = 0, bestIlvl = 0;
+        for (uint32 e : MedallionPool())
+            if (ItemTemplate const* p = sObjectMgr->GetItemTemplate(e))
+                if (Usable(bot, p) && p->ItemLevel <= g_cfg.maxIlvl && p->ItemLevel > bestIlvl)
+                {
+                    best = e;
+                    bestIlvl = p->ItemLevel;
+                }
+        if (!best)
+            return;
+        uint8 const t1 = EQUIPMENT_SLOT_TRINKET1, t2 = EQUIPMENT_SLOT_TRINKET2;
+        uint8 target = EQUIPMENT_SLOT_END;
+        for (uint8 sl : {t1, t2})
+            if (Item* o = ByGuid(bot, s.pvp[sl]))
+                if (IsMedallion(o->GetTemplate()))
+                {
+                    if (o->GetTemplate()->ItemLevel >= bestIlvl)
+                        return;   // already in the set
+                    target = sl;
+                }
+        Item* it = bot->GetItemByEntry(best);
+        if (it && it->IsEquipped() && it->GetSlot() != t1 && it->GetSlot() != t2)
+            it = nullptr;
+        bool mailed = false;
+        if (!it)
+            it = Create(bot, s, best, mailed, "medallion (no CC-break racial)");
+        if (!it)
+            return;
+        if (target == EQUIPMENT_SLOT_END)
+        {
+            target = t1;
+            uint32 const old1 = s.pvp[t1];
+            if (old1 && old1 != kEmpty && Low(it) != old1 && OverlayIlvl(bot, s, t2) < OverlayIlvl(bot, s, t1))
+            {
+                s.pvp[t2] = old1;
+                SaveSlot(bot->GetGUID().GetCounter(), s, t2);
+            }
+        }
+        LOG_INFO("module", "[PvpMirror] {} (race {}) got {} in its PvP set ({})", bot->GetName(), uint32(race), ItemName(best),
+                 kSlotNames[target]);
+        SetOverlay(bot, s, target, it, best, "medallion");
+    }
+
     // Keeps the set and the worn gear consistent with the talent mode (also learns new PvE pieces).
     void Reconcile(Player* bot, BotSet& s)
     {
@@ -828,6 +898,7 @@ namespace
             bool const sync = s.syncRequested;
             std::string rep;
             uint32 given = MirrorBot(bot, ownerEntries(owner), sync ? 200 : g_cfg.maxPerSweep, &rep);
+            EnsureMedallion(bot, s);
             Reconcile(bot, s);
             if (sync)
             {
@@ -997,6 +1068,56 @@ namespace
         return true;
     }
 
+    // .bt pvpmirror setpvp <bot> <slot name | 0-18> <itemId>: puts that item (adopted from the bags, else created) into the
+    // bot's PvP set slot and wears it when the bot is in PvP mode (owner 2026-12-02: hand-picked BiS sets; the whisper
+    // "e <item>" still runs the bot's own score and refused). No item level cap: the GM picks the item.
+    bool HandleSetPvp(ChatHandler* h, std::string name, std::string slotArg, uint32 itemId)
+    {
+        Player* bot = ObjectAccessor::FindPlayerByName(name);
+        ItemTemplate const* p = sObjectMgr->GetItemTemplate(itemId);
+        if (!bot || !p)
+        {
+            h->SendSysMessage("bot / item not found");
+            return true;
+        }
+        uint8 slot = EQUIPMENT_SLOT_END;
+        for (uint8 i = 0; i < kSlots; ++i)
+            if (slotArg == kSlotNames[i] || slotArg == std::to_string(i))
+                slot = i;
+        if (slot >= kSlots)
+        {
+            h->SendSysMessage("slot: head neck shoulders body chest waist legs feet wrists hands finger1 finger2 trinket1 "
+                              "trinket2 back mainhand offhand ranged tabard, or 0-18");
+            return true;
+        }
+        std::lock_guard<std::mutex> l(g_mx);
+        BotSet& s = Load(bot->GetGUID().GetCounter());
+        Item* it = nullptr;
+        // adopt a copy the bot already has: in the bags, or worn in this very slot
+        for (uint8 i = EQUIPMENT_SLOT_START; i < INVENTORY_SLOT_ITEM_END && !it; ++i)
+            if (Item* x = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+                if (x->GetEntry() == itemId && (i >= INVENTORY_SLOT_ITEM_START || i == slot))
+                    it = x;
+        if (!it)
+            if (Item* x = bot->GetItemByEntry(itemId))
+                if (!x->IsEquipped())
+                    it = x;
+        bool mailed = false;
+        if (!it)
+            it = Create(bot, s, itemId, mailed, "gm setpvp");
+        if (!it)
+        {
+            h->SendSysMessage(mailed ? "bags full: item mailed, not set" : "item could not be created");
+            return true;
+        }
+        SetOverlay(bot, s, slot, it, itemId, "gm setpvp");
+        Item* worn = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        h->SendSysMessage(Acore::StringFormat("{}: {} = {} in the PvP set ({}; mode {})", bot->GetName(), kSlotNames[slot],
+                                              ItemName(itemId), worn == it ? "worn" : "not worn yet",
+                                              PvpLoadout::ModeName(PvpLoadout::Current(bot))));
+        return true;
+    }
+
     bool HandleSwap(ChatHandler* h, std::string name, std::string mode)
     {
         Player* bot = ObjectAccessor::FindPlayerByName(name);
@@ -1050,6 +1171,7 @@ ChatCommandTable BotTacticsPvpMirrorTable()
     return {
         {"test", HandleTest, SEC_ADMINISTRATOR, Console::Yes},
         {"give", HandleGive, SEC_ADMINISTRATOR, Console::Yes},
+        {"setpvp", HandleSetPvp, SEC_ADMINISTRATOR, Console::Yes},
         {"swap", HandleSwap, SEC_ADMINISTRATOR, Console::Yes},
         {"reset", HandleReset, SEC_ADMINISTRATOR, Console::Yes},
         {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
