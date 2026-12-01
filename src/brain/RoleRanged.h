@@ -111,7 +111,7 @@ namespace BrainImpl
     // (bench4 live55 baseline: 4.75 Wind Shears per match on a healer's damage casts, 1.5 on heals).
     enum : uint32 { SDR_KICKSAVE = 1 };
     // ele.r1 bits (SpecShamanEle.h)
-    enum : uint32 { ER1_EM = 2, ER1_TSPEEL = 4, ER1_NOHEALFS = 8 };
+    enum : uint32 { ER1_EM = 2, ER1_TSPEEL = 4, ER1_NOHEALFS = 8, ER1_GROUNDDK = 32 };
     inline uint32 ShamDpsR1(Ctx& c)
     {
         if (c.bot->getClass() != CLASS_SHAMAN)

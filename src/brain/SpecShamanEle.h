@@ -88,6 +88,27 @@ namespace BrainImpl
                     (void)caster;
                     return true;
                 }
+        // ele.r1 ER1_GROUNDDK (LSD_REVIEW.md, Fable 2026-12-01: vs Ret/DK/RSham our Disc is gripped at 6 s in 24/24 losses
+        // and dies 25 s later; the Elemental never had Grounding down before the grip, 0/24, while Shadowplay's kept-up
+        // Grounding ate 0.77 grips per match): a Death Knight within 35 yd whose Death Grip we have not seen used ->
+        // Grounding kept up while a teammate is within 20 yd of us (the totem takes one harmful spell aimed at a party
+        // member near it)
+        if (!healer && (ShamDpsR1(c) & ER1_GROUNDDK) && mana >= 20.0f && c.now - sm.groundMs > 16000 &&
+            !TotemNear(c, E_GROUNDING, 20.0f))
+        {
+            bool mateNear = false;
+            for (Player* a : c.allies)
+                if (a != bot && a->IsAlive() && Dist(bot, a) < 20.0f)
+                    mateNear = true;
+            if (mateNear)
+                for (Player* e : c.enemies)
+                    if (e->getClass() == CLASS_DEATH_KNIGHT && e->IsAlive() && !Controlled(e) && Dist(bot, e) <= 35.0f &&
+                        Los(bot, e) && SeenCdLeft(e, D_GRIP) == 0 && Cast(c, bot, E_GROUNDING, "grounding totem (vs grip)"))
+                    {
+                        sm.groundMs = c.now;
+                        return true;
+                    }
+        }
         // Stoneclaw Totem taunts the enemy pets / guardians on us (Mirror Image, Water Elemental, warlock demons): the old
         // shaman's wins vs Frost mage had 2-3 Stoneclaws each (casters25 brain Ele 0-16, 33 image Frostbolts per duel)
         for (Player* e : c.enemies)
