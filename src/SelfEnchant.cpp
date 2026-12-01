@@ -42,6 +42,7 @@
 #include "Playerbots.h"
 
 #include <atomic>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -790,6 +791,157 @@ namespace
         return DoMyEnchant(h, p, SEC_CONSOLE, a, b);
     }
 
+    // ------------------------------------------------------------------------------------------------------------------
+    // GM gear-guide commands (owner 2026-12-02: guide-exact enchants / gems / glyphs for his warlock and the companions;
+    // `.myenchant` only has guide tables for rogues). Console, any online character (player or bot). Slot = a name of
+    // kSlotNames or 0-18. No profession check is bypassed: a profession-only enchant needs the profession.
+    // ------------------------------------------------------------------------------------------------------------------
+    Player* GmTarget(ChatHandler* h, std::string const& name, std::string const& slotArg, uint8& slot, Item*& item)
+    {
+        Player* p = ObjectAccessor::FindPlayerByName(name);
+        if (!p)
+        {
+            h->SendSysMessage("character not online");
+            return nullptr;
+        }
+        static char const* const kArg[EQUIPMENT_SLOT_END] = {"head", "neck", "shoulders", "body", "chest", "waist", "legs",
+                                                             "feet", "wrists", "hands", "finger1", "finger2", "trinket1",
+                                                             "trinket2", "back", "mainhand", "offhand", "ranged", "tabard"};
+        slot = EQUIPMENT_SLOT_END;
+        for (uint8 i = 0; i < EQUIPMENT_SLOT_END; ++i)
+            if (slotArg == kArg[i] || slotArg == std::to_string(i))
+                slot = i;
+        item = slot < EQUIPMENT_SLOT_END ? p->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) : nullptr;
+        if (!item)
+        {
+            h->SendSysMessage("no item worn in that slot");
+            return nullptr;
+        }
+        return p;
+    }
+
+    // .btenchant <name> <slot> <enchant spell id>
+    bool HandleBtEnchant(ChatHandler* h, std::string name, std::string slotArg, uint32 spellId)
+    {
+        uint8 slot;
+        Item* item;
+        Player* p = GmTarget(h, name, slotArg, slot, item);
+        if (!p)
+            return true;
+        Resolved r = Resolve(spellId);
+        SpellItemEnchantmentEntry const* e = r.enchant ? sSpellItemEnchantmentStore.LookupEntry(r.enchant) : nullptr;
+        std::string res;
+        if (!e || !r.spell)
+            res = "not an enchant spell";
+        else if (e->requiredSkill && (!p->HasSkill(e->requiredSkill) || p->GetSkillValue(e->requiredSkill) < e->requiredSkillValue))
+            res = Acore::StringFormat("needs skill {} {}", e->requiredSkill, e->requiredSkillValue);
+        else if (!r.prismatic && !item->IsFitToSpellRequirements(r.spell))
+            res = "does not fit that item";
+        else
+        {
+            SetPerm(p, item, r.prismatic ? PRISMATIC_ENCHANTMENT_SLOT : PERM_ENCHANTMENT_SLOT, r.enchant);
+            res = "ok " + EnchText(r.enchant);
+        }
+        h->SendSysMessage(Acore::StringFormat("{} {} ({}): {}", p->GetName(), kSlotNames[slot], item->GetTemplate()->Name1, res));
+        LOG_INFO("module", "[GearGuide] {} enchant {} {} -> {}", p->GetName(), kSlotNames[slot], spellId, res);
+        return true;
+    }
+
+    // .btgem <name> <slot> <socket 1-4> <gem item id>   (socket 4 = the extra prismatic socket, e.g. belt buckle)
+    bool HandleBtGem(ChatHandler* h, std::string name, std::string slotArg, uint32 socket, uint32 gemItem)
+    {
+        uint8 slot;
+        Item* item;
+        Player* p = GmTarget(h, name, slotArg, slot, item);
+        if (!p)
+            return true;
+        uint32 color = 0;
+        uint32 const ench = ItemEnchantId(gemItem, &color);
+        std::string res;
+        uint8 idx = 0;
+        if (!ench)
+            res = "not a gem";
+        else if (socket < 1 || socket > MAX_GEM_SOCKETS + 1)
+            res = "socket must be 1-4";
+        else
+        {
+            idx = uint8(socket - 1);
+            if (idx == MAX_GEM_SOCKETS)   // the extra socket: first colourless index
+            {
+                idx = 0;
+                while (idx < MAX_GEM_SOCKETS && item->GetTemplate()->Socket[idx].Color)
+                    ++idx;
+            }
+            bool const real = idx < MAX_GEM_SOCKETS && item->GetTemplate()->Socket[idx].Color;
+            bool const extra = idx < MAX_GEM_SOCKETS && !real && item->GetEnchantmentId(PRISMATIC_ENCHANTMENT_SLOT);
+            if (!real && !extra)
+                res = "no such socket on that item";
+            else
+            {
+                SetGem(p, item, idx, ench);
+                res = Acore::StringFormat("ok {} in socket {} ({})", GemName(ench), idx + 1,
+                                          real ? ColorName(item->GetTemplate()->Socket[idx].Color) : "prismatic");
+            }
+        }
+        h->SendSysMessage(Acore::StringFormat("{} {} ({}): {}", p->GetName(), kSlotNames[slot], item->GetTemplate()->Name1, res));
+        LOG_INFO("module", "[GearGuide] {} gem {} s{} {} -> {}", p->GetName(), kSlotNames[slot], socket, gemItem, res);
+        return true;
+    }
+
+    // .btglyphs <name> <glyph item id> x1..6 : each glyph goes into the first free matching (major / minor) slot; the
+    // current glyphs of the character are replaced (same steps as the playerbots "glyph equip" whisper).
+    bool HandleBtGlyphs(ChatHandler* h, std::string name, Acore::ChatCommands::Tail rest)
+    {
+        std::vector<uint32> ids;
+        {
+            std::istringstream iss{std::string(rest)};
+            for (uint32 id; iss >> id;)
+                ids.push_back(id);
+        }
+        Player* p = ObjectAccessor::FindPlayerByName(name);
+        if (!p)
+        {
+            h->SendSysMessage("character not online");
+            return true;
+        }
+        bool used[MAX_GLYPH_SLOT_INDEX] = {};
+        std::string res;
+        for (uint32 itemId : ids)
+        {
+            ItemTemplate const* t = sObjectMgr->GetItemTemplate(itemId);
+            GlyphPropertiesEntry const* gp = nullptr;
+            if (t)
+                for (uint8 k = 0; k < MAX_ITEM_PROTO_SPELLS && !gp; ++k)
+                    if (SpellInfo const* si = sSpellMgr->GetSpellInfo(t->Spells[k].SpellId))
+                        for (uint8 j = 0; j < MAX_SPELL_EFFECTS && !gp; ++j)
+                            if (si->Effects[j].Effect == SPELL_EFFECT_APPLY_GLYPH)
+                                gp = sGlyphPropertiesStore.LookupEntry(si->Effects[j].MiscValue);
+            if (!gp)
+            {
+                res += Acore::StringFormat(" {}: not a glyph;", itemId);
+                continue;
+            }
+            bool placed = false;
+            for (uint8 i = 0; i < MAX_GLYPH_SLOT_INDEX && !placed; ++i)
+            {
+                GlyphSlotEntry const* gs = sGlyphSlotStore.LookupEntry(p->GetGlyphSlot(i));
+                if (used[i] || !gs || gs->TypeFlags != gp->TypeFlags)
+                    continue;
+                if (uint32 cur = p->GetGlyph(i))
+                    if (GlyphPropertiesEntry const* old = sGlyphPropertiesStore.LookupEntry(cur))
+                        p->RemoveAurasDueToSpell(old->SpellId);
+                p->CastSpell(p, gp->SpellId, true);
+                p->SetGlyph(i, gp->Id, true);
+                used[i] = placed = true;
+            }
+            res += Acore::StringFormat(" {} {};", t->Name1, placed ? "ok" : "no free slot");
+        }
+        p->SendTalentsInfoData(false);
+        h->SendSysMessage(p->GetName() + ":" + res);
+        LOG_INFO("module", "[GearGuide] {} glyphs:{}", p->GetName(), res);
+        return true;
+    }
+
     class SelfEnchantCommands : public CommandScript
     {
     public:
@@ -799,6 +951,9 @@ namespace
             static ChatCommandTable root = {
                 {"myenchant", HandleMyEnchant, SEC_PLAYER, Console::No},
                 {"myenchantas", HandleMyEnchantAs, SEC_ADMINISTRATOR, Console::Yes},
+                {"btenchant", HandleBtEnchant, SEC_ADMINISTRATOR, Console::Yes},
+                {"btgem", HandleBtGem, SEC_ADMINISTRATOR, Console::Yes},
+                {"btglyphs", HandleBtGlyphs, SEC_ADMINISTRATOR, Console::Yes},
             };
             return root;
         }
