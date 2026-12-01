@@ -9,7 +9,8 @@
  *
  * Memory: table bt_invitegear (guid, ilvl) in the characters DB. A recorded bot is not touched again unless its
  * current average item level fell below BotTactics.InviteGear.Redo (195); it then gets its recorded target again
- * (no re-roll). A target below the lowest current band (recorded in an older phase) is rolled again. Only bots below the target are changed (never a downgrade). Out of combat, alive, world thread,
+ * (no re-roll). A target below the lowest current band (recorded in an older phase) is rolled again.
+ * Only bots below the target are changed (never a downgrade). Out of combat, alive, world thread,
  * one bot per sweep tick (every 5 s).
  *
  * GM test: .bt invitegear test <botname> [ilvl]   (same code path, no group / map checks)
