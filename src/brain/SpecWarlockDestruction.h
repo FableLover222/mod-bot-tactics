@@ -103,6 +103,24 @@ namespace BrainImpl
             LockManaPotion(c);  // off-GCD
         if (mana < 25.0f && Hp(c.bot) > 45.0f && !onMe && Cast(c, c.bot, L_LIFETAP, "life tap (low mana)"))
             return true;
+        // warlock.sfury_go (LSD_PREP.md, Fable 2026-12-01: Shadowfury was only ever a defensive stun, the burst comp had no
+        // go): the kill target low or its healer locked -> Shadowfury on it; the stun window below then casts into it.
+        // Not onto one of our breakable CCs (Fear / Hex / Seduction within its 8 yd).
+        if (float const goHp = Pm(c, PRM_WARLOCK_SFURY_GO); goHp > 0.0f && tgt && !onMe && !Casting(c.bot) &&
+            !Controlled(tgt) && !InBreakableCc(tgt) && !DamageImmune(tgt) && Dist(c.bot, tgt) <= 30.0f &&
+            Los(c.bot, tgt) && BtPvp::DrAllows(tgt, Rank(c, L_SFURY)))
+        {
+            bool healerFree = false, ccNear = false;
+            for (Player* e : c.enemies)
+            {
+                if (e != tgt && IsHealerP(e) && e->IsAlive() && !Controlled(e) && Dist(e, tgt) <= 40.0f)
+                    healerFree = true;
+                if (e != tgt && InBreakableCc(e) && Dist(e, tgt) <= 9.0f)
+                    ccNear = true;
+            }
+            if (!ccNear && (Hp(tgt) < goHp || !healerFree) && CastAt(c, tgt, L_SFURY, "shadowfury (go)"))
+                return true;
+        }
         // warlock.r1 LR_STUNWIN: the target is stunned (our Shadowfury, a partner's stun) - stand and cast into it: Immolate,
         // Conflagrate, Chaos Bolt / Incinerate when they fit. Before: `18023 shadowfury` -> "move out of dead zone" for the
         // whole 3 s, snared, 2.9 yd won, 0 casts (bench duel_warlock2p_vs_rogue0p_m816_20261118_035609_r8_L4).
