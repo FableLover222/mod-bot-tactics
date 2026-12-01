@@ -9,7 +9,7 @@
  *
  * Memory: table bt_invitegear (guid, ilvl) in the characters DB. A recorded bot is not touched again unless its
  * current average item level fell below BotTactics.InviteGear.Redo (195); it then gets its recorded target again
- * (no re-roll). Only bots below the target are changed (never a downgrade). Out of combat, alive, world thread,
+ * (no re-roll). A target below the lowest current band (recorded in an older phase) is rolled again. Only bots below the target are changed (never a downgrade). Out of combat, alive, world thread,
  * one bot per sweep tick (every 5 s).
  *
  * GM test: .bt invitegear test <botname> [ilvl]   (same code path, no group / map checks)
@@ -81,11 +81,16 @@ namespace
             total += b.second;
         uint32 r = urand(0, total - 1);
         uint32 ilvl = g_cfg.bands.back().first;
-        for (auto const& b : g_cfg.bands)
+        for (size_t i = 0; i < g_cfg.bands.size(); ++i)
         {
+            auto const& b = g_cfg.bands[i];
             if (r < b.second)
             {
+                // owner 2026-12-01 (ICC): a random item level inside the band (up to just below the next band), not
+                // only the band steps
                 ilvl = b.first;
+                if (i + 1 < g_cfg.bands.size() && g_cfg.bands[i + 1].first > b.first)
+                    ilvl = urand(b.first, g_cfg.bands[i + 1].first - 1);
                 break;
             }
             r -= b.second;
@@ -96,7 +101,12 @@ namespace
         return ilvl;
     }
 
-    bool IsRaidMap(uint32 id) { return id == 533 || id == 249 || id == 615 || id == 616 || id == 624 || id == 603 || id == 649; }  // 603 Ulduar (phase 2), 649 Trial of the Crusader (phase 3)
+    // 603 Ulduar (phase 2), 649 Trial of the Crusader (phase 3), 631 Icecrown Citadel + 724 Ruby Sanctum (phase 4)
+    bool IsRaidMap(uint32 id)
+    {
+        return id == 533 || id == 249 || id == 615 || id == 616 || id == 624 || id == 603 || id == 649 || id == 631 ||
+               id == 724;
+    }
 
     bool InGearMap(Player* bot)
     {
@@ -190,6 +200,16 @@ namespace
     {
         uint32 const low = bot->GetGUID().GetCounter();
         auto it = g_done.find(low);
+        // a target recorded in an older phase (below the lowest current band) is rolled again
+        uint32 lowest = 0;
+        for (auto const& b : g_cfg.bands)
+            if (!lowest || b.first < lowest)
+                lowest = b.first;
+        if (it != g_done.end() && it->second < lowest)
+        {
+            g_done.erase(it);
+            it = g_done.end();
+        }
         uint32 const target = it != g_done.end() ? it->second : RollBand();
         Regear(bot, target, it != g_done.end() ? "redo" : "invite", nullptr, nullptr);
         if (it == g_done.end())
