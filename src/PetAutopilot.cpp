@@ -181,9 +181,56 @@ class BotTacticsPetAutopilot : public PlayerScript
 public:
     BotTacticsPetAutopilot() : PlayerScript("BotTacticsPetAutopilot", {PLAYERHOOK_ON_UPDATE}) { }
 
+    // (owner 2026-12-02: "after Fel Domination the resummoned pet sometimes does not belong to me - no pet bar, Soul Link
+    // fails") for real warlocks / hunters: every new pet is logged with how the server sees it, and its action bar is
+    // sent again 0.5 s after it appeared; a pet slot / summon field set without a pet object is logged once
+    struct PetWatch
+    {
+        uint64 lastPet = 0;
+        uint32 resendIn = 0;
+        uint64 orphan = 0;
+    };
+    std::unordered_map<uint32, PetWatch> _watch;
+
+    void WatchPet(Player* p, uint32 step)
+    {
+        PetWatch& w = _watch[p->GetGUID().GetCounter()];
+        Pet* pet = p->GetPet();
+        if (pet && pet->GetGUID().GetRawValue() != w.lastPet)
+        {
+            w.lastPet = pet->GetGUID().GetRawValue();
+            w.resendIn = 500;
+            LOG_INFO("module", "[PetLog] {}: new pet {} (entry {}) | owner ok {} | charm info {} | summon field {}",
+                     p->GetName(), pet->GetName(), pet->GetEntry(), pet->GetOwnerGUID() == p->GetGUID(),
+                     pet->GetCharmInfo() != nullptr, p->GetMinionGUID() == pet->GetGUID());
+        }
+        if (!pet)
+        {
+            w.lastPet = 0;
+            ObjectGuid const slot = p->GetPetGUID(), minion = p->GetMinionGUID();
+            uint64 const odd = slot ? slot.GetRawValue() : minion.GetRawValue();
+            if (odd && odd != w.orphan)
+            {
+                w.orphan = odd;
+                LOG_INFO("module", "[PetLog] {}: pet slot {} / summon field {} set but no pet object", p->GetName(),
+                         slot.ToString(), minion.ToString());
+            }
+        }
+        if (w.resendIn)
+        {
+            w.resendIn = w.resendIn > step ? w.resendIn - step : 0;
+            if (!w.resendIn && pet && pet->IsAlive())
+            {
+                p->PetSpellInitialize();
+                LOG_INFO("module", "[PetLog] {}: pet bar sent for {}", p->GetName(), pet->GetName());
+            }
+        }
+    }
+
     void OnPlayerUpdate(Player* p, uint32 diff) override
     {
-        if (!p || !p->GetSession() || GET_PLAYERBOT_AI(p) || !p->GetPet())
+        if (!p || !p->GetSession() || (p->getClass() != CLASS_WARLOCK && p->getClass() != CLASS_HUNTER) ||
+            GET_PLAYERBOT_AI(p))
             return;
         {
             std::lock_guard<std::mutex> l(g_mx);
@@ -194,8 +241,9 @@ public:
                 return;
             }
             w = TICK_MS;
+            WatchPet(p, TICK_MS);
         }
-        if (On(p))
+        if (p->GetPet() && On(p))
             Tick(p);
     }
 };
