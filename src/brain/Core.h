@@ -27,6 +27,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "PathGenerator.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
@@ -174,6 +175,8 @@ namespace BrainImpl
         float cax = 0, cay = 0;
         uint32 caMs = 0;
         uint32 dropMs = 0;
+        float cz = 0;            // core.reach_up: our height when the climb watch started, when, and the last full path
+        uint32 czMs = 0, climbMs = 0;
         float ux = 0, uy = 0;  // core.arena_unstuck: position anchor and when it was set
         uint32 uMs = 0;
         uint32 callCcDone = 0, callPeelDone = 0;  // Calls.h: the last call this bot answered
@@ -1167,11 +1170,57 @@ namespace BrainImpl
         return true;
     }
 
+    // core.reach_up (owner 2026-12-02, Blade's Edge parena_143952: he stood on the bridge, z 11, and the Feral paced 4 yd
+    // under him at z 3-6 for 40 s - the chase path ended at the nearest point below, never at the ramp; he kited all
+    // three and won): a chase target 3.5+ yd above us within 25 yd across, and no height gained for 2.5 s -> a full
+    // path with a long length limit; if it really reaches the target (the ramp round), follow it as one spline.
+    bool ReachUp(Ctx& c, Unit* t)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (Pm(c, PRM_CORE_REACH_UP) < 0.5f || !t || bot->IsInWater() || bot->GetVehicle() || bot->GetTransport())
+            return false;
+        float const dz = t->GetPositionZ() - bot->GetPositionZ();
+        if (dz < 3.5f || bot->GetExactDist2d(t) > 25.0f)
+        {
+            s.czMs = 0;
+            return false;
+        }
+        if (!s.czMs || bot->GetPositionZ() > s.cz + 1.0f)
+        {
+            s.cz = bot->GetPositionZ();
+            s.czMs = c.now;
+            return false;
+        }
+        if (c.now - s.czMs < 2500 || c.now - s.climbMs < 3000)
+            return false;
+        s.climbMs = c.now;
+        PathGenerator path(bot);
+        path.SetPathLengthLimit(300.0f);
+        if (!path.CalculatePath(t->GetPositionX(), t->GetPositionY(), t->GetPositionZ(), false) ||
+            !(path.GetPathType() & PATHFIND_NORMAL) || path.GetPath().size() < 2)
+        {
+            Act(c, "reach up: no full path");
+            return false;
+        }
+        Movement::PointsArray pts = path.GetPath();
+        MotionMaster* mm = bot->GetMotionMaster();
+        mm->Clear();
+        mm->MoveSplinePath(&pts);
+        s.moving = true;
+        s.moveMs = c.now;
+        s.czMs = 0;
+        Act(c, "reach up: full path to the target above");
+        return true;
+    }
+
     void Chase(Ctx& c, Unit* t, char const* why)
     {
         if (Rooted(c.bot) || Controlled(c.bot) || ForcedMove(c))
             return;
         if (LedgeDrop(c, t))
+            return;
+        if (ReachUp(c, t))
             return;
         MotionMaster* mm = c.bot->GetMotionMaster();
         // a chase that cannot path (pillar / no LOS) leaves us standing: re-issue it after 1.2 s without movement
