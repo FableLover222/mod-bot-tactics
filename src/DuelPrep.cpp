@@ -985,6 +985,17 @@ public:
             if (!p)
                 continue;
             EnsurePetAutocast(p);
+            // (owner 2026-12-02, Yoko vs Cyan, pduel_121438/121520/121603: the Felhunter began the three duels at 40 /
+            // 35 / 0% mana; nothing refilled a pet) every duelist's pet starts the duel with full health and power
+            if (Pet* pet = p->GetPet())
+                if (pet->IsAlive())
+                {
+                    pet->SetFullHealth();
+                    Powers const pt = pet->getPowerType();
+                    pet->SetPower(pt, pet->GetMaxPower(pt));
+                    if (pt != POWER_MANA && pet->GetMaxPower(POWER_MANA))
+                        pet->SetPower(POWER_MANA, pet->GetMaxPower(POWER_MANA));
+                }
             bool had;
             {
                 std::lock_guard<std::mutex> lock(g_mx);
