@@ -7,7 +7,10 @@
  *     or longer. Channels (Penance, Tranquility, Mind Flay ...) count when they heal or control.
  *   - Devour Magic: a harmful magic crowd control (fear, polymorph, stun, silence, root, horror, sleep, charm) on the
  *     owner first, then on a party member in reach.
- * The pet's attack target and everything else stay the owner's. Logged as [PetAuto].
+ *   - (owner: "behave like an independent bot") a heal / crowd control out of reach: the pet runs to the caster and locks
+ *     it in reach; a party member under magic crowd control out of reach: it runs to them; otherwise it attacks the
+ *     owner's target, without one the enemy hitting the owner / the party, else the nearest - never a target in
+ *     breakable crowd control. Logged as [PetAuto].
  */
 
 #include "Chat.h"
@@ -110,38 +113,74 @@ namespace
         return (!channel && sp->GetCastTime() >= 1500) ? 1 : 0;
     }
 
+    // (owner 2026-12-02: "it needs full autopilot - some targets are far away; behave like an independent bot") the pet
+    // is sent like an attack order from the pet bar: it runs there and attacks / casts in reach
+    void Send(Pet* pet, Unit* t)
+    {
+        CharmInfo* ci = pet->GetCharmInfo();
+        if (!ci || !t || pet->GetVictim() == t)
+            return;
+        pet->ClearUnitState(UNIT_STATE_FOLLOW);
+        if (pet->GetVictim())
+            pet->AttackStop();
+        ci->SetIsCommandAttack(true);
+        ci->SetIsAtStay(false);
+        ci->SetIsFollowing(false);
+        ci->SetIsCommandFollow(false);
+        ci->SetIsReturning(false);
+        pet->AI()->AttackStart(t);
+    }
+
+    // a hostile player worth attacking: alive, attackable, not in crowd control that damage would break
+    bool Fair(Player* p, Unit* t)
+    {
+        return t && t->IsAlive() && t->IsInWorld() && t->GetMap() == p->GetMap() && p->IsValidAttackTarget(t) &&
+               !t->HasBreakableByDamageCrowdControlAura();
+    }
+
     void Tick(Player* p)
     {
         Pet* pet = p->GetPet();
         if (!pet || !pet->IsAlive() || pet->GetEntry() != PET_FELHUNTER || !pet->IsInWorld() ||
-            pet->HasUnitState(UNIT_STATE_CONTROLLED) || pet->IsNonMeleeSpellCast(false) ||
-            pet->HasUnitFlag(UNIT_FLAG_SILENCED))
+            pet->HasUnitState(UNIT_STATE_CONTROLLED) || pet->IsNonMeleeSpellCast(false))
             return;
         if (!p->IsInCombat() && !pet->IsInCombat() && !p->InArena() && !p->duel)
             return;
+        bool const silenced = pet->HasUnitFlag(UNIT_FLAG_SILENCED);
 
-        // Spell Lock on the best enemy cast
-        uint32 const lock = HighestKnown(pet, {19244, 19647});
+        std::vector<Player*> enemies;
+        for (auto const& ref : p->GetMap()->GetPlayers())
+            if (Player* e = ref.GetSource())
+                if (e != p && e->IsAlive() && p->IsValidAttackTarget(e) && p->IsWithinDistInMap(e, 60.0f) &&
+                    p->CanSeeOrDetect(e))
+                    enemies.push_back(e);
+
+        // 1) Spell Lock: the best enemy cast anywhere near; in reach -> lock, a heal / crowd control out of reach -> run
+        uint32 const lock = silenced ? 0 : HighestKnown(pet, {19244, 19647});
         if (lock && !pet->HasSpellCooldown(lock))
         {
             Player* best = nullptr;
             int bestScore = 0;
-            for (auto const& ref : p->GetMap()->GetPlayers())
+            bool bestInReach = false;
+            for (Player* e : enemies)
             {
-                Player* e = ref.GetSource();
-                if (!e || e == p || !e->IsAlive() || !p->IsValidAttackTarget(e) || !pet->IsWithinDistInMap(e, 30.0f) ||
-                    !pet->IsWithinLOSInMap(e))
-                    continue;
                 Spell* sp = e->GetCurrentSpell(CURRENT_GENERIC_SPELL);
                 if (!sp)
                     sp = e->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
                 if (!sp)
                     continue;
-                int const sc = LockScore(sp);
+                int sc = LockScore(sp);
+                if (!sc)
+                    continue;
+                bool const inReach = pet->IsWithinDistInMap(e, 30.0f) && pet->IsWithinLOSInMap(e);
+                if (!inReach && sc < 2)
+                    continue;  // only a heal or a crowd control is worth the run
+                sc = sc * 2 + (inReach ? 1 : 0);
                 if (sc > bestScore)
                 {
                     bestScore = sc;
                     best = e;
+                    bestInReach = inReach;
                 }
             }
             if (best)
@@ -150,33 +189,80 @@ namespace
                 if (!sp)
                     sp = best->GetCurrentSpell(CURRENT_CHANNELED_SPELL);
                 std::string const what = sp ? sp->GetSpellInfo()->SpellName[0] : "?";
-                if (PetCast(pet, best, lock))
+                if (bestInReach)
                 {
-                    LOG_INFO("module", "[PetAuto] {}'s felhunter: Spell Lock -> {} ({})", p->GetName(), best->GetName(), what);
+                    if (PetCast(pet, best, lock))
+                    {
+                        LOG_INFO("module", "[PetAuto] {}'s felhunter: Spell Lock -> {} ({})", p->GetName(), best->GetName(),
+                                 what);
+                        return;
+                    }
+                }
+                else
+                {
+                    Send(pet, best);
+                    LOG_INFO("module", "[PetAuto] {}'s felhunter: runs to {} for a Spell Lock ({})", p->GetName(),
+                             best->GetName(), what);
                     return;
                 }
             }
         }
 
-        // Devour Magic: a magic crowd control off the owner, then off a party member
-        uint32 const devour = HighestKnown(pet, {19505, 19731, 19734, 19736, 27276, 27277, 48011});
-        if (!devour || pet->HasSpellCooldown(devour))
-            return;
-        std::vector<Player*> mates{p};
-        if (Group* g = p->GetGroup())
-            for (GroupReference* r = g->GetFirstMember(); r; r = r->next())
-                if (Player* m = r->GetSource())
-                    if (m != p && m->IsInWorld() && m->GetMap() == p->GetMap())
-                        mates.push_back(m);
-        for (Player* m : mates)
+        // 2) Devour Magic: a magic crowd control off the owner, then a party member; out of reach -> run to them
+        uint32 const devour = silenced ? 0 : HighestKnown(pet, {19505, 19731, 19734, 19736, 27276, 27277, 48011});
+        if (devour && !pet->HasSpellCooldown(devour))
         {
-            if (!m->IsAlive() || !pet->IsWithinDistInMap(m, 30.0f) || !pet->IsWithinLOSInMap(m) || !MagicCc(m))
-                continue;
-            if (PetCast(pet, m, devour))
+            std::vector<Player*> mates{p};
+            if (Group* g = p->GetGroup())
+                for (GroupReference* r = g->GetFirstMember(); r; r = r->next())
+                    if (Player* m = r->GetSource())
+                        if (m != p && m->IsInWorld() && m->GetMap() == p->GetMap())
+                            mates.push_back(m);
+            for (Player* m : mates)
             {
-                LOG_INFO("module", "[PetAuto] {}'s felhunter: Devour Magic -> {}", p->GetName(), m->GetName());
+                if (!m->IsAlive() || !p->IsWithinDistInMap(m, 60.0f) || !MagicCc(m))
+                    continue;
+                if (pet->IsWithinDistInMap(m, 30.0f) && pet->IsWithinLOSInMap(m))
+                {
+                    if (PetCast(pet, m, devour))
+                    {
+                        LOG_INFO("module", "[PetAuto] {}'s felhunter: Devour Magic -> {}", p->GetName(), m->GetName());
+                        return;
+                    }
+                    continue;
+                }
+                pet->AttackStop();
+                pet->GetMotionMaster()->Clear();
+                pet->GetMotionMaster()->MoveFollow(m, 2.0f, 0.0f);
+                LOG_INFO("module", "[PetAuto] {}'s felhunter: runs to {} for a Devour Magic", p->GetName(), m->GetName());
                 return;
             }
+        }
+
+        // 3) Attack: the owner's target; without one, the enemy hitting the owner / the party, else the nearest enemy
+        Unit* sel = p->GetSelectedUnit();
+        Player* want = (sel && sel->IsPlayer() && Fair(p, sel)) ? sel->ToPlayer() : nullptr;
+        if (!want)
+        {
+            float bestD = 1e9f;
+            for (Player* e : enemies)
+            {
+                if (!Fair(p, e))
+                    continue;
+                Unit* v = e->GetVictim();
+                bool const onUs = v && (v == p || (v->IsPlayer() && p->IsInSameRaidWith(v->ToPlayer())));
+                float const d = pet->GetDistance(e) - (onUs ? 100.0f : 0.0f);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    want = e;
+                }
+            }
+        }
+        if (want && pet->GetVictim() != want)
+        {
+            Send(pet, want);
+            LOG_INFO("module", "[PetAuto] {}'s felhunter: attacks {}", p->GetName(), want->GetName());
         }
     }
 }
