@@ -41,6 +41,28 @@ namespace BrainImpl
             return false;
         uint8 tab = AiFactory::GetPlayerSpecTab(bot);
         bool oppMelee = opp && IsMeleeP(opp);
+        // team.soulwell, receiver side (owner 2026-12-02, Yoko 2v2 parena_20261202_123151: with a HUMAN warlock nothing
+        // ran the warlock-side rule below, Mia had no healthstone): in the arena preparation a bot without a Fel
+        // Healthstone whose team has a warlock gets the stone that warlock's Soulwell makes (Improved Healthstone
+        // talent 18692 / 18693 -> 36893 / 36894, else 36892)
+        if (prep && bot->getClass() != CLASS_WARLOCK && Pm(c, PRM_TEAM_SOULWELL) > 0.5f &&
+            !bot->HasItemCount(36892, 1) && !bot->HasItemCount(36893, 1) && !bot->HasItemCount(36894, 1))
+            if (Battleground* sbg = bot->GetBattleground())
+                if (sbg->isArena())
+                    if (Group* g = bot->GetGroup())
+                        for (GroupReference* r = g->GetFirstMember(); r; r = r->next())
+                        {
+                            Player* w = r->GetSource();
+                            if (!w || w == bot || w->getClass() != CLASS_WARLOCK || !w->IsInWorld() ||
+                                w->GetBattleground() != sbg || w->GetBgTeamId() != bot->GetBgTeamId())
+                                continue;
+                            uint32 const stone = w->HasTalent(18693, w->GetActiveSpec()) ? 36894u
+                                                 : w->HasTalent(18692, w->GetActiveSpec()) ? 36893u : 36892u;
+                            if (bot->AddItem(stone, 1))
+                                LOG_INFO("module", "[Brain] soulwell: {} took a healthstone from {}'s soulwell", bot->GetName(),
+                                         w->GetName());
+                            break;
+                        }
         switch (bot->getClass())
         {
             case CLASS_MAGE:
