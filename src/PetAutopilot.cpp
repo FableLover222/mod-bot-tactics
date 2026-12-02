@@ -57,8 +57,13 @@ namespace
 
     bool PetCast(Pet* pet, Unit* t, uint32 id)
     {
-        if (pet->CastSpell(t, id, false) != SPELL_CAST_OK)
+        SpellCastResult const r = pet->CastSpell(t, id, false);
+        if (r != SPELL_CAST_OK)
+        {
+            LOG_INFO("module", "[PetAuto] {}: spell {} on {} failed (SpellCastResult {})", pet->GetName(), id, t->GetName(),
+                     uint32(r));
             return false;
+        }
         if (SpellInfo const* si = sSpellMgr->GetSpellInfo(id))
             if (!si->IsCooldownStartedOnEvent())
                 pet->AddSpellCooldown(id, 0, 0);
