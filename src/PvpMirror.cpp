@@ -462,6 +462,17 @@ namespace
                     SaveSlot(botLow, s, slot);
                     continue;
                 }
+                // a set piece this bot can never wear (an off-hand weapon without dual wield: Blue's Swiftblade,
+                // InventoryResult 14 on every pass) leaves the set instead of failing forever
+                if (slot == EQUIPMENT_SLOT_OFFHAND && !bot->CanDualWield() &&
+                    it->GetTemplate()->Class == ITEM_CLASS_WEAPON)
+                {
+                    LOG_INFO("module", "[PvpMirror] {}: {} cannot be dual wielded, off-hand dropped from the set",
+                             bot->GetName(), ItemName(it->GetEntry()));
+                    s.pvp[slot] = 0;
+                    SaveSlot(botLow, s, slot);
+                    continue;
+                }
                 if (cur == it)
                     continue;
                 uint32 const newPve = cur ? (IsMirrorGuid(s, Low(cur)) ? s.pve[slot] : Low(cur)) : kEmpty;
@@ -604,8 +615,11 @@ namespace
             for (Scored const& sc : ranked)
             {
                 ItemTemplate const* p = sObjectMgr->GetItemTemplate(sc.second);
+                // (2026-12-02: Blue, a mage, got Wrathful Gladiator's Swiftblade - an off-hand-only weapon - and every
+                // reconcile pass failed with InventoryResult 14) an off-hand WEAPON needs dual wield too
                 bool ok = p->InventoryType == INVTYPE_SHIELD || p->InventoryType == INVTYPE_HOLDABLE ||
-                          p->InventoryType == INVTYPE_WEAPONOFFHAND || (dw && p->InventoryType == INVTYPE_WEAPON && sc.second != bestMh.second);
+                          (dw && p->InventoryType == INVTYPE_WEAPONOFFHAND) ||
+                          (dw && p->InventoryType == INVTYPE_WEAPON && sc.second != bestMh.second);
                 if (ok && sc.first > 0.f && sc.first > bestOh.first)
                     bestOh = sc;
             }
