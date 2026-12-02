@@ -144,6 +144,16 @@ namespace BrainImpl
     {
         return !c.bot->duel && (uint32(Pm(c, PRM_RSHAM_R6)) & bit) != 0;
     }
+    // rsham.r6 bit 16 (RSHAM_DK_REVIEW.md test 3: 12 of 64 Nature's Swiftness presses went into a Mind Freeze lock, the
+    // Healing Wave came 1.3 s late): Nature's Swiftness only when the Healing Wave can go out now (not silenced, not
+    // school-locked - Player::ProhibitSpellSchool puts a cooldown on every spell of the school)
+    bool RShamNsOk(Ctx& c)
+    {
+        if (!RSham6(c, 16))
+            return true;
+        uint32 const hw = Rank(c, E_HW);
+        return hw && !c.bot->HasUnitFlag(UNIT_FLAG_SILENCED) && !c.bot->HasSpellCooldown(hw);
+    }
     // rsham.r6 bit 1 (design rule 1: with a teammate below 50%, 44% of her globals were not heals - Frost Shock, Cleanse,
     // Earthbind, Grounding; every non-heal rule sits in RShamEmergency ahead of RShamHeal): someone below
     // rsham.heal_first_hp in reach and a heal can go out now -> Core.h Cast refuses the non-heals (g_rshHealFirst)
@@ -532,7 +542,7 @@ namespace BrainImpl
                 }
             }
             uint32 const ns = Rank(c, E_NS);
-            if (pt && ns && !bot->HasAura(E_NS) && Ready(c, ns))
+            if (pt && ns && !bot->HasAura(E_NS) && Ready(c, ns) && RShamNsOk(c))
             {
                 Cast(c, bot, E_TIDALFORCE, "tidal force (panic)", true);
                 Cast(c, bot, E_NS, "nature's swiftness (panic)", true);
@@ -626,7 +636,7 @@ namespace BrainImpl
                 }
         if (lh < Pm(c, PRM_SHAMAN_RESTO_NS_HP))
         {
-            if (!bot->HasAura(E_NS))
+            if (!bot->HasAura(E_NS) && RShamNsOk(c))
                 Cast(c, bot, E_NS, "nature's swiftness", true);
             if (bot->HasAura(E_NS) && Cast(c, low, E_HW, "healing wave (ns)"))
                 return true;

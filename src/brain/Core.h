@@ -2295,8 +2295,20 @@ namespace BrainImpl
             // HPal+Arms: 12/32, the hunter shot the paladin 60% of the priest's last 20 s; v74 brain 28/32)
             // v86: teams without brain melee (hunter + Disc) keep the v74 coach exactly (sticky 20, no class terms)
             bool meleeTeam = !brainMelee.empty();
+            // team.ranged_focus (RSHAM_DK_REVIEW.md, Fable 2026-12-02: Shadowplay vs MM/DK/Disc, the priest's target
+            // flips hunter <-> DK 8.7 times per minute; all 5 wins killed the hunter first, priest on the hunter 71% vs
+            // 45% in the losses): a stronger sticky term, and the DK (Anti-Magic Shell / IBF / self-heals) is not
+            // the kill target while another enemy DPS lives and the DK is above 35%
+            float const rangedFocus = meleeTeam ? 0.0f : Pm(c, PRM_TEAM_RANGED_FOCUS);
             if (e == cur)
-                sc += meleeTeam ? 35.0f : 20.0f;
+                sc += meleeTeam ? 35.0f : (rangedFocus > 0.0f ? rangedFocus : 20.0f);
+            if (rangedFocus > 0.0f && e->getClass() == CLASS_DEATH_KNIGHT && !IsHealerP(e) && Hp(e) > 35.0f)
+                for (Player* o : c.enemies)
+                    if (o != e && !IsHealerP(o) && o->IsAlive())
+                    {
+                        sc -= 20.0f;
+                        break;
+                    }
             if (DamageImmune(e) || PhysImmune(e))
                 sc -= 200.0f;
             // team.lock bit 2: the enemy healer is not our kill target while an enemy DPS lives (unless it is low)
