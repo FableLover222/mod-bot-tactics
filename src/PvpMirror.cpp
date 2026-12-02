@@ -1074,13 +1074,91 @@ namespace
         return true;
     }
 
+    // .bt pvpmirror setgear <bot> <slot> 0 (owner 2026-12-02: Pure's old Disc off-hand stayed in both sets next to a
+    // two-handed staff, InventoryResult 13 on every pass): the slot is emptied in both sets and its overlay row dropped
+    bool ClearSetSlot(ChatHandler* h, Player* bot, std::string const& slotArg)
+    {
+        uint8 slot = EQUIPMENT_SLOT_END;
+        for (uint8 i = 0; i < kSlots; ++i)
+            if (slotArg == kSlotNames[i] || slotArg == std::to_string(i))
+                slot = i;
+        if (slot >= kSlots)
+        {
+            h->SendSysMessage("slot not found");
+            return true;
+        }
+        std::lock_guard<std::mutex> l(g_mx);
+        uint32 const low = bot->GetGUID().GetCounter();
+        BotSet& s = Load(low);
+        s.pvp[slot] = 0;
+        s.pve[slot] = 0;
+        SaveSlot(low, s, slot);
+        CharacterDatabase.Execute("DELETE FROM bt_pvpmirror WHERE bot = {} AND owner_entry >= {} AND owner_entry < {}", low,
+                                  4000000000u + uint32(slot) * 1000000u, 4000000000u + uint32(slot + 1) * 1000000u);
+        LOG_INFO("module", "[PvpMirror] {} setgear {} cleared", bot->GetName(), kSlotNames[slot]);
+        h->SendSysMessage(Acore::StringFormat("{}: {} cleared in both sets", bot->GetName(), kSlotNames[slot]));
+        return true;
+    }
+
+    // .bt pvpmirror delitem <bot> <itemId> (owner 2026-12-02: "delete them from the inventory" - Mia / Pure carried 174-232
+    // trinkets): destroys every copy in the backpack and the bags, never a worn one, and drops it from both sets
+    bool HandleDelItem(ChatHandler* h, std::string name, uint32 itemId)
+    {
+        Player* bot = ObjectAccessor::FindPlayerByName(name);
+        if (!bot || !itemId)
+        {
+            h->SendSysMessage("bot not found");
+            return true;
+        }
+        std::lock_guard<std::mutex> l(g_mx);
+        uint32 const low = bot->GetGUID().GetCounter();
+        BotSet& s = Load(low);
+        std::vector<std::pair<uint8, uint8>> pos;
+        for (uint8 i = INVENTORY_SLOT_ITEM_START; i < INVENTORY_SLOT_ITEM_END; ++i)
+            if (Item* x = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, i))
+                if (x->GetEntry() == itemId)
+                    pos.emplace_back(uint8(INVENTORY_SLOT_BAG_0), i);
+        for (uint8 b = INVENTORY_SLOT_BAG_START; b < INVENTORY_SLOT_BAG_END; ++b)
+            if (Bag* bag = bot->GetBagByPos(b))
+                for (uint32 j = 0; j < bag->GetBagSize(); ++j)
+                    if (Item* x = bag->GetItemByPos(uint8(j)))
+                        if (x->GetEntry() == itemId)
+                            pos.emplace_back(b, uint8(j));
+        uint32 n = 0;
+        for (auto const& bp : pos)
+        {
+            Item* x = bot->GetItemByPos(bp.first, bp.second);
+            if (!x || x->IsEquipped())
+                continue;
+            uint32 const xl = Low(x);
+            for (uint8 k = 0; k < kSlots; ++k)
+                if (s.pvp[k] == xl || s.pve[k] == xl)
+                {
+                    if (s.pvp[k] == xl)
+                        s.pvp[k] = 0;
+                    if (s.pve[k] == xl)
+                        s.pve[k] = 0;
+                    SaveSlot(low, s, k);
+                }
+            s.mirrored.erase(xl);
+            CharacterDatabase.Execute("DELETE FROM bt_pvpmirror WHERE bot = {} AND item_guid = {}", low, xl);
+            bot->DestroyItem(bp.first, bp.second, true);
+            ++n;
+        }
+        LOG_INFO("module", "[PvpMirror] {} delitem {} {}: {} destroyed", bot->GetName(), itemId, ItemName(itemId), n);
+        h->SendSysMessage(Acore::StringFormat("{}: {} x{} destroyed (worn copies kept)", bot->GetName(), ItemName(itemId), n));
+        return true;
+    }
+
     // .bt pvpmirror setpvp <bot> <slot name | 0-18> <itemId>: puts that item (adopted from the bags, else created) into the
     // bot's PvP set slot and wears it when the bot is in PvP mode (owner 2026-12-02: hand-picked BiS sets; the whisper
     // "e <item>" still runs the bot's own score and refused). No item level cap: the GM picks the item.
     bool SetGear(ChatHandler* h, std::string const& name, std::string const& slotArg, uint32 itemId, bool both)
     {
         Player* bot = ObjectAccessor::FindPlayerByName(name);
-        ItemTemplate const* p = sObjectMgr->GetItemTemplate(itemId);
+        ItemTemplate const* p = itemId ? sObjectMgr->GetItemTemplate(itemId) : nullptr;
+        if (bot && !itemId)
+            return ClearSetSlot(h, bot, slotArg);
         if (!bot || !p)
         {
             h->SendSysMessage("bot / item not found");
@@ -1205,6 +1283,7 @@ ChatCommandTable BotTacticsPvpMirrorTable()
         {"give", HandleGive, SEC_ADMINISTRATOR, Console::Yes},
         {"setpvp", HandleSetPvp, SEC_ADMINISTRATOR, Console::Yes},
         {"setgear", HandleSetGear, SEC_ADMINISTRATOR, Console::Yes},
+        {"delitem", HandleDelItem, SEC_ADMINISTRATOR, Console::Yes},
         {"swap", HandleSwap, SEC_ADMINISTRATOR, Console::Yes},
         {"reset", HandleReset, SEC_ADMINISTRATOR, Console::Yes},
         {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
