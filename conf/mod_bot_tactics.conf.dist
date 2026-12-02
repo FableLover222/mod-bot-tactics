@@ -1653,3 +1653,13 @@ BotTactics.RaidGlory.Enable = 1
 
 BotTactics.ArenaBan.Enable = 1
 BotTactics.ArenaBan.Spells = "67890"
+
+#
+#    BotTactics.Dampening.Enable / StartSecs / StepSecs / StepPct / MaxPct (ArenaDampening.cpp, owner 2026-12-02;
+#        not retail 3.3.5): in every arena, from StartSecs after the gates all spell healing received is cut by
+#        StepPct, and by StepPct more every StepSecs, up to MaxPct. Players get a message at each step.
+BotTactics.Dampening.Enable = 1
+BotTactics.Dampening.StartSecs = 180
+BotTactics.Dampening.StepSecs = 60
+BotTactics.Dampening.StepPct = 10
+BotTactics.Dampening.MaxPct = 100

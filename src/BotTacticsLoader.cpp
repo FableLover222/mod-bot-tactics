@@ -10,6 +10,7 @@ void AddSC_bot_tactics_gate_duels();
 void AddSC_bot_tactics_warbands();
 void AddSC_bot_tactics_zonefill();
 void AddSC_bot_tactics_duel_prep();
+void AddSC_bot_tactics_arena_dampening();
 void AddSC_bot_tactics_quest_drop();
 void AddSC_bot_tactics_pvp_telemetry();
 void AddSC_bot_tactics_fight_recorder();
@@ -42,6 +43,7 @@ void Addmod_bot_tacticsScripts()
     AddSC_bot_tactics_warbands();
     AddSC_bot_tactics_zonefill();
     AddSC_bot_tactics_duel_prep();
+    AddSC_bot_tactics_arena_dampening();
     AddSC_bot_tactics_quest_drop();
     AddSC_bot_tactics_pvp_telemetry();
     AddSC_bot_tactics_fight_recorder();
