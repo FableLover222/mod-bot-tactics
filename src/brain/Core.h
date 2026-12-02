@@ -1010,6 +1010,128 @@ namespace BrainImpl
         return true;
     }
 
+    // core.ds_pipe_ban (owner 2026-12-02 10:47, live parena_20261202_104629: Holy paladin + Unholy DK walked to the tip
+    // of their Dalaran start pipe, 6 yd above the floor, and stood there 30 s; the navmesh has no link down, a player
+    // jumps): after the gates open no bot stays in a Dalaran start pipe (above z 12, 44+ yd across from the middle).
+    // At the tip it jumps down toward the middle, deeper inside it walks to the tip first. Every bot, enemies seen or
+    // not. The tip and landing points are playerbots' (BattleGroundTactics.cpp BATTLEGROUND_DS, its teleport fix).
+    bool DalaranPipeBan(Ctx& c)
+    {
+        Player* bot = c.bot;
+        BotState& s = *c.s;
+        if (Pm(c, PRM_CORE_DS_PIPE_BAN) < 0.5f || !c.bg || !c.bg->isArena() || bot->GetMapId() != 617 ||
+            c.bg->GetStatus() != STATUS_IN_PROGRESS || !bot->IsAlive())
+            return false;
+        float const cx = 1291.58f, cy = 790.87f;
+        float const bx = bot->GetPositionX(), by = bot->GetPositionY(), bz = bot->GetPositionZ();
+        if (bz < 12.0f || std::hypot(bx - cx, by - cy) < 44.0f)
+            return false;
+        if ((s.dropMs && c.now - s.dropMs < 2500) || Controlled(bot) || bot->GetVehicle() ||
+            bot->HasUnitState(UNIT_STATE_JUMPING))
+            return false;
+        bool const east = bx > cx;
+        float const tx = east ? 1333.07f : 1250.13f, ty = east ? 817.18f : 764.79f, tz = 13.35f;
+        if (std::hypot(bx - tx, by - ty) > 4.0f)
+        {
+            if (!Casting(bot) && !bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            {
+                MoveTo(c, tx, ty, tz, "out of the start pipe");
+                return true;
+            }
+            return false;
+        }
+        // jump 8 yd toward the middle from the tip, onto the floor
+        float const d = std::hypot(cx - tx, cy - ty);
+        float const lx = tx + (cx - tx) / d * 8.0f, ly = ty + (cy - ty) / d * 8.0f;
+        float lz = bot->GetMap()->GetHeight(bot->GetPhaseMask(), lx, ly, tz, true, 20.0f);
+        if (lz <= INVALID_HEIGHT + 1.0f || lz > tz - 2.0f)
+            lz = 7.1f;
+        if (Casting(bot))
+            bot->InterruptNonMeleeSpells(false);
+        MotionMaster* mm = bot->GetMotionMaster();
+        mm->Clear();
+        mm->MoveJump(lx, ly, lz, 10.0f, 5.0f);
+        s.dropMs = c.now;
+        s.uMs = 0;
+        s.moving = true;
+        s.moveMs = c.now;
+        Act(c, "jump down (start pipe banned)");
+        return true;
+    }
+
+    // core.no_enemy_move (owner 2026-12-02: vs two stealthers both enemy bots stood at their start - Nagrand priest +
+    // mage 12 s, Lordaeron Feral + Disc 15 s, Dalaran DK + paladin - "no more waiting at the beginning"; with no enemy
+    // seen the role code had nothing to approach and stood): an arena after the gates, no enemy visible, nobody of our
+    // own team in stealth (their opener hold stays), we are not stealthed: walk to our side's spot by the middle pillar
+    // (playerbots' arena positions, BattleGroundTactics.cpp: melee / healer / ranged spots per team side) and wait there.
+    bool NoEnemyMove(Ctx& c)
+    {
+        Player* bot = c.bot;
+        if (Pm(c, PRM_CORE_NO_ENEMY_MOVE) < 0.5f || !c.bg || !c.bg->isArena() ||
+            c.bg->GetStatus() != STATUS_IN_PROGRESS || !c.enemies.empty() || !bot->IsAlive() ||
+            bot->HasStealthAura() || bot->HasInvisibilityAura() || Casting(bot) ||
+            bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL))
+            return false;
+        for (Player* a : c.allies)
+            if (a != bot && a->IsAlive() && (a->HasStealthAura() || a->HasInvisibilityAura()))
+                return false;
+        int const pref = IsHealerP(bot) ? 6 : IsMeleeP(bot) ? 3 : 9;
+        Position const* sp = c.bg->GetTeamStartPosition(bot->GetBgTeamId());
+        float const sy = sp ? sp->GetPositionY() : 0.0f;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        auto pick = [&](bool sideA, float const (*a)[3], float const (*b)[3]) {
+            float const (*t)[3] = sideA ? a : b;
+            int const i = pref == 3 ? 0 : pref == 6 ? 1 : 2;
+            x = t[i][0];
+            y = t[i][1];
+            z = t[i][2];
+        };
+        switch (bot->GetMapId())
+        {
+            case 562:  // Blade's Edge
+            {
+                static float const a[3][3] = {{6226.65f, 264.36f, 1.31f}, {6239.89f, 261.11f, 0.89f}, {6235.60f, 258.27f, 0.89f}};
+                static float const b[3][3] = {{6265.72f, 271.92f, 3.65f}, {6239.89f, 261.11f, 0.89f}, {6250.50f, 266.66f, 2.63f}};
+                pick(sy < 240.0f, a, b);
+                break;
+            }
+            case 572:  // Ruins of Lordaeron
+            {
+                static float const a[3][3] = {{1262.14f, 1657.63f, 33.76f}, {1266.85f, 1663.52f, 34.04f}, {1274.07f, 1656.36f, 34.58f}};
+                static float const b[3][3] = {{1261.93f, 1669.27f, 34.25f}, {1266.85f, 1663.52f, 34.04f}, {1266.37f, 1672.40f, 34.21f}};
+                pick(sy < 1600.0f, a, b);
+                break;
+            }
+            case 559:  // Nagrand
+            {
+                static float const a[3][3] = {{4068.85f, 2911.98f, 12.99f}, {4056.99f, 2919.75f, 13.51f}, {4056.27f, 2905.33f, 12.90f}};
+                static float const b[3][3] = {{4043.66f, 2927.93f, 13.17f}, {4056.99f, 2919.75f, 13.51f}, {4054.80f, 2934.28f, 13.72f}};
+                pick(sy < 2870.0f, a, b);
+                break;
+            }
+            case 617:  // Dalaran: the floor by the middle (the start pipes: DalaranPipeBan)
+                x = 1291.58f;
+                y = 790.87f;
+                z = 7.8f;
+                break;
+            case 618:  // Ring of Valor
+                x = 764.65f;
+                y = -283.85f;
+                z = 28.28f;
+                break;
+            default:
+                return false;
+        }
+        // a few yards apart per bot, so a team does not stack on one point
+        float const ang = float(bot->GetGUID().GetCounter() % 8) * float(M_PI) / 4.0f;
+        x += std::cos(ang) * 2.5f;
+        y += std::sin(ang) * 2.5f;
+        if (std::hypot(bot->GetPositionX() - x, bot->GetPositionY() - y) < 4.0f)
+            return false;
+        MoveTo(c, x, y, z, "no enemy seen: to the middle pillar");
+        return true;
+    }
+
     bool LedgeDrop(Ctx& c, Unit* t)
     {
         Player* bot = c.bot;

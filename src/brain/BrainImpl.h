@@ -906,6 +906,10 @@ namespace BrainImpl
         // core.arena_unstuck (Core.h): stuck on a ledge above the team (Dalaran Sewers start) - jump down
         if (ArenaUnstuck(c))
             return true;
+        // core.ds_pipe_ban / core.no_enemy_move (Core.h, owner 2026-12-02): nobody stays in a Dalaran start pipe, and
+        // with no enemy seen nobody waits at the start
+        if (DalaranPipeBan(c) || NoEnemyMove(c))
+            return true;
 
         // team.cc_chain (TeamChain.h): the next CC on an enemy that just broke ours with its trinket
         {
