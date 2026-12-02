@@ -21,6 +21,9 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Group.h"
+#include "ArenaTeam.h"
+#include "ArenaTeamMgr.h"
+#include "CharacterCache.h"
 #include "InstanceSaveMgr.h"
 #include "ScriptMgr.h"
 
@@ -403,6 +406,7 @@ public:
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"pvploadout", HandlePvpLoadout, SEC_GAMEMASTER, Console::Yes},
             {"pvpspec", HandlePvpSpec, SEC_ADMINISTRATOR, Console::Yes},
+            {"arenakick", HandleArenaKick, SEC_ADMINISTRATOR, Console::Yes},
             {"raredrake", rareDrakeTable},
             {"invitegear", inviteGearTable},
             {"cgear", companionGearTable},
@@ -494,6 +498,38 @@ public:
     // .bt pvpspec <bot> <premade name> (owner 2026-12-02, Mia stuck on Elemental): the PvE talent group (0) gets that
     // premade like the whisper "talents spec <name>" ("<tree> pvp" picks the tree's "pve" premade; the PvP twin is
     // rebuilt from it on the next PvP entry), glyphs re-rolled, spec memory stored
+    // .bt arenakick <name> <2|3|5> (owner 2026-12-02 "remove Pure from the previous 3x3 team"): removes the character
+    // (online or offline) from its arena team of that bracket; a captain is refused
+    static bool HandleArenaKick(ChatHandler* handler, std::string name, uint32 type)
+    {
+        ObjectGuid const g = sCharacterCache->GetCharacterGuidByName(name);
+        if (g.IsEmpty() || (type != 2 && type != 3 && type != 5))
+        {
+            handler->SendSysMessage("Usage: .bt arenakick <character> <2|3|5>");
+            return false;
+        }
+        ArenaTeam* team = nullptr;
+        for (auto const& [id, t] : sArenaTeamMgr->GetArenaTeams())
+            if (t && t->GetType() == type && t->IsMember(g))
+                team = t;
+        uint32 const teamId = team ? team->GetId() : 0;
+        if (!team)
+        {
+            handler->PSendSysMessage("{} is in no {}v{} team.", name, type, type);
+            return false;
+        }
+        if (team->GetCaptain() == g)
+        {
+            handler->PSendSysMessage("{} is the captain of <{}>: not removed.", name, team->GetName());
+            return false;
+        }
+        team->DelMember(g, true);
+        LOG_INFO("module", "[BotTactics] arenakick: {} removed from {}v{} team <{}> ({})", name, type, type,
+                 team->GetName(), teamId);
+        handler->PSendSysMessage("{} removed from <{}>.", name, team->GetName());
+        return true;
+    }
+
     static bool HandlePvpSpec(ChatHandler* handler, std::string name, Tail specName)
     {
         Player* bot = ObjectAccessor::FindPlayerByName(name, false);
