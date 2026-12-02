@@ -401,6 +401,7 @@ public:
             {"pvp", HandlePvp, SEC_GAMEMASTER, Console::Yes},
             {"status", HandleStatus, SEC_GAMEMASTER, Console::Yes},
             {"pvploadout", HandlePvpLoadout, SEC_GAMEMASTER, Console::Yes},
+            {"pvpspec", HandlePvpSpec, SEC_ADMINISTRATOR, Console::Yes},
             {"raredrake", rareDrakeTable},
             {"invitegear", inviteGearTable},
             {"cgear", companionGearTable},
@@ -489,6 +490,44 @@ public:
 
     // .bt pvploadout <bot> [status|pvp|pve|auto]: the bot's talent groups; pvp / pve hold that mode for 10 minutes
     // (switched by the next tick, out of combat), auto returns to the normal rules.
+    // .bt pvpspec <bot> <premade name> (owner 2026-12-02, Mia stuck on Elemental): the PvE talent group (0) gets that
+    // premade like the whisper "talents spec <name>" ("<tree> pvp" picks the tree's "pve" premade; the PvP twin is
+    // rebuilt from it on the next PvP entry), glyphs re-rolled, spec memory stored
+    static bool HandlePvpSpec(ChatHandler* handler, std::string name, Tail specName)
+    {
+        Player* bot = ObjectAccessor::FindPlayerByName(name, false);
+        if (!bot)
+        {
+            handler->SendSysMessage("Usage: .bt pvpspec <bot name> <premade name> (bot must be online)");
+            return false;
+        }
+        uint8 const cls = bot->getClass();
+        std::string want(specName);
+        if (want.size() > 3 && want.compare(want.size() - 3, 3, "pvp") == 0)
+            want = want.substr(0, want.size() - 3) + "pve";
+        int specNo = -1;
+        for (int i = 0; i < MAX_SPECNO && !sPlayerbotAIConfig.PremadeSpecName[cls][i].empty(); ++i)
+            if (sPlayerbotAIConfig.PremadeSpecName[cls][i] == want)
+                specNo = i;
+        if (specNo < 0)
+        {
+            handler->PSendSysMessage("{}: premade '{}' not found", bot->GetName(), want);
+            return false;
+        }
+        if (bot->GetActiveSpec() != 0 && PlayerbotFactory::beforeRespecHook)
+            PlayerbotFactory::beforeRespecHook(bot, "gm pvpspec");
+        PlayerbotFactory::InitTalentsBySpecNo(bot, specNo, true);
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        factory.InitGlyphs(false, specNo);
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+            ai->ResetStrategies(false);
+        LOG_INFO("module", "[PvpLoadout] {} gm pvpspec '{}' (premade {}): group {} talents {}", bot->GetName(), want, specNo,
+                 bot->GetActiveSpec(), PvpLoadout::PointsText(bot));
+        handler->PSendSysMessage("{}: '{}' on talent group {} -> {}", bot->GetName(), want, bot->GetActiveSpec(),
+                                 PvpLoadout::PointsText(bot));
+        return true;
+    }
+
     static bool HandlePvpLoadout(ChatHandler* handler, std::string name, Optional<std::string> what)
     {
         Player* bot = ObjectAccessor::FindPlayerByName(name, false);
