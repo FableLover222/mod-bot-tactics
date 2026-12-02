@@ -289,6 +289,21 @@ namespace BrainImpl
         bool const stand = ShadowStand(c, tgt, onMe);
         if (ShadowBaitInFlight(c))
             return true;
+        // shadow.pot_mana (owner 2026-12-02, parena_143252: Pure went 100% -> 7% mana in 92 s and never drank; Shadow had
+        // no potion rule, Disc has disc.arena_pot): a mana potion in an arena fight below this own mana %, own HP above
+        // 40%, not controlled, not while casting (DiscManaItem: instant potions, arena-banned items skipped)
+        if (bot->InArena() && bot->IsInCombat() && mana < Pm(c, PRM_SHADOW_POT_MANA) && hp > 40.0f && !Controlled(bot) &&
+            !CastingNow(bot) && !bot->GetCurrentSpell(CURRENT_CHANNELED_SPELL) && c.now - c.s->lastPotionTryMs >= 2000)
+        {
+            c.s->lastPotionTryMs = c.now;
+            uint32 sp = 0;
+            if (Item* it = DiscManaItem(bot, false, sp))
+                if (bot->CastSpell(bot, sp, false, it) == SPELL_CAST_OK)
+                {
+                    Act(c, "mana potion (shadow)");
+                    return true;
+                }
+        }
         // SF_CASTMORE: a cast / channel in flight is kept unless an interrupt or a melee that is on us gets there first
         // (CasterInFlight cancelled it for any melee coming near)
         if (!stand && ShadowFv(c, SF_CASTMORE))
