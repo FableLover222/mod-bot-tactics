@@ -1663,3 +1663,7 @@ BotTactics.Dampening.StartSecs = 180
 BotTactics.Dampening.StepSecs = 60
 BotTactics.Dampening.StepPct = 10
 BotTactics.Dampening.MaxPct = 100
+
+#    BotTactics.PvpLoadout.SpecLock: "Name:base,..." locks a bot on "<base> pve" (group 0) and "<base> pvp" (PvP group);
+#        whispers and the MultiBot addon cannot change its talents, only .bt pvpspec. Empty = none.
+BotTactics.PvpLoadout.SpecLock = ""

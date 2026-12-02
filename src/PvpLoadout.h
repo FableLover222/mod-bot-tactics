@@ -95,6 +95,10 @@ namespace PvpLoadout
         uint32 maxSwitchesPerTick = 3;
         bool log = true;
         int premadeOverride[MAX_CLASSES][3];
+        // BotTactics.PvpLoadout.SpecLock = "Mia:resto,Pure:shadow" (owner 2026-12-02): bot name (lower case) -> premade
+        // base name. Locked bots keep "<base> pve" on group 0 and "<base> pvp" on the PvP group; whispers and the
+        // MultiBot addon cannot change their talents (PlayerbotFactory::specLockedHook), only '.bt pvpspec' can
+        std::unordered_map<std::string, std::string> specLock;
     };
 
     inline Config& Cfg()
@@ -130,6 +134,32 @@ namespace PvpLoadout
         c.companionRestoreDelayMs = sConfigMgr->GetOption<uint32>(p + "CompanionRestoreDelaySec", 300) * IN_MILLISECONDS;
         c.maxSwitchesPerTick = std::max<uint32>(1, sConfigMgr->GetOption<uint32>(p + "MaxSwitchesPerTick", 3));
         c.log = sConfigMgr->GetOption<bool>(p + "Log", true);
+        c.specLock.clear();
+        {
+            std::string const s = sConfigMgr->GetOption<std::string>(p + "SpecLock", "", false);
+            size_t pos = 0;
+            while (pos < s.size())
+            {
+                size_t const comma = s.find(',', pos);
+                std::string item = s.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                pos = comma == std::string::npos ? s.size() : comma + 1;
+                size_t const colon = item.find(':');
+                if (colon == std::string::npos)
+                    continue;
+                auto trim = [](std::string v)
+                {
+                    v.erase(0, v.find_first_not_of(" \t"));
+                    v.erase(v.find_last_not_of(" \t") + 1);
+                    std::transform(v.begin(), v.end(), v.begin(), ::tolower);
+                    return v;
+                };
+                std::string const name = trim(item.substr(0, colon)), base = trim(item.substr(colon + 1));
+                if (!name.empty() && !base.empty())
+                    c.specLock[name] = base;
+            }
+            for (auto const& [n, b] : c.specLock)
+                LOG_INFO("module", "[PvpLoadout] spec lock: {} -> {} pve / {} pvp", n, b, b);
+        }
         for (uint32 cls = 1; cls < MAX_CLASSES; ++cls)
             for (uint32 tree = 0; tree < 3; ++tree)
                 c.premadeOverride[cls][tree] = sConfigMgr->GetOption<int32>(
@@ -262,6 +292,49 @@ namespace PvpLoadout
         if (forced >= 0 && forced < MAX_SPECNO && !BotTacticsPremade::Name(cls, uint32(forced)).empty())
             return forced;
         return BotTacticsPremade::ResolvePvpPremade(cls, tree);
+    }
+
+    // BotTactics.PvpLoadout.SpecLock: the locked "<base> pvp" / "<base> pve" premade of this bot, -1 if not locked.
+    inline int LockedPremadeIdx(Player* bot, bool pvp)
+    {
+        auto const& m = Cfg().specLock;
+        if (!bot || m.empty())
+            return -1;
+        std::string n = bot->GetName();
+        std::transform(n.begin(), n.end(), n.begin(), ::tolower);
+        auto it = m.find(n);
+        if (it == m.end())
+            return -1;
+        std::string const want = it->second + (pvp ? " pvp" : " pve");
+        uint8 const cls = bot->getClass();
+        for (int i = 0; i < MAX_SPECNO; ++i)
+        {
+            std::string const& name = sPlayerbotAIConfig.PremadeSpecName[cls][i];
+            if (name.empty())
+                break;
+            if (name == want)
+                return i;
+        }
+        return -1;
+    }
+
+    inline bool SpecLocked(Player* bot) { return LockedPremadeIdx(bot, false) >= 0; }
+
+    // A locked bot's PvE group (0, active) is put back on its "<base> pve" premade when its main tree differs.
+    inline void EnforceLockPve(Player* bot, char const* why)
+    {
+        int const pve = LockedPremadeIdx(bot, false);
+        if (pve < 0 || bot->GetActiveSpec() != 0)
+            return;
+        if (pve < 3 && AiFactory::GetPlayerSpecTab(bot) == uint8(pve))
+            return;
+        PlayerbotFactory::InitTalentsBySpecNo(bot, pve, true);
+        PlayerbotFactory factory(bot, bot->GetLevel());
+        factory.InitGlyphs(false, pve);
+        if (PlayerbotAI* ai = GET_PLAYERBOT_AI(bot))
+            ai->ResetStrategies(false);
+        LOG_INFO("module", "[PvpLoadout] {} spec lock ({}): PvE group put back on '{}'", bot->GetName(), why,
+                 sPlayerbotAIConfig.PremadeSpecName[bot->getClass()][pve]);
     }
 
     // Hash of a premade's config lines: a config change rebuilds the PvP groups built from it.
@@ -472,8 +545,11 @@ namespace PvpLoadout
         {
             if (bot->GetActiveSpec() != 0)
                 return false;  // a group 1 we did not build (manual "talents switch 2"): leave it
+            EnforceLockPve(bot, why);  // SpecLock: group 0 first, the PvP tree follows it
             tree = AiFactory::GetPlayerSpecTab(bot);
             premade = PvpPremadeFor(cls, tree);
+            if (int const lp = LockedPremadeIdx(bot, true); lp >= 0)
+                premade = lp;
             if (premade < 0)
                 return false;
             rebuilt = bot->GetSpecsCount() <= PlayerbotFactory::PVP_TALENT_GROUP ||
@@ -518,6 +594,7 @@ namespace PvpLoadout
                 factory.InitGlyphs(true);
                 factory.InitPetTalents();
             }
+            EnforceLockPve(bot, why);
         }
         FixWeaponAbilities(bot);
         if (to == Mode::PvE && GearSwapHook())

@@ -343,6 +343,7 @@ public:
             LoadSettings();  // OnAfterConfigLoad at startup can fire before this script exists
             PvpLoadout::LoadConfig();
             PlayerbotFactory::beforeRespecHook = &PvpLoadout::BeforeRespec;
+            PlayerbotFactory::specLockedHook = &PvpLoadout::SpecLocked;
             ArenaKillTargetValue::targetModeHook = &ArenaTargetModeHook;
             Brain::LoadConfig();
             Brain::Install();
