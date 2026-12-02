@@ -14,7 +14,10 @@
 #include "Config.h"
 #include "Log.h"
 #include "Map.h"
+#include "Pet.h"
 #include "Player.h"
+#include "SpellAuraEffects.h"
+#include "SpellAuras.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
 #include "UnitScript.h"
@@ -39,7 +42,41 @@ namespace
     {
         uint32 elapsedMs = 0;  // since the gates opened
         uint32 pct = 0;
+        uint32 auraTickMs = 0;
     };
+
+    // (owner 2026-12-02: "I should get a debuff visible") the client only shows spells it knows, so the dampening is
+    // shown as Mortal Wound 25646 (Spell.dbc: SPELL_AURA_MOD_HEALING_PCT -10 per stack, 10 stacks, not dispellable;
+    // its tooltip reads "healing reduced by 10% x stacks"): stacks = pct / 10, refreshed every second to 70 s while in
+    // the arena, so it runs out after leaving. Its own effect is zeroed; ModifyHealReceived does the cut.
+    constexpr uint32 DAMP_AURA = 25646;
+
+    void SetDampAura(Unit* u, uint32 stacks)
+    {
+        if (!u || !u->IsInWorld())
+            return;
+        Aura* a = u->GetAura(DAMP_AURA);
+        if (!stacks || !u->IsAlive())
+        {
+            if (a && !stacks)
+                u->RemoveAurasDueToSpell(DAMP_AURA);
+            return;
+        }
+        if (!a)
+            a = u->AddAura(DAMP_AURA, u);
+        if (!a)
+            return;
+        if (a->GetStackAmount() != stacks)
+            a->SetStackAmount(uint8(stacks));
+        // display only: the core counts just the strongest negative healing-pct aura (Unit::SpellHealingBonusTaken
+        // GetMaxNegativeAuraModifier), so as the carrier it would vanish under a Mortal Strike; the hook below cuts
+        // the heal on top of everything instead
+        if (AuraEffect* e = a->GetEffect(EFFECT_0))
+            if (e->GetAmount() != 0)
+                e->ChangeAmount(0);
+        a->SetMaxDuration(70000);
+        a->SetDuration(70000);
+    }
     std::mutex g_mx;
     std::unordered_map<uint32, DampState> g_state;  // battleground instance id
 
@@ -79,6 +116,7 @@ namespace
             if (!bg || !bg->isArena() || bg->GetStatus() != STATUS_IN_PROGRESS)
                 return;
             uint32 pct, old;
+            bool auraTick = false;
             {
                 std::lock_guard<std::mutex> l(g_mx);
                 DampState& st = g_state[bg->GetInstanceID()];
@@ -86,6 +124,23 @@ namespace
                 old = st.pct;
                 pct = PctFor(st.elapsedMs);
                 st.pct = pct;
+                st.auraTickMs += diff;
+                if (pct && (st.auraTickMs >= 1000 || pct != old))
+                {
+                    st.auraTickMs = 0;
+                    auraTick = true;
+                }
+            }
+            if (auraTick)
+            {
+                uint32 const stacks = std::min<uint32>(10, (pct + 9) / 10);
+                for (auto const& [guid, p] : bg->GetPlayers())
+                    if (p)
+                    {
+                        SetDampAura(p, stacks);
+                        if (Pet* pet = p->GetPet())
+                            SetDampAura(pet, stacks);
+                    }
             }
             if (pct == old)
                 return;
