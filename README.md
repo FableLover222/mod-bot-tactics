@@ -88,32 +88,39 @@ underneath it, not only into new logic. Some of what was broken:
   - chasing a target onto bridges and ledges.
 - Everything is tunable through `BotTactics.Brain.Params`. Every parameter is documented in `src/brain/Params.h`.
 
-### Bots as companions
-- **PvP loadout** (`PvpLoadout.h`): each bot keeps a PvE talent set and a PvP twin, switched in for arenas,
-  battlegrounds and duels. `BotTactics.PvpLoadout.SpecLock` pins chosen bots on one spec.
-- **Gear tools** (GM): put an exact item into a bot's set, add enchants and gems, set glyphs, delete junk. See
-  [`COMPANIONS.md`](COMPANIONS.md) for what can and cannot change a companion's gear and talents.
+### Where the brain plays
+The brain takes over a bot in arenas, duels, battlegrounds and open-world PvP (each switchable) and hands it back to
+the normal playerbots AI the moment no enemy player is in the fight. Dungeons and raids never use it.
 
-### Arena extras
-- **Dampening** (optional; it is not in retail WotLK): from 3:00, healing received drops 10% per minute. It shows as a
-  stacking debuff.
-- Pets start every duel at full health and power.
-- **Experimental, not working reliably:** a felhunter autopilot for players (`.petauto on`) meant to Spell Lock heals
-  and crowd control and Devour Magic off the party. In tests it does not behave well yet; treat it as a starting point.
+### Bots switch to their PvP setup
+- **PvP loadout** (`PvpLoadout.h`): each bot keeps a PvE talent set and a PvP twin, switched in for arenas,
+  battlegrounds and duels and back afterwards. `BotTactics.PvpLoadout.SpecLock` pins chosen bots on one spec.
+- **Preparation:** in the arena and battleground preparation phase every bot buffs its team, class-correct.
+- **Duels:** bots duel by the rules a player would: no potions, healthstones or Lay on Hands mid-duel, no buffs or
+  heals on the opponent, they stay in the duel area, and pets start every duel at full health and power.
 
 ### Testing tools
 - **Benches**: `.bench duel ...` and `.bench arena ...` run bot-vs-bot series and write CSV results.
-- **Replays**: `FightRecorder` writes per-match replays (JSONL, 200 ms samples) for analysis.
+- **Replays** (off by default): `FightRecorder` writes per-match replays (JSONL, 200 ms samples) for analysis.
 
-### PvE helpers
-- **Dangerous-cast interrupts:** listed boss and trash casts (Conjure Flame Orb and others) are interrupted by any bot
-  that can reach the caster, one bot per cast.
-- **Raid helpers for bot raids** (RaidEase, each part switchable): Naxxramas (Patchwerk soakers, Grobbulus injections,
-  Gluth tank swap, Heigan dance, Thaddius polarity), AQ40 (Twins, Huhuran, C'Thun, Viscidus), Ulduar (Thorim, Algalon)
-  and Trial of the Crusader (Anub'arak).
+---
 
-### World life (each part can be switched off)
-Gate duels, city crowds, war bands, zone filling, guild and quest helpers.
+## Also in the code, but off by default
+
+The author's own server had extra conveniences that are **not part of the PvP package** and not retail behaviour.
+They are kept in the code for anyone who wants them, each behind its own switch, and **every one of them is off by
+default** (`0` in the shipped config and in the code's fallback):
+
+- **Raid conveniences:** RaidEase (softer raid damage, blocked instant kills, shortened encounters), RaidRush,
+  RaidGlory (raid Glory achievement and mount for the kill). In the core fork: Algalon always open, Thorim jumping down
+  by himself, Viscidus simple mode, rogue poisons lasting 99 hours, `.tele` in combat (see the end of the shipped
+  config).
+- **Gear and comfort:** automatic gear for invited bots, companion gear and return, `.myenchant` self enchanting,
+  free arena food.
+- **Arena rules that are not in WotLK:** healing dampening, the explosives ban.
+- **World life:** Stormwind gate duels, city crowds, war bands, zone filling, safe hubs.
+- **Experimental, not working reliably:** a felhunter autopilot for players (`.petauto on`). In tests it does not
+  behave well yet; treat it as a starting point.
 
 ---
 
@@ -139,11 +146,12 @@ explained in the file. The most useful switches:
 
 | Option | What it does |
 |---|---|
-| `BotTactics.Brain.Enable` | the PvP brain on or off |
-| `BotTactics.Brain.Params` | brain tuning (space-separated `key=value`, per spec `class:tab/key=value`) |
-| `BotTactics.PvpLoadout.*` | PvE / PvP talent sets, spec lock |
-| `BotTactics.Dampening.*` | arena healing dampening |
-| `BotTactics.CompanionPvpMirror.Enable` | old automatic PvP gear mirror for companions (off by default) |
+| `BotTactics.Brain.Enable` | the PvP brain in arenas (on by default) |
+| `BotTactics.Brain.Melee` / `.Duel` / `.WorldPvp` / `.Bg` | melee specs, duels, open world, battlegrounds (on) |
+| `BotTactics.Brain.Params` | brain tuning (`key=value`, per spec `class:tab/key=value`); ships with the tuned set the win rates above were measured with |
+| `BotTactics.PvpLoadout.*` | PvE / PvP talent sets, spec lock (on) |
+
+Everything listed under "Also in the code, but off by default" stays off until you set its switch to `1`.
 
 ## Commands
 
