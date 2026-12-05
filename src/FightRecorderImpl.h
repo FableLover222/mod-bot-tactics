@@ -891,7 +891,7 @@ bool FightRecorder::Enabled()
 {
     if (FrImpl::frg_override >= 0)
         return FrImpl::frg_override == 1;
-    return sConfigMgr->GetOption<bool>("BotTactics.Recorder.Enable", true);
+    return sConfigMgr->GetOption<bool>("BotTactics.Recorder.Enable", false);
 }
 
 std::vector<std::pair<float, float>> const& FightRecorder::Obstacles(Map* map, float cx, float cy, float cz)

@@ -85,7 +85,7 @@ BotTactics.Bench.ArenaLaneSpacing = 30.0
 #        pvp_telemetry_<run>_casts.csv (every cast) and pvp_telemetry_<run>_summary.txt (per class:spec,
 #        incl. a NEVER USED list). Live switch: .bench telemetry on|off|status (applies to the next run;
 #        "off" during a run closes its session and writes the files).
-BotTactics.Telemetry.Enable = 1
+BotTactics.Telemetry.Enable = 0
 
 #    BotTactics.Telemetry.CastLog
 #        1 = also write pvp_telemetry_<run>_casts.csv (one line per cast: time, spell, target kind/name).
@@ -107,7 +107,7 @@ BotTactics.Telemetry.IgnoreSpells = ""
 #        movement direction, auto attack / shot, LOS, CC, defensives, interrupt readiness, last playerbots action
 #        + trigger) plus cast / CC aura / death events. Viewer: build/replay/viewer.html, anomalies:
 #        scripts/replay_anomalies.ps1, scenario tests: .bench scenario. Live switch: .bench record on|off|status.
-BotTactics.Recorder.Enable = 1
+BotTactics.Recorder.Enable = 0
 
 #    BotTactics.Recorder.Cooldowns
 #        Loss analyzer (scripts/loss_analyzer.pl): at the end of each recorded match, one "cd" line per player with the
@@ -143,16 +143,16 @@ BotTactics.Recorder.TestPlayer = ""
 #        Stage 1 PvP brain (src/brain): in a running arena match it drives MM hunters and Disc priests instead of
 #        the playerbots engine (other classes/specs keep playerbots). The arena bench sets it per side with pvp
 #        mask bits 16 (A) and 32 (B), whatever this value is.
-#    Default: 0 - off
-BotTactics.Brain.Enable = 0
+#    Default: 1 - on
+BotTactics.Brain.Enable = 1
 
 #    BotTactics.Brain.Melee
 #        Stage 2 role brain: with Brain.Enable also drives the melee specs (Arms warrior, Unholy DK, Ret paladin)
 #        through the melee role layer. The arena bench sets it per side with pvp mask bits 256 (A) / 512 (B)
 #        on top of 16 / 32.
-#    Default: 0 - off
+#    Default: 1 - on
 
-BotTactics.Brain.Melee = 0
+BotTactics.Brain.Melee = 1
 
 #    BotTactics.Gate.BrainMelee / BotTactics.Warband.BrainMelee
 #        Gate-duel crowd bots and war-band members get a PvP override from their feature (BotTactics.Gate.UseBtPvp /
@@ -172,10 +172,10 @@ BotTactics.Warband.BrainMelee = 1
 #        battlegrounds the same way. Mobs never count; dungeons / raids never; the bot goes back to playerbots
 #        (pet reaction and movement restored) the moment no enemy player is in the fight. Specs as above
 #        (hunter MM, Disc; melee specs only with Brain.Melee = 1). Bench duels: .bench duel ... pvp mask 16 / 32.
-#    Default: 0 - off
-BotTactics.Brain.Duel = 0
-BotTactics.Brain.WorldPvp = 0
-BotTactics.Brain.Bg = 0
+#    Default: 1 - on
+BotTactics.Brain.Duel = 1
+BotTactics.Brain.WorldPvp = 1
+BotTactics.Brain.Bg = 1
 
 #    BotTactics.Brain.ObeyMaster
 #        The brain follows its master's commands in a group (world PvP, battlegrounds, arena; not duels): party
@@ -211,7 +211,7 @@ BotTactics.Group.Team.Bits = 3589
 #                     Duel bench jobs take per-side overrides as tokens: ".bench duel ... pA=key=v,key=v pB=...".
 #        Default:     "" (built-in defaults)
 
-BotTactics.Brain.Params = ""
+BotTactics.Brain.Params = "mage:2/mage.fable_variant=63, mage:2/mage.peel=17, mage:2/mage.coldsnap_hold=1, mage:2/mage.team=1, warlock:0/warlock.fable_variant=2868, hunter:1/hunter.fable_variant=16383, dk:2/dk.fable_variant=1, core.anti_restealth=3, shaman:1/core.anti_restealth=0, warrior:2/warrior.prot_stuns=7, priest:0/disc.team=1047552, lock.vanish_fix=3, priest:0/disc.mana_eco=60, priest:0/disc.guard=14, priest:0/disc.regen=1, bg.focus=3, priest:0/disc.focus=1, warlock:1/warlock.fable_variant=32, warlock:2/warlock.fable_variant=4128, priest:0/disc.burn_step=1, team.shout_run=1, team.focus_sync=40, team.focus_healer=2, warlock:2/warlock.r1=31, warlock:2/warlock.r2=33, warlock:0/warlock.r1=27, warlock:0/warlock.r2=45, warlock:0/warlock.r3=72, shaman:0/shaman.ele_arena=15, shaman:0/shaman.team_hex=1, core.forced_move=1, warrior:0/arms.r3=1007, warrior:0/arms.caster_lock=7, hunter:0/hunter.fable_variant=16368, hunter:0/hunter.r1=127, hunter:2/hunter.fable_variant=16368, hunter:2/hunter.r1=127, druid:2/druid.forms=7, druid:0/druid.forms=1, druid:1/druid.forms=1, team.healer_range=1, team.leash=1, team.heal_skip_immune=1, paladin:0/hpal.cleanse=7, paladin:0/hpal.beacon=7, paladin:0/hpal.mana=7, paladin:0/hpal.guard=7, shaman:2/shaman.resto_brain=1, shaman:2/shaman.resto3=127, shaman:2/healer.unseen_fix=1, shaman:2/shaman.resto4=143, shaman:2/shaman.resto_mana_floor=100, ctl.mode=2, hunter:1/hunter.vs_melee=63, core.trinket_fix=2, core.trinket_chain=2, mage:2/mage.mana_eco=5, priest:0/team.no_offdot=1, mg.mode=63, core.racial=63, team.follow_human=1,core.cast_victim=1, team.follow_ms=1000,team.opener_hold=1,mg.urgent_real=1,core.kite_victim=1, team.cc_chain=1, rogue.sap_react_ms=700, mg.fake_min_ms=200, mg.fake_max_ms=450, mg.hreact_min_ms=300, mg.hreact_max_ms=650, mg.commit_min_ms=200, mg.commit_max_ms=400, mg.late_w=10, mg.fake_late=5, mg.save_w=25, mg.skip_w=5, priest:0/disc.trained=9,priest:0/disc.duel=1,priest:0/disc.press=5,priest:0/disc.arena_pot=1,shaman:2/rsham.r5=511, shaman:2/rsham.lust_open=1,priest:2/core.kite_victim=1,priest:2/shadow.fable=3594 priest:2/shadow.pot_mana=35, druid:1/feral.ctl=63,druid:1/feral.def=7, druid:1/druid.feral=63,shaman:1/enh.r1=63,warrior:0/arms.def=29,warrior:0/arms.intim_hp=50, hunter:1/hunter.melee=15, rogue:0/rogue.owner=1, warlock:0/warlock.circle_gate=1, warlock:1/warlock.circle_gate=1, warlock:2/warlock.circle_gate=1, team.soulwell=1, team.tremor_fear=1, team.tremor_kill=1, team.pet_peel_hp=85, team.dispel_lean=1, core.pet_cd=1, ctl.peel_long_hp=35, team.dispel_must=1, warlock:0/warlock.pet_r=1, core.trinket_cleave_hp=55, mg.urgent_juke=1, warlock:0/warlock.ua_first=7, shaman:2/rsham.r6=5, warlock:0/warlock.circle_hp=80, team.kill_window=1, shaman:2/rsham.heal_first_hp=65 shaman:0/ele.r1=32"
 
 #    BotTactics.Pvp.Enable
 #        "bt pvp" strategy (stun in kill window, self-peel, CC break with PvP trinket/racials) for bots
@@ -448,7 +448,7 @@ BotTactics.PvpLoadout.BgRegearLog = 1
 
 #    BotTactics.Gate.Enable
 #        1 = gate duels on, 0 = off (every bot is released). Live switch: .gate on|off
-BotTactics.Gate.Enable = 1
+BotTactics.Gate.Enable = 0
 
 #    BotTactics.Gate.RunWithoutPlayer
 #        1 = run even if no real player is near (self-test only; also toggled by .gate debug).
@@ -802,7 +802,7 @@ BotTactics.Arena.TargetMode = 1
 #
 #    BotTactics.SafeHub.Enable
 #        1 = on, 0 = stock behaviour everywhere.
-BotTactics.SafeHub.Enable = 1
+BotTactics.SafeHub.Enable = 0
 
 #    BotTactics.SafeHub.Radius
 #        Yards around the player searched for a guard / flight master / innkeeper / spirit healer (10-150).
@@ -1458,8 +1458,8 @@ BotTactics.CityLife.Debug = 0
 #        item level when the group is in a level-80 heroic 5-man or a T7 raid (Naxxramas, Onyxia,
 #        Obsidian Sanctum, Eye of Eternity, Vault of Archavon). Never above Playerbots.GearMaxItemLevel,
 #        never a downgrade. Remembered in table bt_invitegear. Test: .bt invitegear test <bot> [ilvl]
-#        Default: 1
-BotTactics.InviteGear.Enable = 1
+#        Default: 0
+BotTactics.InviteGear.Enable = 0
 
 #    BotTactics.InviteGear.Bands
 #        "ilvl:weight,..." weighted roll of the target item level.
@@ -1479,8 +1479,8 @@ BotTactics.InviteGear.Redo = 195
 #        A companion that gets an item (trade, loot, mail) and equips it as an upgrade is enchanted and gemmed
 #        for its spec (nothing existing is replaced); one-time pass on current gear at the first login;
 #        whisper `autoenchant` (or `autoenchant force`) redoes it.
-#        Default: 1
-BotTactics.CompanionGear.Enable = 1
+#        Default: 0
+BotTactics.CompanionGear.Enable = 0
 
 ###################################################################################################
 # COMPANION RETURN (see src/CompanionReturn.cpp)
@@ -1488,8 +1488,8 @@ BotTactics.CompanionGear.Enable = 1
 #    BotTactics.CompanionReturn.Enable
 #        A companion (alt bot on the owner's account) that left a battleground or arena is teleported next to its
 #        master ~2 s after the master is back in the open world or a city (alive, out of combat, no instance).
-#        Default: 1
-BotTactics.CompanionReturn.Enable = 1
+#        Default: 0
+BotTactics.CompanionReturn.Enable = 0
 
 #    BotTactics.Prebuff.Arena
 #    BotTactics.Prebuff.Bg
@@ -1526,11 +1526,11 @@ BotTactics.CompanionPvpMirror.Log = 1
 #    BotTactics.SelfEnchant.Enable
 #        `.myenchant [pve|pvp] [force]` enchants + gems the caller's own equipped gear (rogue: guide tables;
 #        other classes: the companions' stat-weight picker). Default only fills empty enchants / sockets.
-#        Default: 1
+#        Default: 0
 #    BotTactics.SelfEnchant.MinSecurity
 #        Minimum account security level that may use it (0 = everyone).
 #        Default: 0
-BotTactics.SelfEnchant.Enable = 1
+BotTactics.SelfEnchant.Enable = 0
 BotTactics.SelfEnchant.MinSecurity = 0
 
 ###################################################################################################
@@ -1617,7 +1617,7 @@ BotTactics.RaidEase.LeviathanSkipGauntlet = 0
 #    BotTactics.ArenaFood.Enable
 #        Description: every level 74+ player joining an arena gets 20 Conjured Mana Strudel / Pie (after the arena's
 #                     conjured-item wipe).
-#        Default:     1
+#        Default:     0
 #
 #    BotTactics.TargetCall.Enable / BotTactics.TargetCall.SettleMs
 #        Description: DPS bots of a real player's group say their new kill target in party chat in arenas and
@@ -1629,36 +1629,36 @@ BotTactics.RaidEase.LeviathanSkipGauntlet = 0
 #                     TeleportYd from the tank are teleported to it, dead bots are resurrected, everyone is set to
 #                     full health/mana and gets the raid's missing class buffs; a tank standing still NudgeSecs
 #                     attacks the nearest enemy (0 = never).
-#        Default:     1 / 35 / 10
+#        Default:     0 / 35 / 10
 #
 
-BotTactics.ArenaFood.Enable = 1
+BotTactics.ArenaFood.Enable = 0
 BotTactics.TargetCall.Enable = 1
 BotTactics.TargetCall.SettleMs = 800
-BotTactics.RaidRush.Enable = 1
+BotTactics.RaidRush.Enable = 0
 BotTactics.RaidRush.TeleportYd = 35
 BotTactics.RaidRush.NudgeSecs = 10
 
 #    BotTactics.RaidGlory.Enable
 #        Description: killing Kel'Thuzad / Yogg-Saron / the Lich King gives every real player in the raid that raid's
 #                     Glory achievement for its size (10 / 25) and its mount.
-#        Default:     1
+#        Default:     0
 
-BotTactics.RaidGlory.Enable = 1
+BotTactics.RaidGlory.Enable = 0
 
 #    BotTactics.ArenaBan.Enable / BotTactics.ArenaBan.Spells
 #        Description: in arena nobody can use engineering explosives (Trade Goods / Explosives items) or the listed
 #                     spells (default: Frag Belt 67890) - the WotLK Classic rule.
-#        Default:     1 / "67890"
+#        Default:     0 / "67890"
 
-BotTactics.ArenaBan.Enable = 1
+BotTactics.ArenaBan.Enable = 0
 BotTactics.ArenaBan.Spells = "67890"
 
 #
 #    BotTactics.Dampening.Enable / StartSecs / StepSecs / StepPct / MaxPct (ArenaDampening.cpp, owner 2026-12-02;
 #        not retail 3.3.5): in every arena, from StartSecs after the gates all spell healing received is cut by
 #        StepPct, and by StepPct more every StepSecs, up to MaxPct. Players get a message at each step.
-BotTactics.Dampening.Enable = 1
+BotTactics.Dampening.Enable = 0
 BotTactics.Dampening.StartSecs = 180
 BotTactics.Dampening.StepSecs = 60
 BotTactics.Dampening.StepPct = 10
@@ -1667,3 +1667,26 @@ BotTactics.Dampening.MaxPct = 100
 #    BotTactics.PvpLoadout.SpecLock: "Name:base,..." locks a bot on "<base> pve" (group 0) and "<base> pvp" (PvP group);
 #        whispers and the MultiBot addon cannot change its talents, only .bt pvpspec. Empty = none.
 BotTactics.PvpLoadout.SpecLock = ""
+###################################################################################################
+# OPTIONAL SERVER CHOICES IN THE CORE FORK (FableLover222/azerothcore-wotlk, branch fable)
+#
+#    These are not retail 3.3.5 behaviour. They are read by the core fork and are all off by default.
+#
+#    BotTactics.Core.RoguePoisons99h    1 = rogue weapon poisons last 99 hours instead of 1. Default 0.
+#    BotTactics.Core.AlgalonAlwaysOpen  1 = Algalon needs no Celestial Planetarium Key and never despawns after
+#                                       his 60 minutes. Default 0.
+#    BotTactics.Core.ThorimAutoJump     1 = Thorim jumps down into the arena by himself after 155 s (bot raids
+#                                       never run the gauntlet). Default 0.
+#    BotTactics.Core.TeleInCombat       1 = the GM command .tele also works in combat (combat is dropped
+#                                       first). Default 0.
+#    AQ40.Viscidus.Simple               1 = Viscidus is a plain damage race (no 5% damage floor, no shatter into
+#                                       globs). Default 0.
+#
+#    Trial of the Crusader: BotTactics.RaidEase.BurrowerNoSubmerge (Nerubian Burrowers never submerge) only acts
+#    while BotTactics.RaidEase.Enable = 1.
+###################################################################################################
+BotTactics.Core.RoguePoisons99h = 0
+BotTactics.Core.AlgalonAlwaysOpen = 0
+BotTactics.Core.ThorimAutoJump = 0
+BotTactics.Core.TeleInCombat = 0
+AQ40.Viscidus.Simple = 0

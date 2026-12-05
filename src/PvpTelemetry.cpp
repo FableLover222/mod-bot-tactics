@@ -309,7 +309,7 @@ namespace
     {
         if (g_override >= 0)
             return g_override == 1;
-        return sConfigMgr->GetOption<bool>("BotTactics.Telemetry.Enable", true);
+        return sConfigMgr->GetOption<bool>("BotTactics.Telemetry.Enable", false);
     }
 
     void Say(std::string const& msg)

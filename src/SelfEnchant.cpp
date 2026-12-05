@@ -1028,7 +1028,7 @@ namespace
         SelfEnchantWorld() : WorldScript("BotTacticsSelfEnchantWorld", {WORLDHOOK_ON_AFTER_CONFIG_LOAD}) {}
         void OnAfterConfigLoad(bool) override
         {
-            g_enable = sConfigMgr->GetOption<bool>("BotTactics.SelfEnchant.Enable", true);
+            g_enable = sConfigMgr->GetOption<bool>("BotTactics.SelfEnchant.Enable", false);
             g_minSec = sConfigMgr->GetOption<uint32>("BotTactics.SelfEnchant.MinSecurity", 0);
         }
     };

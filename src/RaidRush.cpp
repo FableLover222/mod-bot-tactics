@@ -103,7 +103,7 @@ public:
             return;
         uint32 const step = _tick;
         _tick = 0;
-        if (!sConfigMgr->GetOption<bool>("BotTactics.RaidRush.Enable", true))
+        if (!sConfigMgr->GetOption<bool>("BotTactics.RaidRush.Enable", false))
             return;
         float const teleportYd = sConfigMgr->GetOption<float>("BotTactics.RaidRush.TeleportYd", 35.0f);
         uint32 const nudgeMs = sConfigMgr->GetOption<uint32>("BotTactics.RaidRush.NudgeSecs", 10) * IN_MILLISECONDS;

@@ -28,7 +28,7 @@ namespace
 
     void LoadArenaBans()
     {
-        g_banEnable = sConfigMgr->GetOption<bool>("BotTactics.ArenaBan.Enable", true);
+        g_banEnable = sConfigMgr->GetOption<bool>("BotTactics.ArenaBan.Enable", false);
         g_banSpells.clear();
         std::stringstream ss(sConfigMgr->GetOption<std::string>("BotTactics.ArenaBan.Spells", "67890"));
         std::string tok;

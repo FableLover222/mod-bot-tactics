@@ -407,7 +407,7 @@ namespace
             std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.BandDeadPct", 50), 1, 101);
         c.surviveGroupDeadPct = std::clamp<uint32>(
             sConfigMgr->GetOption<uint32>("BotTactics.Warband.Notoriety.SurviveGroupDeadPct", 51), 1, 101);
-        c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", true);
+        c.safeHubEnable = sConfigMgr->GetOption<bool>("BotTactics.SafeHub.Enable", false);
         c.safeHubRadius = std::clamp(sConfigMgr->GetOption<float>("BotTactics.SafeHub.Radius", 70.0f), 10.0f, 150.0f);
         c.safeHubCacheMs =
             std::clamp<uint32>(sConfigMgr->GetOption<uint32>("BotTactics.SafeHub.CacheSec", 6), 1, 30) * IN_MILLISECONDS;
@@ -1272,7 +1272,7 @@ namespace
             ai->ChangeStrategy("+boost", BOT_STATE_COMBAT);
         if (cfg.useBtPvp && !b.overridden.count(p->GetGUID()) && BotTactics::GetPvpOverride(p->GetGUID()) < 0)
         {
-            BotTactics::SetPvpOverride(p->GetGUID(), sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false) && sConfigMgr->GetOption<bool>("BotTactics.Warband.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only)
+            BotTactics::SetPvpOverride(p->GetGUID(), sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", true) && sConfigMgr->GetOption<bool>("BotTactics.Warband.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only)
             b.overridden.insert(p->GetGUID());
         }
     }

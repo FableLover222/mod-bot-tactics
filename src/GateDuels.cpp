@@ -772,7 +772,7 @@ namespace
     {
         if (on && cfg.useBtPvp && !m.pvp)
         {
-            BotTactics::SetPvpOverride(m.guid, sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false) && sConfigMgr->GetOption<bool>("BotTactics.Gate.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only, even with Brain.Melee = 1)
+            BotTactics::SetPvpOverride(m.guid, sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", true) && sConfigMgr->GetOption<bool>("BotTactics.Gate.BrainMelee", true) ? 2 : 1); // 2 = melee specs too (override 1 = stage 1 only, even with Brain.Melee = 1)
             m.pvp = true;
         }
         else if (!on && m.pvp)
@@ -2514,7 +2514,7 @@ namespace
     void LoadConfig(bool reload)
     {
         GateCfg old = cfg;
-        cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.Gate.Enable", true);
+        cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.Gate.Enable", false);
         cfg.runWithoutPlayer = sConfigMgr->GetOption<bool>("BotTactics.Gate.RunWithoutPlayer", false);
         cfg.mapId = sConfigMgr->GetOption<uint32>("BotTactics.Gate.MapId", 0);
         cfg.x = sConfigMgr->GetOption<float>("BotTactics.Gate.X", -9090.0f);

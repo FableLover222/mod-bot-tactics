@@ -64,7 +64,7 @@ public:
 
     void OnUnitDeath(Unit* unit, Unit* /*killer*/) override
     {
-        if (!unit || !unit->IsCreature() || !sConfigMgr->GetOption<bool>("BotTactics.RaidGlory.Enable", true))
+        if (!unit || !unit->IsCreature() || !sConfigMgr->GetOption<bool>("BotTactics.RaidGlory.Enable", false))
             return;
         Map* map = unit->GetMap();
         if (!map || !map->IsRaid())

@@ -95,7 +95,7 @@ namespace
 
         void OnAfterConfigLoad(bool /*reload*/) override
         {
-            g_cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.Dampening.Enable", true);
+            g_cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.Dampening.Enable", false);
             g_cfg.startMs = sConfigMgr->GetOption<uint32>("BotTactics.Dampening.StartSecs", 180) * 1000;
             g_cfg.stepMs = sConfigMgr->GetOption<uint32>("BotTactics.Dampening.StepSecs", 60) * 1000;
             g_cfg.stepPct = sConfigMgr->GetOption<uint32>("BotTactics.Dampening.StepPct", 10);

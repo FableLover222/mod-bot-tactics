@@ -57,7 +57,7 @@ namespace
 
     void LoadConfig()
     {
-        g_cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.InviteGear.Enable", true);
+        g_cfg.enable = sConfigMgr->GetOption<bool>("BotTactics.InviteGear.Enable", false);
         g_cfg.redo = sConfigMgr->GetOption<uint32>("BotTactics.InviteGear.Redo", 195);
         g_cfg.bands.clear();
         std::string const s = sConfigMgr->GetOption<std::string>("BotTactics.InviteGear.Bands", "200:60,207:30,213:10");

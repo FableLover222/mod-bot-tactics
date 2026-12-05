@@ -167,7 +167,7 @@ namespace
             Load();
             LOG_INFO("module", "[CompanionReturn] {}", g_enable ? "enabled" : "disabled");
         }
-        static void Load() { g_enable = sConfigMgr->GetOption<bool>("BotTactics.CompanionReturn.Enable", true); }
+        static void Load() { g_enable = sConfigMgr->GetOption<bool>("BotTactics.CompanionReturn.Enable", false); }
     };
 }
 

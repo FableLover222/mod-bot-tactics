@@ -957,8 +957,8 @@ namespace Brain
 {
     void LoadConfig()
     {
-        BrainImpl::g_enabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Enable", false);
-        BrainImpl::g_meleeEnabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", false);
+        BrainImpl::g_enabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Enable", true);
+        BrainImpl::g_meleeEnabled = sConfigMgr->GetOption<bool>("BotTactics.Brain.Melee", true);
         BrainImpl::g_lockMatchPet = sConfigMgr->GetOption<bool>("BotTactics.Brain.WarlockMatchupPet", true);
         // arena team coordinator bits (brain/Team.h): 1 burst sync, 2 CC chain / discipline, 4 healer peel, 8 LOS
         BrainImpl::g_teamCfg = sConfigMgr->GetOption<uint32>("BotTactics.Brain.Team", 160);
@@ -967,9 +967,9 @@ namespace Brain
         BrainImpl::g_groupTeamBits = sConfigMgr->GetOption<uint32>("BotTactics.Group.Team.Bits", 3589);
         // outside arenas (each default 0): duels, open-world PvP, battlegrounds - only while the bot itself fights an
         // enemy player; PvE / dungeons / no enemy player = playerbots as always
-        BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", false);
-        BrainImpl::g_worldOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.WorldPvp", false);
-        BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", false);
+        BrainImpl::g_duelOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Duel", true);
+        BrainImpl::g_worldOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.WorldPvp", true);
+        BrainImpl::g_bgOn = sConfigMgr->GetOption<bool>("BotTactics.Brain.Bg", true);
         // the master's commands in a group (party "attack" / skull = the brain's kill target; follow / stay / flee /
         // passive / runaway are played by playerbots as without the brain)
         BrainImpl::g_prebuffArena = sConfigMgr->GetOption<bool>("BotTactics.Prebuff.Arena", true);

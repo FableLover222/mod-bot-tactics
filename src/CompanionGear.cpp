@@ -231,7 +231,7 @@ namespace
             PlayerbotFactory::autoEnchantHook = &Hook;
             LOG_INFO("module", "[CompanionGear] {}", g_enable ? "enabled" : "disabled");
         }
-        static void Load() { g_enable = sConfigMgr->GetOption<bool>("BotTactics.CompanionGear.Enable", true); }
+        static void Load() { g_enable = sConfigMgr->GetOption<bool>("BotTactics.CompanionGear.Enable", false); }
 
         // `autoenchant [force]` whisper (the bot's map thread, inside its AI update).
         static bool Hook(Player* bot, bool force, std::string& report)

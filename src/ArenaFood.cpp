@@ -31,7 +31,7 @@ public:
     void OnBattlegroundAddPlayer(Battleground* bg, Player* player) override
     {
         if (!bg || !player || !bg->isArena() || player->GetLevel() < 74 ||
-            !sConfigMgr->GetOption<bool>("BotTactics.ArenaFood.Enable", true))
+            !sConfigMgr->GetOption<bool>("BotTactics.ArenaFood.Enable", false))
             return;
         uint32 const item = player->GetLevel() >= 80 ? ITEM_MANA_STRUDEL : ITEM_MANA_PIE;
         uint32 const have = player->GetItemCount(item, false);
