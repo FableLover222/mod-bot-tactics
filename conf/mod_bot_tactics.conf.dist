@@ -1336,8 +1336,16 @@ BotTactics.ZoneFill.ProtectMinutes = 30
 #        Default: 1
 BotTactics.ZoneFill.RpgGrind = 1
 
+#    BotTactics.ZoneFill.Rescue.Enable
+#        1 = rescue random bots that are stuck where they cannot live (rules below). Independent of
+#        ZoneFill.Enable: it also works with zone fill off. The destination is any spot for the bot's level on
+#        the maps in Playerbots.RandomBotMaps. That list includes Outland (530) and Northrend (571) by default;
+#        on a level 60 server set it to 0,1.
+#        Default: 0
+BotTactics.ZoneFill.Rescue.Enable = 0
+
 #    BotTactics.ZoneFill.RescueLevelGap / RescueDeaths / RescueDeathMinutes / RescueMaxPerPass
-#        Safety net for random bots stuck where they cannot live (runs even with ZoneFill.Enable = 0).
+#        The rescue rules (need Rescue.Enable = 1).
 #        Every 10 s, an online random bot in the open world is moved to a spot for its level when
 #          - it is RescueLevelGap or more levels under its zone (the zone's low end = 10th percentile of
 #            the levels of its mob spots, e.g. Grizzly Hills 73), or

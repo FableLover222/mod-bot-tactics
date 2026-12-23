@@ -64,6 +64,9 @@ Start `authserver`, then `worldserver`. The first start takes a while (databases
 - **Defaults:** the PvP brain (arenas, duels, battlegrounds, open world) and the PvP talent loadout are on, with the
   tuned parameter set. Everything else (raid conveniences, gate duels, city crowds, war bands, dampening ...) is off;
   each has its own switch in `mod_bot_tactics.conf`.
+- **Level 60 or 70 servers:** set `Playerbots.RandomBotMaps` in `playerbots.conf` to the maps you use. The default
+  `0,1,530,571` lets random bots teleport to Outland and Northrend as soon as their level fits (Hellfire Peninsula from
+  58). `0,1` keeps them in the old world.
 - **Arena ladder:** set `ArenaRoster.Enable = 1` in `mod_arena_roster.conf` for bot teams on the ladder, then use
   `.arenaroster poolinit`.
 - **Problems:** look in `Server.log` first. Every system logs with a tag (`[Brain]`, `[PvpLoadout]`, `[ArenaRoster]`,

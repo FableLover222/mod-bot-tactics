@@ -118,7 +118,7 @@ default** (`0` in the shipped config and in the code's fallback):
 - **Gear and comfort:** automatic gear for invited bots, companion gear and return, `.myenchant` self enchanting,
   free arena food.
 - **Arena rules that are not in WotLK:** healing dampening, the explosives ban.
-- **World life:** Stormwind gate duels, city crowds, war bands, zone filling, safe hubs.
+- **World life:** Stormwind gate duels, city crowds, war bands, zone filling, bot rescue, safe hubs.
 - **Experimental, not working reliably:** a felhunter autopilot for players (`.petauto on`). In tests it does not
   behave well yet; treat it as a starting point.
 

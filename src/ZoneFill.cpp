@@ -33,7 +33,7 @@
  * OnPlayerLevelChanged) get a ScheduleTeleport(5-60 s) so playerbots relocates them for their new level.
  * The hook may fire from a map thread, so it only queues the guid; the world thread schedules it.
  *
- * Rescue (RescueLevelGap / RescueDeaths, independent of ZoneFill.Enable): playerbots' level brackets re-level
+ * Rescue (own switch Rescue.Enable, default off, independent of ZoneFill.Enable): playerbots' brackets re-level
  * random bots in place (Grizzly Hills 2026-11-16: bots pulled in at 71-77 re-rolled to 41-62 and left among
  * level 73 mobs). The scheduled teleport above is soft: it runs only on the bot's next update event, only while
  * its travel target is idle, a dead bot takes the revive branch instead, and RandomTeleport silently does nothing
@@ -123,6 +123,7 @@ namespace
         uint32 protectMinutes = 30;
         bool rpgGrind = true;
         // rescue
+        bool rescueEnable = false;
         uint32 rescueLevelGap = 8;
         uint32 rescueDeaths = 3;
         uint32 rescueDeathMinutes = 10;
@@ -250,6 +251,7 @@ namespace
         c.relocatePerSweep = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RelocatePerSweep", 20);
         c.protectMinutes = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.ProtectMinutes", 30);
         c.rpgGrind = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.RpgGrind", true);
+        c.rescueEnable = sConfigMgr->GetOption<bool>("BotTactics.ZoneFill.Rescue.Enable", false);
         c.rescueLevelGap = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueLevelGap", 8);
         c.rescueDeaths = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueDeaths", 3);
         c.rescueDeathMinutes = sConfigMgr->GetOption<uint32>("BotTactics.ZoneFill.RescueDeathMinutes", 10);
@@ -260,7 +262,7 @@ namespace
     }
 
     bool RescueDeathsOn() { return cfg.rescueDeaths && cfg.rescueDeathMinutes && cfg.rescueMaxPerPass; }
-    bool RescueOn() { return (cfg.rescueLevelGap || RescueDeathsOn()) && cfg.rescueMaxPerPass; }
+    bool RescueOn() { return cfg.rescueEnable && (cfg.rescueLevelGap || RescueDeathsOn()) && cfg.rescueMaxPerPass; }
 
     std::string ZoneName(uint32 id)
     {
@@ -1644,7 +1646,7 @@ public:
     {
         if (!RescueOn())
         {
-            handler->SendSysMessage("Rescue is off (BotTactics.ZoneFill.RescueLevelGap / RescueDeaths).");
+            handler->SendSysMessage("Rescue is off (BotTactics.ZoneFill.Rescue.Enable).");
             return true;
         }
         uint32 before = g_rescueCount;
